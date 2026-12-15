@@ -1,0 +1,565 @@
+//! The saved profile: which physical axis or button on which device drives which control.
+//!
+//! Devices are found by SDL's GUID (vendor/product, stable across USB ports) plus an index for the rare case
+//! of two identical devices. Axes are calibrated with two raw values, so an inverted pedal is simply `min > max`.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use crate::pad::PadButton;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct DeviceKey {
+    pub guid: String,
+    #[serde(default)]
+    pub index: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AxisRole {
+    Steering,
+    Throttle,
+    Brake,
+    Clutch,
+    Handbrake,
+    WalkX,
+    WalkY,
+    LookX,
+    LookY,
+}
+
+impl AxisRole {
+    /// Centered controls (-1..1) versus pedals (0..1).
+    pub const fn is_bipolar(self) -> bool {
+        matches!(self, Self::Steering | Self::WalkX | Self::WalkY | Self::LookX | Self::LookY)
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Steering => "steering",
+            Self::Throttle => "throttle",
+            Self::Brake => "brake",
+            Self::Clutch => "clutch",
+            Self::Handbrake => "handbrake",
+            Self::WalkX => "rim stick left/right",
+            Self::WalkY => "rim stick up/down",
+            Self::LookX => "second stick left/right",
+            Self::LookY => "second stick up/down",
+        }
+    }
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AxisBinding {
+    pub device: DeviceKey,
+    pub axis: u8,
+    /// Raw value at the neutral end: pedal at rest, wheel/stick at its negative end (left or down).
+    pub min: i16,
+    /// Raw value at the active end: pedal to the floor, wheel/stick at its positive end (right or up).
+    pub max: i16,
+    #[serde(default)]
+    pub deadzone: f32,
+    #[serde(default = "one")]
+    pub gamma: f32,
+    #[serde(default)]
+    pub invert: bool,
+    /// Raw reading with the wheel/stick dead straight. Omitted: the middle of `min`..`max`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub center: Option<i16>,
+}
+
+fn shape(x: f32, deadzone: f32, gamma: f32) -> f32 {
+    let dz = deadzone.clamp(0.0, 0.9);
+    let x = if x <= dz { 0.0 } else { (x - dz) / (1.0 - dz) };
+    x.clamp(0.0, 1.0).powf(gamma.max(0.05))
+}
+
+impl AxisBinding {
+    /// Position along the calibrated travel, 0..1 (invert applied).
+    pub fn travel(&self, raw: i16) -> f32 {
+        let span = f32::from(self.max) - f32::from(self.min);
+        if span.abs() < 1.0 {
+            return 0.0;
+        }
+        let t = ((f32::from(raw) - f32::from(self.min)) / span).clamp(0.0, 1.0);
+        if self.invert {
+            1.0 - t
+        } else {
+            t
+        }
+    }
+
+    /// Pedal value 0..1 with deadzone and curve.
+    pub fn pedal(&self, raw: i16) -> f32 {
+        shape(self.travel(raw), self.deadzone, self.gamma)
+    }
+
+    /// Centered value -1..1 with deadzone and curve. Each side is scaled from the center to its own end, so an
+    /// off-center straight-ahead position still reads exactly 0 and both locks still reach +-1.
+    pub fn bipolar(&self, raw: i16) -> f32 {
+        let t = self.travel(raw);
+        let tc = self.center.map_or(0.5, |c| self.travel(c)).clamp(0.02, 0.98);
+        let s = if t >= tc { (t - tc) / (1.0 - tc) } else { (t - tc) / tc };
+        s.signum() * shape(s.abs(), self.deadzone, self.gamma)
+    }
+
+    pub fn value(&self, role: AxisRole, raw: i16) -> f32 {
+        if role.is_bipolar() {
+            self.bipolar(raw)
+        } else {
+            self.pedal(raw)
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ButtonBinding {
+    pub device: DeviceKey,
+    pub button: u8,
+    pub to: PadButton,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Add the wheel to a real gamepad instead of replacing it (the merge rule).
+    pub merge_with_pad: bool,
+    /// Let the pedals press the triggers while on foot (off: no accidental shooting).
+    pub pedals_on_foot: bool,
+    /// The wheel's first hat becomes the D-pad.
+    pub hat_to_dpad: bool,
+    /// Multiplies steering before it is clamped; above 1.0 reaches full lock sooner.
+    pub steering_gain: f32,
+    /// Clutch pedal presses LB (manual 6's clutch) past this travel.
+    pub clutch_to_left_shoulder: bool,
+    pub clutch_threshold: f32,
+    /// Which pad button the handbrake pedal presses past its threshold.
+    pub handbrake_button: PadButton,
+    pub handbrake_threshold: f32,
+    /// Ask the game whether the player is in a vehicle (falls back to the car/foot hotkey when it cannot).
+    pub auto_vehicle_detect: bool,
+    /// Write steering, throttle, brake and handbrake straight into the vehicle (the game's natives) instead of through
+    /// the gamepad, which skips the game's stick smoothing. F7 toggles it in game.
+    pub direct_inputs: bool,
+    /// Reverses direct steering on top of the game's own convention (positive steers left), for a car that turns
+    /// the wrong way.
+    pub direct_steer_flip: bool,
+    /// While direct inputs run, still put the throttle and brake on the virtual pad's triggers. Manual 6 decides
+    /// which car is yours by comparing its throttle with the pad's right trigger, so without this it never finds
+    /// your car and the shift paddles and clutch do nothing.
+    pub direct_pad_triggers: bool,
+    /// Direct braking leaves the brake and reverse to the pad's left trigger and writes no negative throttle.
+    pub direct_brake_pad_only: bool,
+    /// Also write the brake input itself next to a negative throttle. Locks the front wheels when reversing in
+    /// the tests so far: leave it off.
+    pub direct_brake_key: bool,
+    /// Only press LB for the clutch while Manual 6 is on (the plugin follows the B+X switch), so the clutch pedal
+    /// cannot open the weapon wheel in an automatic car.
+    pub clutch_only_in_manual: bool,
+    /// Hotkeys: "F1".."F12", or "none". The game's own F6 (co-op menu), F9 (fps), F10 (settings) and F11 are
+    /// deliberately not used.
+    pub key_direct: String,
+    pub key_mode: String,
+    /// Flips the plugin's idea of whether Manual 6 is on, if it ever disagrees with the game.
+    pub key_manual: String,
+    pub start_in_car_mode: bool,
+    pub poll_hz: u32,
+    /// On foot: the throttle pedal walks forward, the brake (or clutch) pedal walks back (when no walk axis is mapped).
+    pub foot_pedals_walk: bool,
+    /// On foot: turning the wheel moves left and right (when no walk axis is mapped).
+    pub foot_wheel_turns: bool,
+    /// Standalone mod: the shift paddles (the buttons bound to B and X) shift the gearbox directly in manual instead of
+    /// pressing pad buttons, and both together switch manual on and off.
+    pub paddles_direct: bool,
+    /// Standalone mod: start with the manual gearbox on.
+    pub start_manual: bool,
+    /// Controller buttons for the manual gearbox (names: A B X Y LB RB LS RS UP DOWN LEFT RIGHT VIEW): taps shift,
+    /// held past a moment the game gets the button back. Both shift buttons together switch manual on and off.
+    pub pad_shift_up: String,
+    pub pad_shift_down: String,
+    /// Held in manual while driving: the clutch ("off" for none).
+    pub pad_clutch: String,
+    /// Standalone mod: the speed / rpm / gear readout over the game, and its unit.
+    pub overlay: bool,
+    pub speed_kmh: bool,
+    pub key_overlay: String,
+    /// Standalone mod: restarts force feedback (closes and reopens the wheel's effects).
+    pub key_ffb: String,
+    /// Show every message in the game's hint box. Off: only mapping prompts and problems are shown (the box is large
+    /// and holds the game's input while it is up); everything still goes to the log.
+    pub show_messages: bool,
+    /// Force feedback on the wheel (needs SDL3.dll next to the plugin and the wheel's driver software running).
+    pub ffb: bool,
+    /// Reverses the direction of the constant forces for a wheel that pushes the wrong way.
+    pub ffb_flip: bool,
+    /// Overall strength and the strength of each part, in percent (100 = the built-in tuning).
+    pub ffb_strength: u32,
+    pub ffb_centering: u32,
+    pub ffb_cornering: u32,
+    pub ffb_slide: u32,
+    /// Damping at a standstill and at speed (it blends from max to min by about 70 km/h).
+    pub ffb_damper: u32,
+    pub ffb_damper_min: u32,
+    pub ffb_road: u32,
+    /// Bumps and knocks, separate from the road texture.
+    pub ffb_bumps: u32,
+    /// Response curve: 0 linear, 1 gamma, 2 boosted (a steep start that tapers off); `ffb_curve_amount` in percent.
+    pub ffb_curve: u32,
+    pub ffb_curve_amount: u32,
+    /// The smallest force a wheel is given once there is any, in percent (for wheels with a dead zone; 0 = off).
+    pub ffb_antideadzone: u32,
+    /// Averages the tyre force over this many game readings (0 = raw).
+    pub ffb_smoothing: u32,
+    /// Fastest change of the tyre force, in percent of full scale per tenth of a second (0 = no limit).
+    pub ffb_rate_limit: u32,
+    /// Prediction: how far ahead of the game's last reading the tyre force is projected, in percent of one reading
+    /// (the game reports about 30 times a second, so 100 = about 33 ms ahead; 0 = none).
+    pub ffb_lead: u32,
+    /// Load transfer from the body's movement: front load from dive, weight from roll, suspension kicks (percent).
+    pub ffb_load: u32,
+    pub ffb_roll: u32,
+    pub ffb_suspension: u32,
+    /// Degrees of rotation set in the wheel's software (Pit House): lock to lock.
+    pub wheel_rotation: u32,
+    /// 1:1 steering: the rim turns the front wheels by the car's own steering ratio instead of full rim = full lock.
+    pub steer_one_to_one: bool,
+    /// With 1:1: rim degrees per road-wheel degree (9 puts a 40 degree car's lock at 720 degrees lock to lock).
+    pub steer_ratio: u32,
+    /// With 1:1: a wall of force where the car's steering lock ends.
+    pub soft_lock: bool,
+    /// The car's steering lock when the game's handling data cannot be read, in degrees.
+    pub default_lock_deg: u32,
+    /// In manual: holding the brake at a standstill backs up (off: only with the gearbox shifted into R).
+    pub manual_reverse_on_brake: bool,
+    /// In manual: the mod works the clutch at walking pace (stop in any gear, pull away in the gear held); it never
+    /// changes gear.
+    pub manual_auto_clutch: bool,
+    /// Experiment: the brake pedal is a negative throttle at any speed (left-foot braking throws the car into reverse).
+    pub insane_reverse: bool,
+    /// The car's real steering lock in degrees while you drive it (0 = the car's own).
+    pub steer_lock_override: u32,
+    /// Gauge position (0 bottom right, 1 bottom centre, 2 bottom left, 3 top right, 4 top left) and size (percent).
+    pub gauge_pos: u32,
+    pub gauge_size: u32,
+
+    /// The game's own steering never overrides the wheel (direct inputs).
+    pub raw_steering: bool,
+    /// Experiment: look for the car's suspension and tyre data for force feedback (logs what it finds).
+    pub hunt_telemetry: bool,
+    /// Opens the tuning menu over the game.
+    pub key_menu: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            merge_with_pad: true,
+            pedals_on_foot: false,
+            hat_to_dpad: true,
+            steering_gain: 1.0,
+            clutch_to_left_shoulder: true,
+            clutch_threshold: 0.5,
+            handbrake_button: PadButton::A,
+            handbrake_threshold: 0.5,
+            auto_vehicle_detect: true,
+            direct_inputs: false,
+            direct_steer_flip: false,
+            direct_pad_triggers: true,
+            direct_brake_pad_only: false,
+            direct_brake_key: false,
+            clutch_only_in_manual: true,
+            key_direct: "F7".into(),
+            key_mode: "none".into(),
+            key_manual: "F3".into(),
+            start_in_car_mode: true,
+            poll_hz: 125,
+            show_messages: false,
+            foot_pedals_walk: true,
+            foot_wheel_turns: true,
+            paddles_direct: true,
+            start_manual: false,
+            pad_shift_up: "B".into(),
+            pad_shift_down: "X".into(),
+            pad_clutch: "LB".into(),
+            overlay: true,
+            speed_kmh: false,
+            key_overlay: "F2".into(),
+            key_ffb: "F4".into(),
+            ffb: true,
+            ffb_flip: false,
+            ffb_strength: 50,
+            ffb_centering: 0,
+            ffb_cornering: 100,
+            ffb_slide: 100,
+            ffb_damper: 15,
+            ffb_damper_min: 8,
+            ffb_road: 100,
+            ffb_bumps: 100,
+            ffb_curve: 0,
+            ffb_curve_amount: 100,
+            ffb_antideadzone: 0,
+            ffb_smoothing: 0,
+            ffb_rate_limit: 0,
+            ffb_lead: 100,
+            ffb_load: 100,
+            ffb_roll: 50,
+            ffb_suspension: 50,
+            wheel_rotation: 900,
+            steer_one_to_one: false,
+            steer_ratio: 9,
+            soft_lock: true,
+            default_lock_deg: 40,
+            key_menu: "F5".into(),
+            manual_reverse_on_brake: true,
+            manual_auto_clutch: true,
+            insane_reverse: false,
+            steer_lock_override: 0,
+            gauge_pos: 0,
+            gauge_size: 100,
+
+            raw_steering: true,
+            hunt_telemetry: false,
+        }
+    }
+}
+
+/// Written into saved profiles; older numbers get `migrate`d on load.
+pub const PROFILE_VERSION: u32 = 10;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Profile {
+    pub version: u32,
+    pub axes: BTreeMap<AxisRole, AxisBinding>,
+    pub buttons: Vec<ButtonBinding>,
+    /// Buttons on foot, when they should differ from the car's (empty: the same as `buttons`).
+    pub buttons_foot: Vec<ButtonBinding>,
+    pub settings: Settings,
+}
+
+impl Profile {
+    pub fn load(path: &Path) -> Result<Profile, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut profile: Profile = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        profile.migrate();
+        // Experiments never start by themselves: a switch left on (a crash, a hunt cut short) is off again.
+        profile.settings.hunt_telemetry = false;
+        Ok(profile)
+    }
+
+    /// Brings settings written by an older version up to date.
+    fn migrate(&mut self) {
+        // 0.11.2: a light damper at speed against the force swinging around centre (still off if set so by hand later).
+        if self.version < 9 && self.settings.ffb_damper_min == 0 {
+            self.settings.ffb_damper_min = 5;
+        }
+        // 0.13: 8% (the centre still swung 1.5-3 times a second at 5%); only a profile still on the old default.
+        if self.version < 10 && self.settings.ffb_damper_min == 5 {
+            self.settings.ffb_damper_min = 8;
+        }
+        if self.version < 8 {
+            self.settings.ffb_load = 100;
+            self.settings.ffb_roll = 50;
+            self.settings.ffb_suspension = 50;
+        }
+        // 0.8: the damper no longer grows with the strength, and a lighter default; prediction is new.
+        if self.version < 7 {
+            if self.settings.ffb_damper == 30 && self.settings.ffb_damper_min == 10 {
+                self.settings.ffb_damper = 15;
+                self.settings.ffb_damper_min = 0;
+            }
+            self.settings.ffb_lead = 100;
+        }
+        // 0.6: the force model is raw now; the old centring spring (100) and damper (100) meant something else.
+        if self.version < 6 {
+            self.settings.ffb_centering = 0;
+            self.settings.ffb_damper = 15;
+            self.settings.ffb_damper_min = 0;
+        }
+        // The standalone mod (0.5) drives through direct inputs; without them the wheel is a thumbstick again.
+        if self.version < 5 {
+            self.settings.direct_inputs = true;
+        }
+        // Before 0.4.2 the wheel was read 250 times a second; 125 is plenty (8 ms) and costs half the CPU.
+        if self.version < 3 && self.settings.poll_hz == 250 {
+            self.settings.poll_hz = 125;
+        }
+        // 0.4.0 saved a force-feedback strength of 70; 0.4.1's front-tyre model is tuned around 50.
+        if self.version < 2 && self.settings.ffb_strength == 70 {
+            self.settings.ffb_strength = 50;
+        }
+        // F8 was the car/foot hotkey before 0.4.0, but jaxe itself uses F8 (vehicle camera auto-centre).
+        // F5 (0.4.x) opened another mod menu too; car/foot is detected anyway.
+        if self.version < 4 && self.settings.key_mode.trim().eq_ignore_ascii_case("F5") {
+            self.settings.key_mode = "none".into();
+        }
+        if self.settings.key_mode.trim().eq_ignore_ascii_case("F8") {
+            self.settings.key_mode = Settings::default().key_mode;
+        }
+    }
+
+    /// Writes the profile, first keeping the previous file as `<name>.bak` so a re-run of setup cannot lose it.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if path.is_file() {
+            let mut backup = path.as_os_str().to_owned();
+            backup.push(".bak");
+            let _ = std::fs::copy(path, backup);
+        }
+        let mut copy = self.clone();
+        copy.version = PROFILE_VERSION;
+        let text = serde_json::to_string_pretty(&copy).map_err(|e| e.to_string())?;
+        std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// True while nothing is bound yet (first run).
+    pub fn is_empty(&self) -> bool {
+        self.axes.is_empty() && self.buttons.is_empty()
+    }
+}
+
+/// "F1".."F12", or one of a few other keys (Home, End, PageUp, PageDown, Insert, Delete, Pause, ScrollLock), to a
+/// Windows virtual-key code; "none", empty or anything else disables the hotkey.
+pub fn parse_key(name: &str) -> Option<u16> {
+    let n = name.trim().to_ascii_uppercase();
+    match n.as_str() {
+        "PAGEUP" | "PGUP" => return Some(0x21),
+        "PAGEDOWN" | "PGDN" => return Some(0x22),
+        "END" => return Some(0x23),
+        "HOME" => return Some(0x24),
+        "INSERT" | "INS" => return Some(0x2D),
+        "DELETE" | "DEL" => return Some(0x2E),
+        "PAUSE" => return Some(0x13),
+        "SCROLLLOCK" | "SCROLL" => return Some(0x91),
+        _ => {}
+    }
+    let digits = n.strip_prefix('F')?;
+    let k: u16 = digits.parse().ok()?;
+    (1..=12).contains(&k).then(|| 0x70 + k - 1)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn key_names_parse() {
+        assert_eq!(super::parse_key("F5"), Some(0x74));
+        assert_eq!(super::parse_key("f12"), Some(0x7B));
+        assert_eq!(super::parse_key("pgup"), Some(0x21));
+        assert_eq!(super::parse_key("none"), None);
+        assert_eq!(super::parse_key("F13"), None);
+    }
+
+    use super::*;
+
+    fn key(g: &str) -> DeviceKey {
+        DeviceKey { guid: g.into(), index: 0 }
+    }
+
+    fn pedal(min: i16, max: i16) -> AxisBinding {
+        AxisBinding { device: key("p"), axis: 0, min, max, deadzone: 0.0, gamma: 1.0, invert: false, center: None }
+    }
+
+    #[test]
+    fn normal_and_backwards_pedals_both_read_zero_at_rest() {
+        let normal = pedal(-32768, 32767);
+        assert!(normal.pedal(-32768) < 0.001);
+        assert!(normal.pedal(32767) > 0.999);
+        // a pedal that rests high and reads lower as you press it: calibrated min > max
+        let backwards = pedal(32767, -32768);
+        assert!(backwards.pedal(32767) < 0.001);
+        assert!(backwards.pedal(-32768) > 0.999);
+        assert!((backwards.pedal(0) - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn manual_invert_flips_a_pedal() {
+        let mut b = pedal(0, 1000);
+        b.invert = true;
+        assert!(b.pedal(0) > 0.999);
+        assert!(b.pedal(1000) < 0.001);
+    }
+
+    #[test]
+    fn steering_is_centered_and_symmetric() {
+        let s = AxisBinding { min: -20000, max: 20000, ..pedal(0, 0) };
+        assert!((s.bipolar(-20000) + 1.0).abs() < 0.001);
+        assert!((s.bipolar(20000) - 1.0).abs() < 0.001);
+        assert!(s.bipolar(0).abs() < 0.001);
+        assert!((s.bipolar(10000) - 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn an_off_center_straight_ahead_reads_zero_and_both_locks_still_reach_one() {
+        // wheel rests straight at +2433, full locks at the ends of the range
+        let s = AxisBinding { min: -32768, max: 32767, center: Some(2433), ..pedal(0, 0) };
+        assert!(s.bipolar(2433).abs() < 0.001);
+        assert!((s.bipolar(32767) - 1.0).abs() < 0.001);
+        assert!((s.bipolar(-32768) + 1.0).abs() < 0.001);
+        assert!((s.bipolar(2433 + (32767 - 2433) / 2) - 0.5).abs() < 0.01);
+        // without a center the same reading is 7% right
+        let plain = AxisBinding { center: None, ..s };
+        assert!(plain.bipolar(2433) > 0.07);
+    }
+
+    #[test]
+    fn deadzone_and_gamma_shape_the_curve() {
+        let mut s = pedal(0, 1000);
+        s.deadzone = 0.1;
+        assert_eq!(s.pedal(50), 0.0);
+        assert!((s.pedal(1000) - 1.0).abs() < 0.001);
+        s.deadzone = 0.0;
+        s.gamma = 2.0;
+        assert!((s.pedal(500) - 0.25).abs() < 0.01);
+    }
+
+    #[test]
+    fn degenerate_calibration_reads_zero() {
+        assert_eq!(pedal(100, 100).pedal(100), 0.0);
+    }
+
+    #[test]
+    fn profile_round_trips_through_json() {
+        let mut p = Profile::default();
+        p.axes.insert(AxisRole::Steering, AxisBinding { min: -9000, max: 9000, ..pedal(0, 0) });
+        p.axes.insert(AxisRole::Brake, pedal(32767, -32768));
+        p.buttons.push(ButtonBinding { device: key("w"), button: 3, to: PadButton::B });
+        let dir = std::env::temp_dir().join("wheel-gearbox-test-profile.json");
+        p.save(&dir).unwrap();
+        let back = Profile::load(&dir).unwrap();
+        std::fs::remove_file(&dir).ok();
+        assert_eq!(back.axes, p.axes);
+        assert_eq!(back.buttons, p.buttons);
+        assert_eq!(back.settings, p.settings);
+        assert!(!back.is_empty());
+    }
+
+    #[test]
+    fn saving_over_a_profile_keeps_a_backup() {
+        let path = std::env::temp_dir().join("wheel-gearbox-test-backup.json");
+        let bak = std::env::temp_dir().join("wheel-gearbox-test-backup.json.bak");
+        std::fs::remove_file(&bak).ok();
+        let mut first = Profile::default();
+        first.axes.insert(AxisRole::Steering, pedal(-100, 100));
+        first.save(&path).unwrap();
+        assert!(!bak.exists(), "no backup when there was nothing to keep");
+        let second = Profile::default();
+        second.save(&path).unwrap();
+        let kept = Profile::load(&bak).unwrap();
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(&bak).ok();
+        assert_eq!(kept.axes, first.axes);
+    }
+
+    #[test]
+    fn missing_fields_fall_back_to_defaults() {
+        let p: Profile = serde_json::from_str("{}").unwrap();
+        assert!(p.is_empty());
+        assert!(p.settings.merge_with_pad);
+        assert_eq!(p.settings.poll_hz, 125);
+    }
+}
