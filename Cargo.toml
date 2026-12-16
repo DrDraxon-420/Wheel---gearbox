@@ -1,0 +1,45 @@
+[package]
+name = "wheel-gearbox"
+version = "0.17.4"
+edition = "2021"
+description = "Force feedback for sim wheels, a manual gearbox and a gauge for GTA VI on jaxe; works with a wheel or a controller"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "wheel_gearbox"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "wheel-setup"
+path = "src/bin/wheel_setup.rs"
+
+[features]
+# Type-checks the Windows-only standalone code on other systems (`cargo check --features wincheck`).
+wincheck = []
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libloading = "0.8"
+anyhow = "1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Environment",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_XboxController",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+panic = "unwind"
