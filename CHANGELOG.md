@@ -1,5 +1,123 @@
 # Changelog
 
+## 0.21.0: Update 2
+
+Update 2 brings 0.18 to 0.20 together. In short:
+
+- **New force feedback, our own GTA VI implementation of ikt's FFB v3 formula and research** (his Manual Transmission mod for GTA V; no code used, credit for the model to him): the steering force is the game's own sideways force on the front tyres (found in the wheel object, +0xB40) over the car's mass; the game's tyre loads (+0xBBC) add weight transfer and bumps; past the grip peak, read from the game's own tyre curve per car, the force fades. Small viscous damping and rack friction, tyre scrub when parked, collision knocks, all in Nm against the wheelbase's rated torque. It starts from his default values, and the Force feedback page is organised after his settings. The previous model is still selectable.
+- **Steering range per vehicle** with a soft lock (car 720, bike 180, boat 360, as his).
+- **Per-car steering lock** (the handling's own lock, the way the Nova menu does it), **mass** and car **names**; the steering lock measured on the front wheels.
+- **Pause fade**, lock-up and wheelspin judder (previous model), five 80s synth menu themes, four gauge styles or none.
+- Stability: a watchdog and crash logging; the hooks catch their own errors.
+- This release: Surface and Collision default to 50% (100% was too strong in testing).
+
+## 0.20.4
+
+- **Fix: "it grips and whips" in drifts.** The understeer fade (force down to 25% past 1.5 times the grip peak) used a stand-in peak of 8.9 degrees, too low for GTA VI's tyres: through a drift the factor dropped to 0.25 in nearly every half minute (0.20.0's log) and jumped back to full the moment the slip came under it, a 4x snap in one step. IKT's own fade snaps the same way (his telemetry: 0.25 to 1.0 in one frame), but with his car's peak (22.5 degrees) it happened 11 times in 4 minutes.
+- **The grip peak is now read from the game's own tyre curve**: per degree of front-tyre slip, the game's sideways force over the tyre's load (+0xB40 over +0xBBC), rolling above 5 m/s and not spinning or locking; the peak is where it levels off (reaches 95% of its highest), taken once the tyres have been past it. Logged once per car ("grip peak: ... read from the game's own tyre forces") with the curve every 30 s, and kept per car for the session. Until it is read there is no fade at all: the game's force already falls past its peak by itself.
+
+## 0.20.3
+
+- **Steering range per vehicle, as IKT's soft lock** (Steering page; on by default, outside 1:1): a car turns to full lock over 720 degrees of rim, a bike over 180, a boat (or anything without wheels) over 360, his defaults; past that the soft lock holds the rim. Set the wheel's own rotation wider (his: 900) so the wall has room. The vehicle type comes from the car map's wheel count and is logged ("vehicle: car"). Off: the whole rim is full lock, as before. 1:1 steering is unchanged.
+
+## 0.20.2
+
+- **IKT's own V3 defaults** (his settings_wheel.ini from MT 5.9.1) replace the five that 0.20.1 estimated from his telemetry: tyre scrub stiffness 0.5 Nm per degree (was 0.25), relaxation length 0.25 m (0.40), full strength below 0.1 m/s (0.5), gone by 2.0 m/s (3.5); rack friction motion threshold 5 degrees a second (8). Saved profiles that still had the estimates get his values.
+- **His collision rule**: a knock when the car's acceleration passes 75 m/s² and the jerk passes 10^3.3 m/s³, growing to full force (his limit, 10000) by 10^5.3, over 0.1 s.
+- Everything else already matched his file: 15 m/s² for full force, 4 Nm, fade end 1.5 and minimum 0.25, load bands 0.5/1/0 at 1 and 10 Hz, damping 0.005 Nm per degree a second capped at 0.1 Nm, rack friction 0.2 Nm to full at 60 degrees a second, dead zone 0.05 Nm, suspension off, breakaway 1 Nm.
+
+## 0.20.1
+
+- **The rack now uses the game's own tyre forces**, as IKT's does: the sideways force the game works out for each front tyre is at +0xB40 in the wheel object (0.19.1's tyre search on the Elegy: it follows each front's own slip at +0.75 on both sides, up to about 1.35 times a wheel's weight, in newtons). The two fronts' force over the car's mass is the rack, no stand-in. 0.20.0's stand-in (worked out from the car's speeds, 25 readings a second) swung the wheel around centre 2.6 to 4.8 times a second; it now only fills in when the force is not read. The log compares the two.
+- **The Force feedback page is laid out like IKT's V3 menu**, with his names, units and help: Force feedback model; scaling (Wheelbase maximum torque, Force feedback strength, Lateral acceleration at full force, SAT strength); this car; Understeer (Fade end, Minimum strength); Wheel load (Lower/Middle/Upper strength, Lower/Upper crossover); Mechanical steering resistance (Resistance torque, Motion threshold, Full resistance speed, Main-force dead zone); Viscous rack damping (Damping, Maximum torque); Stationary tyre scrub (Tyre scrub, Stiffness, Breakaway torque, Relaxation length, Full- and Zero-strength speed); Suspension (Strength, off by default as his, Smoothing time); Collision and surface. The previous model's settings are under "Advanced: previous model".
+- The rack friction lets go when the main force is what turns the wheel (his "releases when the main steering force is turning the wheel"; dead zone 0.05 Nm, from his telemetry).
+
+## 0.20.0
+
+- **New force feedback: the IKT model** (Force feedback, Model "IKT", the default; "Previous" keeps 0.19's). Built the way ikt's Manual Transmission 5.9 "FFBv3" works, from his notes, his menu text and his own telemetry of a GTA V drive (not his code), with his default numbers:
+  - Rack: the front tyres' sideways force over the car's mass, full force at 15 m/s² of front sideways acceleration; past the grip peak it fades to 25% by 1.5 times the peak; a locking tyre loses its part.
+  - Load: front-right against front-left tyre load (the game's, +0xBBC), in bands at 1 and 10 Hz mixed 0.5 / 1 / 0, on the rack's scale: corners load the outside tyre and add to the rack; bumps and crests come through the middle band.
+  - Damping 0.005 Nm per degree a second of rim speed, capped at 0.1 Nm; rack friction 0.2 Nm, easing in from 8 to 60 degrees a second; tyre scrub when parked and slow (breaks away at 1 Nm, gone by 3.5 m/s); a knock on collisions. No spring, no damper effect: everything in Nm against the wheelbase's torque (new setting, 4.0 Nm by default as in his drive; R3 3.9).
+  - GTA VI has no per-tyre sideways force found yet, so the rack uses its physical equivalent from the game's numbers: the front axle's share of the tyre loads times the front axle's sideways acceleration (the car's, plus its yaw acceleration at the axle). The grip peak for the fade is the game's when found, else 8.9 degrees (his handling pack's typical street tyre).
+- The log gives the IKT model's parts every 30 s in Nm, and checks the front wheels' sides (the load part should go with the rack).
+
+## 0.19.2
+
+- **The game's own tyre loads drive the weight** (as IKT's model does). The load on each tyre, in newtons, is at +0xBBC in the wheel object: the 0.16/0.17 wheel maps already showed it (0 in the air, the fronts against the rears under throttle and brakes, about 7000 N at most on a Sultan) and it sits just after the slip block DriveLab traced through the game's tyre-force code. The weight now follows the fronts' share of the car's load, (front-left + front-right) / half of all four, instead of the body's pitch and roll worked out by the mod. The four are checked against the car's mass on every car (within half to one and a half of its weight, all four on the ground), else the body's movement stands in as before. The log shows the check: "tyre load (+0xBBC): the four add up to ... of the car's weight".
+
+## 0.19.1
+
+- **Toward IKT's force feedback model.** His current model (Manual Transmission 5.9, "uses GTA's native tyre forces for force feedback") is built on two things the game works out for every tyre: the load on it and the sideways force it makes. Load and road grip come with that force, so nothing has to be guessed. The wheel map (Experiments, "Map the wheel objects") now searches the wheel objects for both: a load field (positive on all four, adding up to the car's weight, moving forward under braking) and a sideways force field (following each front tyre's own slip, the same way on both). Candidates go in the log with their offsets and sizes. Reads only.
+
+## 0.19.0
+
+- **A calmer wheel.** Drifting, the rim raced into the slide on its own and swung around centre 2 to 5.6 times a second (0.18.8's log; a calm wheel is under 1): the front tyres' pull had almost nothing slowing the rim (damper 8% at speed). The damper is now 20% at speed and 25% standing, raised to at least that in older profiles.
+- **No wheelspin shudder while sideways.** An AWD car's front tyres spin through a whole drift, and the shudder ran 10 to 17 seconds of every 30. It now fades out past 10 degrees of slide; pulling away still shudders.
+- **The Force feedback page is slimmer:** 7 settings gone. Prediction (off), response curve (linear), anti-deadzone, smoothing, rate limit and centre spring (off), and "Tyres from the game" (always on) are fixed. "Weight from roll" follows "Weight transfer" (was "Load from dive") and "Suspension kicks" follows "Bumps and kerbs". Damper at speed is now the first setting under Wheel feel.
+
+## 0.18.9
+
+- **Fix: random kicks in the rim from 0.18.7's suspension detail.** The compression field is right (0.18.8's log: 0 to 0.27 against the car's 0.275 of travel, upper 0.125, lower -0.150), but it jumps when a wheel leaves the road or the game resets it ("fastest left against right 30 m/s"; a real suspension moves a few), and each jump kicked the rim: bumps rose to 1% average, ten times before, shoving the wheel on the highway. Readings faster than 3 m/s and wheels off the ground give no kick now; the log counts the dropped jumps.
+- **The game's tyre data, searched deeper.** 0.18.8 found no pointer to it in the front wheel object itself. It is now searched two pointers deep from both front wheels, then from the car's handling modules, on its own thread once per car; every hit is logged with its path and values, and the path both fronts share is used.
+- The steering mode and ratio are in the force feedback settings line.
+
+## 0.18.8
+
+- **The grip peak from the game's own tyre data, no learning.** 0.18.7's learnt grip limit is gone. The 1.0.2.1 SDK names the game's tyre type (`_0xE2D1C022`): road and off-road performance (`_0x8D26DFF3`: fPeakSlipAngle, fPeakSlipRatio, fAdhesionLimitAngle, fAdhesionLimitRatio, fPeakForceCoefficient, fSlidingForceCoefficient, friction multipliers), temperature and load figures. On getting in, the front wheel object is searched for a pointer to a block that reads as exactly that (every field checked: peak below the adhesion limit, peak force above sliding, an off-road block of the same shape, a tyre temperature); every hit is logged with its values ("tyres: wheel +0x.. -> ...: peak slip angle X deg ..."), and the one both fronts share sets where the wheel goes light ("tyres: using the game's peak slip angle"). Not found: the default, and the log says so.
+- **The suspension's data** from the `c746f5ed` handling module (its array of `_0xBDAF2DC0`: compression and rebound damping, upper and lower limits), logged per car ("suspension data: ..."), to check the compression read at the wheels (+0x2c4) against the car's travel.
+
+## 0.18.7
+
+The two pieces IKT's force has and ours did not, from the car:
+
+- **The grip limit per car.** Where the wheel goes light was the same for every car (6.9 deg of front slip). It is now learnt from the car as you drive: how hard it turns (speed x yaw rate) against its front slip angle, while the rear is not the one sliding; where the turning stops growing is the limit. Logged once learnt ("grip: <car>'s front tyres give most grip at X deg of slip"), kept per model for the session. Until then, the old figure.
+- **Road detail from the suspension.** The front wheels' compression (+0x2c4, found by the wheel map) is read every 8 ms; one front compressing faster than the other (a kerb or a pothole under one wheel) kicks the rim, as in IKT's mod, in place of the body's movement whenever it is read. The car map's check logs the range seen ("suspension: front compression a..b, fastest left against right").
+
+## 0.18.6
+
+- **The force no longer lags the car.** The front tyres' slip came to the force feedback through the game's script tick, 20 to 28 times a second (0.18.5's log: "a game reading every 35 to 56 ms", readings used up to 131 ms old), although the car map reads the wheels itself. The force now takes them straight from the car map on the device thread, read every 8 ms (was 16): a reading at most about a frame old, the way IKT's mod reads the car every frame.
+- With the fresh tyres, Prediction (which pushes the force ahead to hide that lag) is mostly not needed: 0 to 30% suggested.
+
+## 0.18.5
+
+- **Tyre build-up** (Force feedback > Tyres, 40% by default): the tyre force builds as the front loads, the way a real tyre takes a set over about a metre of rolling, instead of jumping with the slip ("an immediate force, where a sim ramps and loads it as you load the tyre"). At 100%: 3 m of rolling (0.15 s at 72 km/h), held to 0.3 s when slow; 0 = instant, as before.
+- **The force feedback settings are logged** when they change (strength, reverse, tyre force, grip loss, prediction, build-up, curve, damper and the rest), so a log shows what a tester had set.
+- 0.18.4's log: the direction check settled it on this wheel (Gudsen R3): "the rim moves with the force: Reverse force direction ON is right". Firmly held windows read "unclear", as they should.
+
+## 0.18.4
+
+- **Direction check** (in the log every 30 s): whether "Reverse force direction" is right for this wheel, measured on the wheel itself. Every change of force moves the rim within a few hundredths of a second (far faster than hands), so the force's changes are compared with the rim's speed changes 32 ms later: "direction check: the rim moves with the force (+0.xx): Reverse force direction OFF is right for this wheel", or "AGAINST the force: should be ON". Ends the guessing with the Reverse switch, for every wheel.
+- **No more rim buzz in the air:** the engine vibration now fades with the wheels off the ground like the others (0.18.3's log: in the air the engine ran into the limiter and buzzed the rim like a rumble strip).
+- 0.18.3's log: the lock fix holds (the Sultan measured 69.0 deg against 75.1 in its handling) and the game's tyre slip agrees with the car's movement 97 to 98% with the sign fixed.
+
+## 0.18.3
+
+- **Fix: the force pushed to full lock on some cars** (0.18.2's log, the Sultan rally car; also what a tester felt). The steering lock was measured right after getting in, while the game was still ignoring the steering (sent +0.65, applied +0.00): 18 degrees for a car with 64. With that lock the model's picture of the front tyres was wrong, so the check of the game's tyre slip learnt the opposite sign (+1, every other car -1), and the main force pushed away from centre. Now:
+  - the lock is measured against the steering the game *applied* (read every tick), only when it matches what was sent;
+  - a measured lock must agree with the car's handling (the wheels turn about 0.86 of it; between 0.6 and 1.15 is accepted), else it is measured again and logged;
+  - the game's tyre slip sign is fixed at -1 (the same on all four cars checked), no longer learnt; the checks are still counted and logged ("checked against the car's movement N times, X% agree": under about 70% means something is wrong).
+- Suspension: the Sultan has no slot-20 part, so that lead is out for this car. The wheel map found better ones in the wheel objects themselves: +0x2c4 (0..0.330 front, 0..0.335 rear, the same top per axle, like travel to a stop), +0x2c0, +0x200, +0x204 and +0x148 follow the bumps at each wheel.
+
+## 0.18.2
+
+- **Gauge styles** (Gearbox & display > Gauge style): full (as before), compact (gear and speed with a thin rev bar), speed only (one big number), rev strip (a long rev bar with the gear and speed at its ends). Each follows the theme, place and size; the gauge still turns off with its switch or F2.
+- **Weight from the car's mass** (Force feedback, under Strength): the car's real mass from its body module sets the force, the square root of its mass against a 1500 kg car (a 1000 kg car 0.82, a 2500 kg one 1.29 at 100%), held to 0.6..1.5. 50% by default; 0% = every car alike. Read only.
+- **Suspension lead:** the Nova menu looks up car part slot 20 just before it gathers the suspension struts. "Map the wheel objects" (Experiments) now reads that part alongside the wheels and logs its fields that move with bumps, roll and pitch ("slot 20 +0x..: range (bumps, roll, pitch, accel)"). Read only.
+
+## 0.18.1
+
+- **Steering lock in this car** waits until the setting has held still for 0.6 s before writing (0.18.0 wrote every menu step: 30 writes and re-measures while scrolling), and after the game rebuilds the car's handling (0.18.0's log at 173 s, with the gearbox's data changing) it writes the lock again from the new stock value, up to 3 times a minute, instead of stopping.
+- Research: every handling module of the car is logged once per car with its first floats ("handling module <key>: +0x.. value, ..."), to find where front and rear grip live (where the game's front tyres lose and find grip: the CTS-V's whips it round on the catch).
+- 0.18.0's log: the lock changes (V-STR: stock 43.0 deg, 150% wrote 64.5 deg in the handling, the wheels measured 55.1; the wheels turn about 0.86 of the handling's lock), goes back to stock, and 9.5 minutes with no freeze.
+
+## 0.18.0: Update 2 (testing)
+
+Rewritten around the car's handling modules, the way the Nova GTA VI menu reaches them (read from its binary: facts only, no code taken):
+
+- **The car's handling, exactly.** Registry slot 23 holds each car's module set, a small table from a module's key to the module; the drive handling (key 0xEDF48412) has the steering lock, front drive bias, brake force, handbrake force and low-speed traction loss, the body (0xB4E0F8B0) the mass. All logged once per car ("drive handling at ...: steering lock ..."). The old search near the transmission (0.6 to 0.17, which missed the Coquette's) is gone, with its log lines.
+- **Steering lock in this car** (Force feedback > This car): 50 to 250% of the car's stock lock in 10% steps, by Nova's rules: the stock value read and kept first and only trusted between 0.10 and 1.5 rad, the result held to 9..77 degrees, a handling other cars share left alone (checked over every car in the registry), the module found afresh before every write, a change the game makes meanwhile (it rebuilt the handling) stops it, and stock goes back when you get out or set it back. After a change the front wheels measure the lock again, so 1:1 steering and the soft lock follow, and the log shows whether it took. Kept per car model.
+- The lock until the wheels measure it now comes from the drive handling (then 40 degrees if that is not found).
+
 ## 0.17.4
 
 - **A freeze in 0.17.3** (driving to the drift pad, 2 minutes in). The log's timing says the game froze first (about 135.9 s): the gearbox line at 138.9 s was the mod noticing the game had stopped updating the gearbox for 3 s, a symptom. The mod's own threads share no locks that could deadlock each other.

@@ -6,6 +6,7 @@
 
 pub mod cars;
 pub mod ffb;
+pub mod ffb3;
 pub mod haptic;
 pub mod paddles;
 pub mod mapper;

@@ -50,6 +50,25 @@ Checks in the log once per car, then every 5 minutes: each wheel's contact patch
 when the map is right). Suspension travel is not found yet: Experiments > "Map the wheel objects" logs candidates
 (+0xa8c, +0x2c0, +0x140 and +0x80 to +0x88 so far).
 
+## Handling modules (read from the Nova GTA VI menu's binary, 2026-12-15; facts only, no code taken)
+
+Registry slot 23 (0x17) is a per-car module set: +0x20 module count, +0x28 module pointers, +0x30 group count, +0x38
+groups of 0x90 bytes (16 control bytes, then 16 entries of u32 key hash and u32 module index; a control byte >= 0 is
+an entry in use). Modules by key:
+
+| Key | Module | Field |
+| --- | --- | --- |
+| 0xedf48412 | drive handling | +0x08 steering lock (radians), +0xb4 brake force, +0xcc handbrake force, +0x108 low-speed traction loss |
+| 0xb4e0f8b0 | body | +0x08 mass (kg) |
+
+Each wheel object's +0x1170 points at the drive handling it reads (its brakes come from there). Nova's steering lock
+slider multiplies the stock lock by 0.5 to 2.5, refuses a stock value outside 0.10..1.5 rad, caps the result at
+0.15..1.35 rad (9 to 77 degrees), and leaves a module shared with other cars alone. 0.18.0 reads and changes the lock this way (`native/handling.rs`): registry slot 23, the module set's owner checked
+(+0x8, low 4 bits clear, as Nova checks it), the module found by key afresh before every write, the sharing check over
+every car's slot-23 part in the registry. Its hydraulics write strut
+objects: +0x30, +0x3c (ride height offset), +0x48 floats, +0x94 flags (bit 0 set after a change); how it reaches the
+struts was not traced.
+
 ## Force feedback
 
 Front-tyre model (like ikt's GTA V mod): the wheel pulls toward where the front tyres are really going and gets light
@@ -71,7 +90,8 @@ gap` line counts it; `flicker check` counts glitches.
 
 ## Steering lock
 
-Measured on the car itself (0.17.2): each front wheel object's steering angle (+0x12bc) over the steering the game was
+The stock lock comes from the car's drive handling (0.18.0, see Handling modules), and is measured on the car itself
+(0.17.2): each front wheel object's steering angle (+0x12bc) over the steering the game was
 given, with the wheel held still (both fronts averaged, which evens out Ackermann; the median of 15 readings, below
 90 km/h). Remembered per model for the session. Until the first turn measures it, the handling data's lock is used,
 else 40 degrees. Used for 1:1 steering's ratio, the soft lock and the force feedback; never changed (drift cars keep
@@ -89,3 +109,40 @@ their own lock whatever is written; the changer of 0.11 to 0.13.3 is gone).
 
 Delete `bin\mods\vise_wheel.dll` (while it is there the new DLL stays off and says so). The old profile is copied
 over by itself the first time.
+
+
+## IKT's force feedback (concepts only, from his readme, release notes and menu text; no code)
+
+Manual Transmission 5.9.x has two models: the "legacy" one (5.5 to 5.8: the steered wheels' slip angle against the car's
+optimal slip angle, fTractionCurveLateral, through a response curve, with normalisation for GTA's high slip values) and
+"V3" ("uses GTA's native tyre forces"). V3, as its menu describes it, works in newton-metres at the rim:
+
+- rack: the steered wheels' own lateral force (the game's), as self-aligning torque; past the grip peak a fade down to
+  a minimum ("understeer fade end", "steering force kept after the front tyres exceed the fade end");
+- wheel load: the two fronts' normal load, left against right, split into low, mid and high frequency bands;
+- suspension: compression velocity, averaged over a set time, clamped;
+- tyre scrub when standing or slow (fades out with speed), mechanical steering resistance, and viscous rack damping
+  (Nm per degree a second of rim speed, capped), calibrated to the wheelbase's maximum torque;
+- surface texture per material, collisions from acceleration and jerk thresholds, an optional LUT.
+
+### His telemetry (GTA V Enhanced, MT 5.9.1 V3, defaults, wheelbase 4 Nm; a 236 s drive, Dec 2026)
+
+Measured from the CSV, not read from code:
+
+- lateral_acceleration = Σ over steered wheels (projected Fy × lock-up factor × understeer factor) / mass, exactly.
+- steering output = 666.67 × that (full 10000 at 15 m/s²); Nm = output × 4 / 10000.
+- Understeer factor per axle (both fronts the same): 1 up to the peak, 0.25 by 1.5 × peak (fade end 1.5).
+- Normal load: signed = right − left (N); bands 1 Hz / 10 Hz, strengths 0.5 / 1 / 0; component = blended N × 10000 /
+  (mass × 15); it goes with the rack in corners (correlation +0.56).
+- Viscous: −0.005 Nm per °/s, capped 0.1 Nm. Rack resistance 0.2 Nm against rim motion, smoothstep ~8 → 60 °/s,
+  active almost always. Scrub up to ~1.1 Nm below ~3.2 m/s. Suspension force off (0); smoothing 0.1 s.
+- Output = plain sum of the parts, clipped. Typical rack 0.5 / 1.7 / 2.9 Nm (median / p90 / p99) on 4 Nm.
+- Game readings every ~27 ms (37 fps) in that drive.
+
+### His settings_wheel.ini (MT 5.9.1, [FORCE_FEEDBACK_V3], defaults apart from the 4 Nm wheelbase)
+
+SATAmpMult 1, LateralAccelerationAtFullFFB 15, WheelbaseMaximumTorqueNm 4, LooseSurfaceSATStrength 1,
+LooseSurfaceUndersteerFadeEnd 2.25, UndersteerFadeEnd 1.5, UndersteerMinimumStrength 0.25, Suspension 0 (limit 10000,
+smoothing 0.1 s), NormalLoad 0.5 / 1 Hz / 1 / 10 Hz / 0, TyreScrub on: 0.5 Nm/deg, breakaway 1 Nm, relaxation 0.25 m,
+full below 0.1 m/s, zero at 2 m/s; RackResistance on: 0.2 Nm, dead zone 0.05 Nm, 5 to 60 deg/s; viscous 0.005 Nm per
+deg/s capped 0.1 Nm; collision ×1, acceleration 75 m/s², jerk log 3.3 to 5.3, limit 10000, 0.1 s; SurfaceMult 1.

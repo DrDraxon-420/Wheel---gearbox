@@ -1,6 +1,6 @@
 [package]
 name = "wheel-gearbox"
-version = "0.17.4"
+version = "0.21.0"
 edition = "2021"
 description = "Force feedback for sim wheels, a manual gearbox and a gauge for GTA VI on jaxe; works with a wheel or a controller"
 license = "GPL-3.0-or-later"

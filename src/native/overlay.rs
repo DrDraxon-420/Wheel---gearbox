@@ -51,6 +51,18 @@ static SCALE_MAIN: AtomicU32 = AtomicU32::new(0x3F80_0000);
 /// (percent).
 pub static GAUGE_POS: AtomicU32 = AtomicU32::new(0);
 pub static GAUGE_SIZE: AtomicU32 = AtomicU32::new(100);
+/// The gauge's style (0.18.2), in the order of `tune::GAUGE_STYLES`: full, compact, speed only, rev strip.
+pub static GAUGE_STYLE: AtomicU32 = AtomicU32::new(0);
+
+/// The gauge's size for its style, unscaled.
+fn gauge_dims() -> (i32, i32) {
+    match GAUGE_STYLE.load(Relaxed) {
+        1 => (230, 96),
+        2 => (190, 96),
+        3 => (420, 56),
+        _ => (GW, GH),
+    }
+}
 
 /// The tuning menu while it is open (the device thread sets it).
 static MENU: Mutex<Option<View>> = Mutex::new(None);
@@ -458,7 +470,8 @@ unsafe fn place(hwnd: HWND) {
                     (sc(MW), h, POINT { x: sc(40), y: ((r.bottom - h) / 2).max(sc(10)) })
                 }
                 None => {
-                    let (gw, gh, m) = (sc(GW), sc(GH), sc(28));
+                    let (dw, dh) = gauge_dims();
+                    let (gw, gh, m) = (sc(dw), sc(dh), sc(28));
                     let x = match GAUGE_POS.load(Relaxed) {
                         1 => (r.right - gw) / 2,
                         2 | 4 => m,
@@ -479,6 +492,13 @@ unsafe fn place(hwnd: HWND) {
 }
 
 unsafe fn paint_gauge(dc: HDC, top: i32, w: i32, g: &Gauge) {
+    // SAFETY: as below, a valid device context.
+    match GAUGE_STYLE.load(Relaxed) {
+        1 => return unsafe { paint_compact(dc, top, w, g) },
+        2 => return unsafe { paint_speed(dc, top, w, g) },
+        3 => return unsafe { paint_strip(dc, top, w, g) },
+        _ => {}
+    }
     let left = w - sc(GW);
     let r = |l: i32, t: i32, rr: i32, b: i32| rect(left + sc(l), top + sc(t), left + sc(rr), top + sc(b));
     // SAFETY: a valid device context.
@@ -521,6 +541,84 @@ unsafe fn paint_gauge(dc: HDC, top: i32, w: i32, g: &Gauge) {
                 round(dc, rect(left + sc(a as i32), top + sc(108), left + sc((a + seg) as i32) - sc(2).max(1), top + sc(116)), sc(2), color);
             }
         }
+    }
+}
+
+/// The rev lights across `x0..x1` (unscaled) at `y`, `hgt` tall.
+unsafe fn rev_lights(dc: HDC, left: i32, top: i32, g: &Gauge, x0: i32, x1: i32, y: i32, hgt: i32, n: usize) {
+    let seg = (x1 - x0) as f32 / n as f32;
+    let flash = g.revs > 0.96;
+    for i in 0..n {
+        let share = (i as f32 + 1.0) / n as f32;
+        let lit = g.known && g.revs >= share - 0.5 / n as f32;
+        let color = if !lit {
+            th().track
+        } else if flash || share > 0.88 {
+            th().warn
+        } else if share > 0.7 {
+            th().accent
+        } else {
+            th().on
+        };
+        let a = x0 as f32 + i as f32 * seg;
+        // SAFETY: a valid device context.
+        unsafe { round(dc, rect(left + sc(a as i32), top + sc(y), left + sc((a + seg) as i32) - sc(2).max(1), top + sc(y + hgt)), sc(2), color) };
+    }
+}
+
+fn gear_colour(g: &Gauge) -> COLORREF {
+    if g.refused {
+        th().warn
+    } else if g.manual {
+        th().accent
+    } else {
+        th().text
+    }
+}
+
+/// Compact: the gear and the speed, a thin rev bar under them.
+unsafe fn paint_compact(dc: HDC, top: i32, w: i32, g: &Gauge) {
+    let (gw, gh) = gauge_dims();
+    let left = w - sc(gw);
+    let r = |l: i32, t: i32, rr: i32, b: i32| rect(left + sc(l), top + sc(t), left + sc(rr), top + sc(b));
+    // SAFETY: a valid device context.
+    unsafe {
+        round(dc, r(0, 0, gw, gh), sc(14), th().panel);
+        sunset(dc, r(14, 0, gw - 14, 3));
+        round(dc, r(10, 10, 82, 78), sc(10), th().raised);
+        draw(dc, &g.gear, r(10, 6, 82, 76), sc(52), 800, gear_colour(g), ONE | DT_CENTER);
+        draw(dc, &format!("{:.0}", g.speed), r(88, 4, gw - 12, 58), sc(46), 700, th().text, ONE | DT_RIGHT);
+        draw(dc, g.unit, r(88, 54, gw - 12, 72), sc(14), 600, th().dim, ONE | DT_RIGHT);
+        rev_lights(dc, left, top, g, 10, gw - 10, 84, 6, 14);
+    }
+}
+
+/// Speed only: one big number.
+unsafe fn paint_speed(dc: HDC, top: i32, w: i32, g: &Gauge) {
+    let (gw, gh) = gauge_dims();
+    let left = w - sc(gw);
+    let r = |l: i32, t: i32, rr: i32, b: i32| rect(left + sc(l), top + sc(t), left + sc(rr), top + sc(b));
+    // SAFETY: a valid device context.
+    unsafe {
+        round(dc, r(0, 0, gw, gh), sc(14), th().panel);
+        sunset(dc, r(14, 0, gw - 14, 3));
+        draw(dc, &format!("{:.0}", g.speed), r(8, 4, gw - 8, 70), sc(60), 800, th().text, ONE | DT_CENTER);
+        draw(dc, g.unit, r(8, 68, gw - 8, 88), sc(15), 600, th().dim, ONE | DT_CENTER);
+    }
+}
+
+/// Rev strip: a long rev bar with the gear at one end and the speed at the other.
+unsafe fn paint_strip(dc: HDC, top: i32, w: i32, g: &Gauge) {
+    let (gw, gh) = gauge_dims();
+    let left = w - sc(gw);
+    let r = |l: i32, t: i32, rr: i32, b: i32| rect(left + sc(l), top + sc(t), left + sc(rr), top + sc(b));
+    // SAFETY: a valid device context.
+    unsafe {
+        round(dc, r(0, 0, gw, gh), sc(12), th().panel);
+        draw(dc, &g.gear, r(8, 2, 56, 54), sc(40), 800, gear_colour(g), ONE | DT_CENTER);
+        rev_lights(dc, left, top, g, 62, gw - 98, 22, 12, 20);
+        draw(dc, &format!("{:.0}", g.speed), r(gw - 94, 2, gw - 10, 40), sc(30), 700, th().text, ONE | DT_RIGHT);
+        draw(dc, g.unit, r(gw - 94, 36, gw - 10, 52), sc(12), 600, th().dim, ONE | DT_RIGHT);
     }
 }
 

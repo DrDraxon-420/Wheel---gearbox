@@ -37,6 +37,36 @@ pub fn corr(a: &[f32], b: &[f32]) -> f64 {
 /// - suspension candidates: each wheel moves on its own (low "together"), within a suspension's range, with bumps.
 ///
 /// Fields that are copies of one already listed (same ranges) are left out.
+/// One car part read with the wheel map (0.18.2: the suspension lead, slot 20): its fields that move with the body's
+/// bumps, roll or pitch, strongest first, with their range. The fields a suspension would show (travel, spring force)
+/// follow the bumps and lean with roll and pitch.
+pub fn part_report(label: &str, frames: &[Vec<f32>], sig: &[Signals]) -> Vec<String> {
+    let n = frames.first().map_or(0, Vec::len);
+    let signal = |i: usize| -> Vec<f32> { sig.iter().map(|s| s[i]).collect() };
+    let (bumps, roll, pitch, accel) = (signal(2), signal(3), signal(4), signal(7));
+    let mut found: Vec<(f64, String)> = Vec::new();
+    for k in 0..n {
+        let s: Vec<f32> = frames.iter().map(|f| f[k]).collect();
+        if !s.iter().all(|x| x.is_finite() && x.abs() < 1e6) {
+            continue;
+        }
+        let (lo, hi) = s.iter().fold((f32::MAX, f32::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+        if hi - lo < 1e-4 {
+            continue;
+        }
+        let c = [corr(&s, &bumps), corr(&s, &roll), corr(&s, &pitch), corr(&s, &accel)];
+        let best = c.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        if best < 0.3 {
+            continue;
+        }
+        found.push((best, format!("+{:#x} {lo:.3}..{hi:.3} (bumps {:+.2}, roll {:+.2}, pitch {:+.2}, accel {:+.2})", k * 4, c[0], c[1], c[2], c[3])));
+    }
+    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut out = vec![format!("{label}: {} fields move with the body (of {n} read)", found.len())];
+    out.extend(found.into_iter().take(40).map(|(_, l)| format!("{label} {l}")));
+    out
+}
+
 pub fn wheel_sections(frames: &[Vec<Vec<f32>>], sig: &[Signals], n_fields: usize) -> Vec<String> {
     const NAMES: [&str; 4] = ["FL", "FR", "RL", "RR"];
     let n_w = frames.first().map_or(0, Vec::len);
@@ -185,5 +215,143 @@ mod tests {
         assert!(has("+0x4:", "cornering FL +1.00 FR -1.00 RL +1.00 RR -1.00"), "{lines:#?}");
         assert!(has("+0x8:", "acceleration FL +1.00 FR +1.00 RL -1.00 RR -1.00"), "{lines:#?}");
         assert!(has("+0xc:", "wheels together"), "{lines:#?}");
+    }
+}
+
+fn quantile(mut v: Vec<f32>, q: f32) -> f32 {
+    v.retain(|x| x.is_finite());
+    if v.is_empty() {
+        return f32::NAN;
+    }
+    v.sort_by(|a, b| a.total_cmp(b));
+    v[((v.len() - 1) as f32 * q).round() as usize]
+}
+
+/// The tyre fields IKT's newest force feedback is built on (0.19.1): each tyre's load and the sideways force the game
+/// itself works out for it. Searched for in the wheel map's frames, by what such a field must do:
+///
+/// - load: positive on all four wheels, the four adding up to the car's weight (in kg, in newtons, or as shares of 1),
+///   and moving to the fronts under braking (the front pair against the rear pair, against the car's acceleration);
+/// - sideways force: on both fronts following that wheel's own side slip (the game's, +0xB60), the same way on both,
+///   and big enough to be a force.
+///
+/// Frames are `[frame][wheel][field]`, wheels front-left, front-right, rear-left, rear-right.
+pub fn tyre_force_report(frames: &[Vec<Vec<f32>>], sig: &[Signals], n_fields: usize, mass_kg: Option<f32>) -> Vec<String> {
+    const SLIP: usize = 0xB60 / 4;
+    let mut out = Vec::new();
+    if frames.len() < 60 || frames.iter().any(|f| f.len() < 4) {
+        return out;
+    }
+    let accel: Vec<f32> = sig.iter().map(|s| s[7]).collect();
+    // load
+    let mut loads: Vec<(f32, String)> = Vec::new();
+    for i in 0..n_fields {
+        if i == SLIP {
+            continue;
+        }
+        let positive = frames.iter().filter(|f| f[..4].iter().all(|w| w.get(i).is_some_and(|v| v.is_finite() && *v > 0.0))).count();
+        if (positive as f32) < frames.len() as f32 * 0.6 {
+            continue;
+        }
+        let sums: Vec<f32> = frames.iter().map(|f| f[..4].iter().map(|w| w[i]).sum()).collect();
+        let fore_aft: Vec<f32> = frames.iter().map(|f| (f[0][i] + f[1][i]) - (f[2][i] + f[3][i])).collect();
+        let moves = quantile(fore_aft.clone(), 0.95) - quantile(fore_aft.clone(), 0.05);
+        let med = quantile(sums, 0.5);
+        if !(med.is_finite() && med > 0.0 && moves > med * 0.02) {
+            continue;
+        }
+        let brake = corr(&fore_aft, &accel.iter().map(|a| -a).collect::<Vec<_>>());
+        let mut units = vec![(1.0f32, "shares of 1")];
+        if let Some(m) = mass_kg {
+            units.push((m, "kg"));
+            units.push((m * 9.81, "N"));
+        }
+        for (want, unit) in units {
+            let off = (med / want - 1.0).abs();
+            if off < 0.2 && brake > 0.2 {
+                let per: Vec<String> = (0..4).map(|w| format!("{:.0}", quantile(frames.iter().map(|f| f[w][i]).collect(), 0.5))).collect();
+                loads.push((off - brake as f32 * 0.1, format!(
+                    "tyre search: load candidate +{:#x}: the four add up to {med:.1} ({unit}, {:.0}% off), each {}, to the front under braking {brake:+.2}",
+                    i * 4, off * 100.0, per.join("/")
+                )));
+            }
+        }
+    }
+    loads.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if loads.is_empty() {
+        out.push("tyre search: no field that adds up to the car's weight and moves forward under braking (was there a hard stop?)".into());
+    }
+    out.extend(loads.into_iter().take(6).map(|l| l.1));
+    // sideways force
+    let slip_of = |w: usize| frames.iter().map(|f| f[w].get(SLIP).copied().unwrap_or(0.0).atan()).collect::<Vec<f32>>();
+    let (sl, sr) = (slip_of(0), slip_of(1));
+    let corner: Vec<f32> = sig.iter().map(|s| s[6]).collect();
+    let weight_n = mass_kg.map(|m| m * 9.81 / 4.0);
+    let mut forces: Vec<(f64, String)> = Vec::new();
+    for i in 0..n_fields {
+        if i == SLIP {
+            continue;
+        }
+        let a: Vec<f32> = frames.iter().map(|f| f[0][i]).collect();
+        let b: Vec<f32> = frames.iter().map(|f| f[1][i]).collect();
+        if a.iter().chain(&b).any(|v| !v.is_finite()) {
+            continue;
+        }
+        let (ca, cb) = (corr(&a, &sl), corr(&b, &sr));
+        if ca * cb <= 0.0 || ca.abs().min(cb.abs()) < 0.5 {
+            continue;
+        }
+        let big = quantile(a.iter().map(|v| v.abs()).collect(), 0.95);
+        if big < 1e-3 {
+            continue;
+        }
+        let scale = weight_n.map_or(String::new(), |w| format!(", {:.2} of a wheel's weight in N", big / w));
+        forces.push((ca.abs().min(cb.abs()), format!(
+            "tyre search: sideways force candidate +{:#x}: follows its own side slip {ca:+.2} (left) {cb:+.2} (right), with the car's cornering {:+.2}; 95% of readings within {big:.2}{scale}",
+            i * 4, corr(&a, &corner)
+        )));
+    }
+    forces.sort_by(|a, b| b.0.total_cmp(&a.0));
+    if forces.is_empty() {
+        out.push("tyre search: no field on the fronts that follows the tyre's side slip (were there corners both ways?)".into());
+    }
+    out.extend(forces.into_iter().take(10).map(|f| f.1));
+    out
+}
+
+#[cfg(test)]
+mod tyre_search_tests {
+    use super::*;
+
+    #[test]
+    fn the_tyre_search_finds_a_load_and_a_sideways_force() {
+        let n = 0x1300 / 4;
+        let (load_i, force_i, slip_i) = (0x400 / 4, 0x500 / 4, 0xB60 / 4);
+        let mass = 1400.0f32;
+        let mut frames = Vec::new();
+        let mut sig = Vec::new();
+        for k in 0..400 {
+            let t = k as f32 * 0.05;
+            let accel = 6.0 * (t * 0.7).sin();
+            let slip = 0.1 * (t * 1.3).sin();
+            let mut wheels = Vec::new();
+            for w in 0..4 {
+                let mut f = vec![0.0f32; n];
+                for (j, v) in f.iter_mut().enumerate() {
+                    *v = ((j * 7 + k * 13 + w) % 17) as f32 * 0.01;
+                }
+                let front = w < 2;
+                let shift = if front { -accel * 15.0 } else { accel * 15.0 };
+                f[load_i] = mass / 4.0 + shift;
+                f[slip_i] = slip;
+                f[force_i] = -slip * 30_000.0 * if front { 1.0 } else { 0.5 };
+                wheels.push(f);
+            }
+            frames.push(wheels);
+            sig.push([20.0, 0.0, 0.0, 0.0, 0.0, 0.0, slip * 50.0, accel]);
+        }
+        let lines = tyre_force_report(&frames, &sig, n, Some(mass)).join("\n");
+        assert!(lines.contains("load candidate +0x400") && lines.contains("(kg"), "{lines}");
+        assert!(lines.contains("sideways force candidate +0x500"), "{lines}");
     }
 }

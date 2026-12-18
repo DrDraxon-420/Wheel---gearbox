@@ -1,304 +1,305 @@
-//! The player's car's steering lock, from the game's handling data, for 1:1 steering.
+//! The car's handling modules (0.18.0), the way the Nova GTA VI menu reaches them (read from its binary: facts, no
+//! code): registry slot 23 holds each car's module set, a small hash table from a module's key to the module. The
+//! drive handling (key 0xEDF48412, `_0xEDF48412` in the 1.0.2.1 SDK dump) holds the steering lock (+0x08, radians),
+//! the front drive bias (+0x64), brake force (+0xB4), handbrake force (+0xCC) and low-speed traction loss (+0x108);
+//! the body (key 0xB4E0F8B0) the mass (+0x08, kg). Replaces the search of 0.6 to 0.17, which looked for the drive
+//! handling near the transmission and missed it on some cars (the Coquette).
 //!
-//! GTA VI splits a car's handling into components (the SDK dump of 1.0.2.1: a handling item `_0x90779A14` holds up to
-//! seven component pointers at +0x10; the steering-and-brakes component `_0xEDF48412` has `fSteeringLock` at +0x08,
-//! `fDriveBiasFront` at +0x64, `fBrakeForce` at +0xB4 and `fHandBrakeForce` at +0xCC). The gearbox of the player's
-//! car points at its handling (+0x08, from Manual 6's notes). Which of those the pointer is has not been seen in a
-//! run yet, so this looks at the pointer itself, the pointers it holds, and accepts a component only when all four
-//! fields are plausible at once. What it found, or the raw words when nothing fits, goes to the log.
-//!
-//! Seen in 0.6.0's first run: the gearbox's pointer is the transmission component (a vtable in the game's image,
-//! then 1, 0.9, a final-drive-like 3.85 ...), which holds no pointers to the others. The components of one car are
-//! read by the same parser pass, so they sit near each other: [`probe`] then searches 64 KB around the transmission
-//! for a block that starts with a vtable and has the steering component's shape, and for the handling item that
-//! points at the transmission (its component array holds the steering component too).
+//! The steering lock per car follows Nova's rules: the stock value is read and kept first, a stock value outside
+//! 0.10..1.5 rad is left alone, the new one is the stock times the share asked for, held to 0.15..1.35 rad (9 to 77
+//! degrees), a module other cars share is left alone, the module is found afresh before every write, a value the game
+//! changed meanwhile (it rebuilt the handling) stops the change, and the stock value goes back when you leave the car
+//! or set it back. The lock measured on the front wheels then shows whether it took.
 
-use super::lease::Lease;
-use super::image::{in_game, read};
+use std::time::{Duration, Instant};
 
-fn f32_at(b: &[u8], off: usize) -> Option<f32> {
-    Some(f32::from_le_bytes(b.get(off..off + 4)?.try_into().ok()?))
+use super::{carmap, image, log};
+
+pub const SLOT_MODULES: usize = 23;
+pub const KEY_DRIVE: u32 = 0xEDF4_8412;
+pub const KEY_BODY: u32 = 0xB4E0_F8B0;
+const LOCK: usize = 0x08;
+/// Nova's limits: the stock lock it trusts, and the lock it writes (radians).
+const STOCK_OK: (f32, f32) = (0.10, 1.5);
+const WRITE_LIMITS: (f32, f32) = (0.15, 1.35);
+
+fn u32_in(b: &[u8], at: usize) -> u32 {
+    b.get(at..at + 4).map_or(0, |x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))
+}
+fn u64_in(b: &[u8], at: usize) -> u64 {
+    b.get(at..at + 8).map_or(0, |x| u64::from_le_bytes(x.try_into().unwrap_or([0; 8])))
+}
+fn f32_at(a: usize) -> Option<f32> {
+    image::read(a, 4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).filter(|x| x.is_finite())
+}
+fn pointer_ok(p: usize) -> bool {
+    (0x1_0000..0x7FFF_FFFE_FFFF).contains(&p) && p & 3 == 0
 }
 
-fn u64_at(b: &[u8], off: usize) -> Option<u64> {
-    Some(u64::from_le_bytes(b.get(off..off + 8)?.try_into().ok()?))
-}
-
-/// A steering lock in radians when `bytes` (from a component's start) look like the steering-and-brakes component.
-pub fn steering_lock(bytes: &[u8]) -> Option<f32> {
-    let lock = f32_at(bytes, 0x08)?;
-    let bias = f32_at(bytes, 0x64)?;
-    let brake = f32_at(bytes, 0xB4)?;
-    let handbrake = f32_at(bytes, 0xCC)?;
-    let fine = |v: f32, lo: f32, hi: f32| v.is_finite() && v >= lo && v <= hi;
-    if !(fine(bias, 0.0, 1.0) && fine(brake, 0.01, 10.0) && fine(handbrake, 0.01, 10.0)) {
-        return None;
+/// In a module set (a slot-23 part), the module filed under `key`: +0x20 module count, +0x28 the modules, +0x30 group
+/// count, +0x38 the groups (0x90 bytes each: 16 control bytes, then 16 entries of key and module index; a control
+/// byte below zero is an empty entry).
+pub fn module_in(set: usize, key: u32) -> Result<usize, String> {
+    let h = image::read(set + 0x20, 0x20).ok_or("module set unreadable")?;
+    let (count, mods, groups_n, groups) = (u32_in(&h, 0) as usize, u64_in(&h, 8) as usize, u32_in(&h, 0x10) as usize, u64_in(&h, 0x18) as usize);
+    if !(1..=256).contains(&count) || !(1..=64).contains(&groups_n) || !pointer_ok(mods) || !pointer_ok(groups) {
+        return Err(format!("module set looks wrong: {count} modules, {groups_n} groups"));
     }
-    if fine(lock, 0.2, 1.58) {
-        Some(lock)
-    } else if fine(lock, 12.0, 90.0) {
-        Some(lock.to_radians())
-    } else {
-        None
-    }
-}
-
-fn plausible_pointer(p: u64) -> bool {
-    p > 0x1_0000 && p < 0x7FFF_FFFF_0000 && p % 8 == 0
-}
-
-/// Where a car's steering lock is stored: the address, whether the game keeps it in radians (else degrees), and the
-/// route that led here (see [`super::lease`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LockAt {
-    pub addr: usize,
-    pub radians: bool,
-    pub lease: Lease,
-}
-
-/// The lock in the component at `base` (whose first bytes are `bytes`), leased by `route` plus the component's own
-/// first word (its type: a different object moved in there would have another).
-fn lock_at(base: usize, bytes: &[u8], route: Lease) -> LockAt {
-    let v = f32_at(bytes, 0x08).unwrap_or(0.0);
-    let first = u64_at(bytes, 0).unwrap_or(0);
-    LockAt { addr: base + 0x08, radians: v < 2.0, lease: route.with(base, first) }
-}
-
-/// Looks for the steering lock from the gearbox's handling pointer. Returns it (radians), a line for the log, and
-/// where it is stored.
-/// `gearbox` is the player's gearbox, whose handling pointer (at +8) is `handling`: the lease's owner and first link.
-/// `vehicle` is the player's vehicle object (0 if not known yet), for the route from the car itself.
-pub fn probe(gearbox: u64, handling: u64, vehicle: u64) -> (Option<f32>, String, Option<LockAt>) {
-    let route = Lease::new(gearbox).with(gearbox as usize + 8, handling);
-    let first = probe_inner(route, handling);
-    if first.0.is_some() {
-        return first;
-    }
-    // 0.13.1: two more routes, both tied to this car (never "the nearest block shaped like a steering component",
-    // which further out could be another car's): the component list that points back at this transmission, looked for
-    // much further away; and the car object's own pointers, two steps deep.
-    if let Some(found) = far_list(route, handling) {
-        return found;
-    }
-    if vehicle != 0 {
-        if let Some(found) = from_vehicle(Lease::new(gearbox), vehicle) {
-            return found;
-        }
-    }
-    (None, format!("{}; {}", first.1, near_miss(handling)), None)
-}
-
-/// The steering component in a component list that also lists this transmission (`handling`), up to 256 KB away.
-fn far_list(route: Lease, handling: u64) -> Option<(Option<f32>, String, Option<LockAt>)> {
-    const FAR: u64 = 0x40000;
-    let from = handling.saturating_sub(FAR) & !0xFFF;
-    for page in 0..(2 * FAR / 0x1000) {
-        let base = from + page * 0x1000;
-        let Some(bytes) = read(base as usize, 0x1000) else { continue };
-        for o in (0..0x1000).step_by(8) {
-            if u64_at(&bytes, o) != Some(handling) {
+    for g in 0..groups_n {
+        let b = image::read(groups + g * 0x90, 0x90).ok_or("module table unreadable")?;
+        for i in 0..16 {
+            if (b[i] as i8) < 0 || u32_in(&b, 0x10 + i * 8) != key {
                 continue;
             }
-            let slot_at = base as usize + o;
-            for k in -7i64..=7 {
-                let at = (slot_at as i64 + k * 8) as usize;
-                let Some(p) = read(at, 8).and_then(|b| u64_at(&b, 0)) else { continue };
-                if p == handling || !plausible_pointer(p) {
-                    continue;
+            let idx = u32_in(&b, 0x14 + i * 8) as usize;
+            if idx >= count {
+                return Err(format!("module index {idx} of {count}"));
+            }
+            let m = image::read(mods + idx * 8, 8).map_or(0, |b| u64_in(&b, 0) as usize);
+            return if pointer_ok(m) { Ok(m) } else { Err(format!("module pointer {m:#x}")) };
+        }
+    }
+    Err(format!("no module {key:#010x} in this car"))
+}
+
+/// The car's module set, its owner checked.
+fn set_of(ent: usize) -> Result<usize, String> {
+    let handle = image::read(ent + 0x9c, 4).map(|b| u32_in(&b, 0)).ok_or("handle unreadable")?;
+    let (set, _) = carmap::component(handle, SLOT_MODULES)?;
+    let owner = image::read(set + 8, 8).map_or(0, |b| u64_in(&b, 0) as usize) & !15;
+    if owner != ent {
+        return Err("the module set belongs to another object".into());
+    }
+    Ok(set)
+}
+
+/// The car's module set (its slot-23 part), owner checked.
+pub fn set_of_pub(ent: usize) -> Option<usize> {
+    set_of(ent).ok()
+}
+
+pub fn drive_of(ent: usize) -> Result<usize, String> {
+    module_in(set_of(ent)?, KEY_DRIVE)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Drive {
+    /// Radians.
+    pub lock: f32,
+    pub front_bias: f32,
+    pub brake: f32,
+    pub handbrake: f32,
+    pub traction_loss: f32,
+}
+
+pub fn read_drive(module: usize) -> Option<Drive> {
+    let b = image::read(module, 0x10c)?;
+    let f = |at: usize| f32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    let d = Drive { lock: f(LOCK), front_bias: f(0x64), brake: f(0xb4), handbrake: f(0xcc), traction_loss: f(0x108) };
+    [d.lock, d.front_bias, d.brake, d.handbrake, d.traction_loss].iter().all(|x| x.is_finite()).then_some(d)
+}
+
+/// Every module of the car with its key and first floats (0.18.1, for finding the grip fields): one line per module.
+pub fn modules_report(ent: usize) -> Result<Vec<String>, String> {
+    let set = set_of(ent)?;
+    let h = image::read(set + 0x20, 0x20).ok_or("module set unreadable")?;
+    let (count, groups_n, groups) = (u32_in(&h, 0) as usize, u32_in(&h, 0x10) as usize, u64_in(&h, 0x18) as usize);
+    if !(1..=256).contains(&count) || !(1..=64).contains(&groups_n) || !pointer_ok(groups) {
+        return Err("module set looks wrong".into());
+    }
+    let mut out = Vec::new();
+    for g in 0..groups_n {
+        let b = image::read(groups + g * 0x90, 0x90).ok_or("module table unreadable")?;
+        for i in 0..16 {
+            if (b[i] as i8) < 0 {
+                continue;
+            }
+            let key = u32_in(&b, 0x10 + i * 8);
+            let Ok(m) = module_in(set, key) else { continue };
+            let Some(w) = image::read(m + 8, 0x100) else { continue };
+            let floats: Vec<String> = (0..0x40)
+                .map(|k| f32::from_le_bytes([w[k * 4], w[k * 4 + 1], w[k * 4 + 2], w[k * 4 + 3]]))
+                .enumerate()
+                .filter(|(_, x)| x.is_finite() && *x != 0.0 && x.abs() < 1e5 && x.abs() > 1e-4)
+                .map(|(k, x)| format!("+{:#x} {x:.3}", 8 + k * 4))
+                .collect();
+            out.push(format!("{key:08x}: {}", floats.join(", ")));
+        }
+    }
+    Ok(out)
+}
+
+/// The car's mass, kg.
+pub fn mass_of(ent: usize) -> Option<f32> {
+    let body = module_in(set_of(ent).ok()?, KEY_BODY).ok()?;
+    f32_at(body + 8).filter(|m| (10.0..=200_000.0).contains(m))
+}
+
+/// The car's stock steering lock from its drive handling, radians (for 1:1 steering before the wheels measure it).
+pub fn lock_of(ent: usize) -> Option<f32> {
+    let d = read_drive(drive_of(ent).ok()?)?;
+    (STOCK_OK.0..=STOCK_OK.1).contains(&d.lock).then_some(d.lock)
+}
+
+/// How many other cars' module sets hold this drive handling (Nova leaves a shared one alone).
+fn sharers(ent: usize, module: usize) -> Result<usize, String> {
+    let own = set_of(ent)?;
+    let parts = carmap::slot_parts(SLOT_MODULES)?;
+    Ok(parts.into_iter().filter(|&p| p != own && module_in(p, KEY_DRIVE).is_ok_and(|m| m == module)).count())
+}
+
+/// The new lock for a share of the stock one (Nova's rule), radians; None when the stock value is not trusted.
+pub fn tuned_lock(stock: f32, percent: u32) -> Option<f32> {
+    (STOCK_OK.0..=STOCK_OK.1).contains(&stock).then(|| (stock * percent as f32 / 100.0).clamp(WRITE_LIMITS.0, WRITE_LIMITS.1))
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Applied {
+    ent: usize,
+    module: usize,
+    stock: f32,
+    written: f32,
+    percent: u32,
+}
+
+/// The steering lock per car, run from the device thread.
+#[derive(Debug, Default)]
+pub struct LockTuner {
+    applied: Option<Applied>,
+    /// Left alone for this car at this setting (shared, untrusted stock, rebuilt): not tried again until either
+    /// changes.
+    refused: Option<(usize, u32)>,
+    last: Option<Instant>,
+    /// The setting asked for and since when: written once it has held still (0.18.1: scrolling through the menu
+    /// wrote every step).
+    asked: Option<(usize, u32, Instant)>,
+    /// Times the game rebuilt this car's handling and the lock was written again (0.18.1), and since when it counts.
+    rebuilds: (usize, u32, Option<Instant>),
+}
+
+/// The setting must hold this long before it is written.
+const SETTLE: Duration = Duration::from_millis(600);
+/// Written again after the game rebuilds the handling at most this often in a minute (then left to the game).
+const REBUILDS_PER_MINUTE: u32 = 3;
+
+/// What a tick did, for the wheels to measure the lock again.
+#[derive(Debug, PartialEq)]
+pub enum Change {
+    None,
+    Written,
+}
+
+impl LockTuner {
+    /// `ent` the car you are in (0 none), `percent` its lock setting (0 or 100 = stock). Twice a second.
+    pub fn tick(&mut self, ent: usize, percent: u32) -> Change {
+        if self.last.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
+            return Change::None;
+        }
+        self.last = Some(Instant::now());
+        let percent = if percent == 100 { 0 } else { percent };
+        // the setting must hold still before anything is written (getting in or out acts at once)
+        let settled = match self.asked {
+            Some((e, p, since)) if e == ent && p == percent => since.elapsed() >= SETTLE,
+            Some((e, _, _)) if e == ent => {
+                self.asked = Some((ent, percent, Instant::now()));
+                false
+            }
+            _ => {
+                self.asked = Some((ent, percent, Instant::now()));
+                true
+            }
+        };
+        if !settled {
+            return Change::None;
+        }
+        if let Some(a) = self.applied {
+            if a.ent != ent || percent == 0 {
+                self.restore(if a.ent != ent { "you left the car" } else { "set back to stock" });
+                return Change::Written;
+            }
+        }
+        if ent == 0 || percent == 0 || self.refused == Some((ent, percent)) {
+            return Change::None;
+        }
+        let module = match drive_of(ent) {
+            Ok(m) => m,
+            Err(e) => return self.refuse(ent, percent, &format!("its drive handling was not found ({e})")),
+        };
+        let Some(now) = f32_at(module + LOCK) else { return self.refuse(ent, percent, "its steering lock could not be read") };
+        if let Some(a) = self.applied {
+            if a.module != module || (now - a.written).abs() > 1e-4 {
+                // The game rebuilt the handling: what is there now is its own value, the stock one again. Written again
+                // from it (0.18.1), a few times a minute at most (something else writing the lock is left alone).
+                self.applied = None;
+                if self.rebuilds.0 != ent || self.rebuilds.2.map_or(true, |t| t.elapsed() > Duration::from_secs(60)) {
+                    self.rebuilds = (ent, 0, Some(Instant::now()));
                 }
-                if let Some(c) = read(p as usize, 0xD0) {
-                    if u64_at(&c, 0).is_some_and(in_game) {
-                        if let Some(lock) = steering_lock(&c) {
-                            return Some((
-                                Some(lock),
-                                format!("steering lock {:.1} deg (component listed with the transmission, {:+#x} away, at {p:#x})", lock.to_degrees(), slot_at as i64 - handling as i64),
-                                Some(lock_at(p as usize, &c, route.with(slot_at, handling).with(at, p))),
-                            ));
-                        }
-                    }
+                self.rebuilds.1 += 1;
+                if self.rebuilds.1 > REBUILDS_PER_MINUTE {
+                    return self.refuse(ent, percent, "the game keeps rebuilding the car's handling (or something else writes the lock); left to it (get out and back in to try again)");
                 }
+                log::line(format!("steering lock: the game rebuilt the car's handling (stock {:.1} deg there now); writing it again", now.to_degrees()));
+            }
+            if a.percent == percent {
+                return Change::None;
             }
         }
+        let stock = self.applied.map_or(now, |a| a.stock);
+        let Some(target) = tuned_lock(stock, percent) else {
+            return self.refuse(ent, percent, &format!("its stock lock {:.1} deg is outside what is trusted", stock.to_degrees()));
+        };
+        if self.applied.is_none() {
+            match sharers(ent, module) {
+                Ok(0) => {}
+                Ok(n) => return self.refuse(ent, percent, &format!("its handling is shared with {n} other car(s), so it is left alone")),
+                Err(e) => return self.refuse(ent, percent, &format!("could not check whether its handling is shared ({e})")),
+            }
+        }
+        if !image::safe_write(module + LOCK, &target.to_le_bytes()) {
+            return self.refuse(ent, percent, "the write was refused");
+        }
+        log::line(format!(
+            "steering lock: {:.1} deg in the handling (stock {:.1} x {percent}%{}); the front wheels will measure it again",
+            target.to_degrees(),
+            stock.to_degrees(),
+            if (stock * percent as f32 / 100.0 - target).abs() > 1e-4 { ", held to 9..77 deg" } else { "" }
+        ));
+        self.applied = Some(Applied { ent, module, stock, written: target, percent });
+        self.refused = None;
+        Change::Written
     }
-    None
-}
 
-/// The steering component behind the vehicle object's pointers, one or two steps away.
-fn from_vehicle(owner: Lease, vehicle: u64) -> Option<(Option<f32>, String, Option<LockAt>)> {
-    let ent = read(vehicle as usize, 0x200)?;
-    let ptrs = |bytes: &[u8], max: usize| -> Vec<(usize, u64)> {
-        (0..bytes.len() / 8)
-            .filter_map(|i| u64_at(bytes, i * 8).filter(|p| plausible_pointer(*p) && !in_game(*p)).map(|p| (i * 8, p)))
-            .take(max)
-            .collect()
-    };
-    let check = |p: u64| -> Option<(f32, Vec<u8>)> {
-        let c = read(p as usize, 0xD0)?;
-        if !u64_at(&c, 0).is_some_and(in_game) {
-            return None;
-        }
-        steering_lock(&c).map(|l| (l, c))
-    };
-    for (o1, p1) in ptrs(&ent, 64) {
-        let link1 = (vehicle as usize + o1, p1);
-        if let Some((lock, c)) = check(p1) {
-            return Some((
-                Some(lock),
-                format!("steering lock {:.1} deg (the car's own pointer at +{o1:#x})", lock.to_degrees()),
-                Some(lock_at(p1 as usize, &c, owner.with(link1.0, link1.1))),
-            ));
-        }
-        let Some(level1) = read(p1 as usize, 0x200) else { continue };
-        for (o2, p2) in ptrs(&level1, 64) {
-            if let Some((lock, c)) = check(p2) {
-                return Some((
-                    Some(lock),
-                    format!("steering lock {:.1} deg (from the car: +{o1:#x} -> +{o2:#x})", lock.to_degrees()),
-                    Some(lock_at(p2 as usize, &c, owner.with(link1.0, link1.1).with(p1 as usize + o2, p2))),
-                ));
-            }
-        }
+    fn refuse(&mut self, ent: usize, percent: u32, why: &str) -> Change {
+        log::line(format!("steering lock: not changed: {why}"));
+        self.refused = Some((ent, percent));
+        Change::None
     }
-    None
-}
 
-/// For the log when nothing was found: the nearest block near the transmission that has a type and a lock-like
-/// value, and which check it failed (so the next log says why this car's lock was not recognised).
-fn near_miss(handling: u64) -> String {
-    const SPAN: u64 = 0x8000;
-    let from = handling.saturating_sub(SPAN) & !0xFFF;
-    let mut best: Option<(i64, String)> = None;
-    for page in 0..(2 * SPAN / 0x1000) {
-        let base = from + page * 0x1000;
-        let Some(bytes) = read(base as usize, 0x1000 + 0xD0).or_else(|| read(base as usize, 0x1000)) else { continue };
-        for o in (0..bytes.len().saturating_sub(0xD0)).step_by(8) {
-            if !u64_at(&bytes, o).is_some_and(in_game) {
-                continue;
+    /// The stock value back, if what is there is still ours (else the game has replaced it with its own already).
+    pub fn restore(&mut self, why: &str) {
+        let Some(a) = self.applied.take() else { return };
+        self.refused = None;
+        match f32_at(a.module + LOCK) {
+            Some(v) if (v - a.written).abs() <= 1e-4 => {
+                let ok = image::safe_write(a.module + LOCK, &a.stock.to_le_bytes());
+                log::line(format!("steering lock: back to stock {:.1} deg ({why}){}", a.stock.to_degrees(), if ok { "" } else { "; the write was refused" }));
             }
-            let w = &bytes[o..o + 0xD0];
-            let (Some(lock), Some(bias), Some(brake), Some(hb)) = (f32_at(w, 0x08), f32_at(w, 0x64), f32_at(w, 0xB4), f32_at(w, 0xCC)) else {
-                continue;
-            };
-            let lockish = lock.is_finite() && ((0.1..=1.6).contains(&lock) || (5.0..=95.0).contains(&lock));
-            if !lockish {
-                continue;
-            }
-            let d = ((base + o as u64) as i64 - handling as i64).abs();
-            if best.as_ref().is_none_or(|b| d < b.0) {
-                best = Some((d, format!("nearest typed block {:+#x} away: lock {lock:.3}, bias {bias:.3}, brake {brake:.3}, handbrake {hb:.3}", (base + o as u64) as i64 - handling as i64)));
-            }
+            _ => log::line(format!("steering lock: not restored ({why}): the game had already replaced it")),
         }
     }
-    best.map_or("no typed block with a lock-like value within 32 KB".to_string(), |b| b.1)
-}
-
-fn probe_inner(route: Lease, handling: u64) -> (Option<f32>, String, Option<LockAt>) {
-    if !plausible_pointer(handling) {
-        return (None, format!("handling pointer {handling:#x} is not a pointer"), None);
-    }
-    let Some(head) = read(handling as usize, 0x100) else {
-        return (None, format!("handling at {handling:#x} is not readable"), None);
-    };
-    if let Some(lock) = steering_lock(&head) {
-        return (Some(lock), format!("steering lock {:.1} deg (the handling pointer is the steering component)", lock.to_degrees()), Some(lock_at(handling as usize, &head, route)));
-    }
-    for slot in 0..(0x100 / 8) {
-        let Some(p) = u64_at(&head, slot * 8) else { continue };
-        if !plausible_pointer(p) {
-            continue;
-        }
-        if let Some(c) = read(p as usize, 0xD0) {
-            if let Some(lock) = steering_lock(&c) {
-                return (
-                    Some(lock),
-                    format!("steering lock {:.1} deg (component at handling+{:#x} -> {p:#x})", lock.to_degrees(), slot * 8),
-                    Some(lock_at(p as usize, &c, route.with(handling as usize + slot * 8, p))),
-                );
-            }
-        }
-    }
-    // Near the transmission: the handling item that points at it, then any block shaped like the steering component.
-    const SPAN: u64 = 0x8000;
-    let from = (handling.saturating_sub(SPAN)) & !0xFFF;
-    let mut window = vec![0u8; (2 * SPAN) as usize];
-    for page in 0..(2 * SPAN / 0x1000) {
-        if let Some(p) = read((from + page * 0x1000) as usize, 0x1000) {
-            window[(page * 0x1000) as usize..((page + 1) * 0x1000) as usize].copy_from_slice(&p);
-        }
-    }
-    let at = |o: usize| u64_at(&window, o);
-    // 1) a back-pointer: the item's component array, whose neighbours are the other components
-    for o in (0..window.len().saturating_sub(8)).step_by(8) {
-        if at(o) != Some(handling) {
-            continue;
-        }
-        for k in -7i64..=7 {
-            let slot = o as i64 + k * 8;
-            let Some(p) = usize::try_from(slot).ok().and_then(at) else { continue };
-            if p == handling || !plausible_pointer(p) {
-                continue;
-            }
-            if let Some(c) = read(p as usize, 0xD0) {
-                if u64_at(&c, 0).is_some_and(in_game) {
-                    if let Some(lock) = steering_lock(&c) {
-                        return (
-                            Some(lock),
-                            format!("steering lock {:.1} deg (component listed next to the transmission, at {p:#x})", lock.to_degrees()),
-                            // the list's entry for the transmission and for this component
-                            Some(lock_at(p as usize, &c, route.with((from as usize) + o, handling).with((from as i64 + slot) as usize, p))),
-                        );
-                    }
-                }
-            }
-        }
-    }
-    // 2) the nearest block that starts with a vtable and looks like the steering component
-    let centre = (handling - from) as i64;
-    let mut best: Option<(i64, f32, u64, LockAt)> = None;
-    for o in (0..window.len().saturating_sub(0xD0)).step_by(8) {
-        if !at(o).is_some_and(in_game) {
-            continue;
-        }
-        if let Some(lock) = steering_lock(&window[o..o + 0xD0]) {
-            let d = (o as i64 - centre).abs();
-            if best.is_none_or(|b| d < b.0) {
-                // no pointer leads here (found by its shape near the transmission): the owner and the block's own type
-                best = Some((d, lock, from + o as u64, lock_at((from + o as u64) as usize, &window[o..o + 0xD0], route)));
-            }
-        }
-    }
-    if let Some((_, lock, addr, at)) = best {
-        return (Some(lock), format!("steering lock {:.1} deg (block at {addr:#x}, near the transmission)", lock.to_degrees()), Some(at));
-    }
-    let words: Vec<String> = (0..12).filter_map(|i| u64_at(&head, i * 8)).map(|w| format!("{w:x}")).collect();
-    (None, format!("no steering component found from handling {handling:#x}; first words: {}", words.join(" ")), None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn component(lock: f32, bias: f32, brake: f32, hb: f32) -> Vec<u8> {
-        let mut b = vec![0u8; 0xD0];
-        b[0x08..0x0C].copy_from_slice(&lock.to_le_bytes());
-        b[0x64..0x68].copy_from_slice(&bias.to_le_bytes());
-        b[0xB4..0xB8].copy_from_slice(&brake.to_le_bytes());
-        b[0xCC..0xD0].copy_from_slice(&hb.to_le_bytes());
-        b
-    }
-
     #[test]
-    fn the_steering_component_is_recognised_in_degrees_or_radians() {
-        let r = steering_lock(&component(40.0, 0.5, 0.8, 0.7)).unwrap();
-        assert!((r.to_degrees() - 40.0).abs() < 0.01);
-        assert!((steering_lock(&component(0.7, 0.2, 1.0, 1.0)).unwrap() - 0.7).abs() < 1e-6);
-    }
-
-    #[test]
-    fn anything_else_is_not() {
-        assert!(steering_lock(&component(40.0, 2.0, 0.8, 0.7)).is_none(), "bias over 1");
-        assert!(steering_lock(&component(40.0, 0.5, 0.0, 0.7)).is_none(), "no brakes");
-        assert!(steering_lock(&component(500.0, 0.5, 0.8, 0.7)).is_none(), "lock way off");
-        assert!(steering_lock(&[0u8; 8]).is_none(), "too short");
+    fn the_lock_follows_novas_rule() {
+        let stock = 40f32.to_radians();
+        assert!((tuned_lock(stock, 150).unwrap() - 60f32.to_radians()).abs() < 1e-5);
+        assert!((tuned_lock(stock, 250).unwrap() - 1.35).abs() < 1e-6, "held to 77 degrees");
+        assert!((tuned_lock(stock, 10).unwrap() - 0.15).abs() < 1e-6, "and to 9 at least");
+        assert_eq!(tuned_lock(0.05, 150), None, "a stock value out of range is not trusted");
+        assert_eq!(tuned_lock(2.0, 150), None);
     }
 }

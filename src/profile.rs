@@ -216,6 +216,8 @@ pub struct Settings {
     pub ffb_antideadzone: u32,
     /// Averages the tyre force over this many game readings (0 = raw).
     pub ffb_smoothing: u32,
+    /// How gradually the tyre force builds, percent (0.18.5).
+    pub ffb_buildup: u32,
     /// Fastest change of the tyre force, in percent of full scale per tenth of a second (0 = no limit).
     pub ffb_rate_limit: u32,
     /// Prediction: how far ahead of the game's last reading the tyre force is projected, in percent of one reading
@@ -229,6 +231,45 @@ pub struct Settings {
     pub ffb_game_tyres: bool,
     /// The front tyres locking or spinning as a judder in the rim, percent (0.17.1).
     pub ffb_slip_feel: u32,
+    /// The force feedback model (0.20.0): 0 = the IKT model (built the way ikt's Manual Transmission 5.9 works),
+    /// 1 = the previous model (0.19).
+    pub ffb_model: u32,
+    /// The IKT model's settings (his defaults, from his telemetry). Torques in hundredths of a newton-metre unless
+    /// said; the wheelbase's rated torque in tenths.
+    pub v3_wheelbase_nm10: u32,
+    /// The front's sideways acceleration for full force, tenths of m/s².
+    pub v3_full_lat10: u32,
+    pub v3_rack: u32,
+    pub v3_fade_end: u32,
+    pub v3_fade_min: u32,
+    pub v3_load_low: u32,
+    pub v3_load_mid: u32,
+    pub v3_load_high: u32,
+    /// Thousandths of a newton-metre per degree a second.
+    pub v3_viscous: u32,
+    pub v3_viscous_max: u32,
+    pub v3_resist: u32,
+    pub v3_scrub: u32,
+    pub v3_collision: u32,
+    /// 0.20.1, his remaining V3 settings. Crossovers: lower in tenths of Hz, upper in Hz.
+    pub v3_load_low_hz10: u32,
+    pub v3_load_high_hz: u32,
+    /// Rack friction: motion threshold and full-resistance speed (degrees a second), main-force dead zone (hundredths Nm).
+    pub v3_resist_from: u32,
+    pub v3_resist_full: u32,
+    pub v3_resist_deadband: u32,
+    /// Tyre scrub: stiffness and breakaway (hundredths Nm), relaxation length (hundredths m), full and zero strength
+    /// speeds (tenths m/s).
+    pub v3_scrub_stiff: u32,
+    pub v3_scrub_break: u32,
+    pub v3_scrub_relax: u32,
+    pub v3_scrub_full10: u32,
+    pub v3_scrub_zero10: u32,
+    /// Suspension (his legacy effect, 0 by default) and its smoothing time (hundredths s).
+    pub v3_suspension: u32,
+    pub v3_suspension_time: u32,
+    /// Heavier cars, heavier wheel: how much the car's real mass sets the force, percent (0.18.2).
+    pub ffb_mass: u32,
     /// Degrees of rotation set in the wheel's software (Pit House): lock to lock.
     pub wheel_rotation: u32,
     /// 1:1 steering: the rim turns the front wheels by the car's own steering ratio instead of full rim = full lock.
@@ -237,6 +278,12 @@ pub struct Settings {
     pub steer_ratio: u32,
     /// With 1:1: a wall of force where the car's steering lock ends.
     pub soft_lock: bool,
+    /// Outside 1:1 (0.20.3, as IKT's Manual Transmission): how much of the rim turns the front wheels to full lock,
+    /// per vehicle type, degrees lock to lock; past it, the soft lock. Off: the whole rim is the lock, as before.
+    pub steer_ranges: bool,
+    pub steer_range_car: u32,
+    pub steer_range_bike: u32,
+    pub steer_range_boat: u32,
     /// In manual: holding the brake at a standstill backs up (off: only with the gearbox shifted into R).
     pub manual_reverse_on_brake: bool,
     /// In manual: the mod works the clutch at walking pace (stop in any gear, pull away in the gear held); it never
@@ -251,6 +298,8 @@ pub struct Settings {
     pub gauge_size: u32,
     /// The menu and gauge colours (0.17.3), an index into `tune::THEMES`.
     pub theme: u32,
+    /// The gauge's style (0.18.2), an index into `tune::GAUGE_STYLES`.
+    pub gauge_style: u32,
 
     /// The game's own steering never overrides the wheel (direct inputs).
     pub raw_steering: bool,
@@ -304,26 +353,59 @@ impl Default for Settings {
             ffb_centering: 0,
             ffb_cornering: 100,
             ffb_slide: 100,
-            ffb_damper: 15,
-            ffb_damper_min: 8,
-            ffb_road: 100,
+            ffb_damper: 25,
+            ffb_damper_min: 20,
+            ffb_road: 50,
             ffb_bumps: 100,
             ffb_curve: 0,
             ffb_curve_amount: 100,
             ffb_antideadzone: 0,
             ffb_smoothing: 0,
+            ffb_buildup: 50,
             ffb_rate_limit: 0,
-            ffb_lead: 100,
+            ffb_lead: 0,
             ffb_load: 100,
             ffb_roll: 50,
             ffb_suspension: 50,
             ffb_game_tyres: true,
             ffb_slip_feel: 100,
+            ffb_model: 0,
+            v3_wheelbase_nm10: 40,
+            v3_full_lat10: 150,
+            v3_rack: 100,
+            v3_fade_end: 150,
+            v3_fade_min: 25,
+            v3_load_low: 50,
+            v3_load_mid: 100,
+            v3_load_high: 0,
+            v3_viscous: 5,
+            v3_viscous_max: 10,
+            v3_resist: 20,
+            v3_scrub: 100,
+            v3_collision: 50,
+            v3_load_low_hz10: 10,
+            v3_load_high_hz: 10,
+            v3_resist_from: 5,
+            v3_resist_full: 60,
+            v3_resist_deadband: 5,
+            v3_scrub_stiff: 50,
+            v3_scrub_break: 100,
+            v3_scrub_relax: 25,
+            v3_scrub_full10: 1,
+            v3_scrub_zero10: 20,
+            v3_suspension: 0,
+            v3_suspension_time: 10,
+            ffb_mass: 50,
             theme: 0,
+            gauge_style: 0,
             wheel_rotation: 900,
             steer_one_to_one: false,
             steer_ratio: 9,
             soft_lock: true,
+            steer_ranges: true,
+            steer_range_car: 720,
+            steer_range_bike: 180,
+            steer_range_boat: 360,
             key_menu: "F5".into(),
             manual_reverse_on_brake: true,
             manual_auto_clutch: true,
@@ -339,7 +421,7 @@ impl Default for Settings {
 }
 
 /// Written into saved profiles; older numbers get `migrate`d on load.
-pub const PROFILE_VERSION: u32 = 10;
+pub const PROFILE_VERSION: u32 = 13;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -365,17 +447,19 @@ pub struct CarTune {
     pub force: u32,
     /// Rim degrees per road-wheel degree; 0 = the overall setting.
     pub steer_ratio: u32,
+    /// The car's steering lock as a share of its stock lock, percent (0 = stock; 0.18.0).
+    pub lock_pct: u32,
 }
 
 impl Default for CarTune {
     fn default() -> Self {
-        CarTune { name: String::new(), force: 100, steer_ratio: 0 }
+        CarTune { name: String::new(), force: 100, steer_ratio: 0, lock_pct: 0 }
     }
 }
 
 impl CarTune {
     pub fn is_default(&self) -> bool {
-        self.force == 100 && self.steer_ratio == 0
+        self.force == 100 && self.steer_ratio == 0 && matches!(self.lock_pct, 0 | 100)
     }
 }
 
@@ -418,6 +502,35 @@ impl Profile {
 
     /// Brings settings written by an older version up to date.
     fn migrate(&mut self) {
+        // 0.21.0: surface and collision were too strong at 100% (testing); 50% where still unchanged.
+        if self.version < 13 {
+            for v in [&mut self.settings.ffb_road, &mut self.settings.v3_collision] {
+                if *v == 100 {
+                    *v = 50;
+                }
+            }
+        }
+        // 0.20.2: IKT's own V3 defaults (his settings_wheel.ini) replace 0.20.1's estimates, where still unchanged.
+        if self.version < 12 {
+            let s = &mut self.settings;
+            for (v, old, his) in [
+                (&mut s.v3_resist_from, 8, 5),
+                (&mut s.v3_scrub_stiff, 25, 50),
+                (&mut s.v3_scrub_relax, 40, 25),
+                (&mut s.v3_scrub_full10, 5, 1),
+                (&mut s.v3_scrub_zero10, 35, 20),
+            ] {
+                if *v == old {
+                    *v = his;
+                }
+            }
+        }
+        // 0.19.0: a calmer wheel. At 8% at speed the rim swung around centre 2-5 times a second and raced into a
+        // drift on its own (0.18.8's log); 20% at speed, 25% standing, as a floor for older profiles.
+        if self.version < 11 {
+            self.settings.ffb_damper_min = self.settings.ffb_damper_min.max(20);
+            self.settings.ffb_damper = self.settings.ffb_damper.max(25);
+        }
         // 0.11.2: a light damper at speed against the force swinging around centre (still off if set so by hand later).
         if self.version < 9 && self.settings.ffb_damper_min == 0 {
             self.settings.ffb_damper_min = 5;

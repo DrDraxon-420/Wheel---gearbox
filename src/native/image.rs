@@ -27,6 +27,17 @@ pub fn safe_read(at: usize, buf: &mut [u8]) -> bool {
     ok != 0 && got == buf.len()
 }
 
+/// Writes `bytes` at `at`, or says it could not (0.18.0: the drive handling's steering lock): Windows' own copy, so
+/// memory freed or made read-only meanwhile is an error, never a crash.
+pub fn safe_write(at: usize, bytes: &[u8]) -> bool {
+    use windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut put = 0usize;
+    // SAFETY: our own bytes; the destination is checked by the call itself, which fails rather than faults.
+    let ok = unsafe { WriteProcessMemory(GetCurrentProcess(), at as *const _, bytes.as_ptr().cast(), bytes.len(), &mut put) };
+    ok != 0 && put == bytes.len()
+}
+
 pub fn readable(at: usize, len: usize) -> bool {
     let mut left = len;
     let mut p = at;

@@ -1,4 +1,4 @@
-# Wheel + Gearbox 0.17.4 (Update 1)
+# Wheel + Gearbox 0.21.0 (Update 2)
 
 Sim wheel support for GTA VI on jaxe (Xbox Series build 1.0.2.1): force feedback from the car's own tyres, a manual
 gearbox (jackonick's Manual 6, built in) with paddles and a clutch pedal, 1:1 steering, and a gear / rpm / speed gauge.
@@ -21,22 +21,27 @@ manual; hold View and press Start for the menu.
 
 ## What you get
 
-- **Force feedback from the tyres.** The steering force comes from the game's own front tyres: it weighs up in a
-  corner, goes light when the front washes out, pulls into the counter-steer in a slide, and goes light when a front
-  wheel leaves the ground. Braking and body roll shape it; kerbs and landings kick through it. A front tyre locking
-  under braking judders the rim, a driven front tyre spinning shudders it lighter. Forces fade out while the game
-  is paused.
-- **Settings per car.** The menu shows the car you are in by name; give it its own force and steering ratio and
-  they come back whenever you drive that model.
+- **Force feedback from the game's own tyre forces.** Our own implementation for GTA VI, using ikt's FFB v3 formula
+  and research from his Manual Transmission mod for GTA V (credit to him for the model): the steering force is the sideways force the game itself works out for each front tyre, over the car's mass;
+  the tyres' loads add weight transfer, bumps and crests; past the grip peak (read from the game's own tyre curve, per
+  car) the force fades as the front washes out. Small viscous damping and rack friction, tyre scrub when parked, a
+  knock on collisions. Everything in Nm against your wheelbase's rated torque, so it feels the same on a 4 Nm or an
+  8 Nm base. Forces fade out while the game is paused. The previous model is still there (Force feedback model).
+- **Settings per car.** The menu shows the car you are in by name; give it its own force, steering lock (50 to
+  250% of stock, up to 77 degrees: more lock for drift cars) and steering ratio, and they come back whenever you
+  drive that model.
 - **Raw steering.** The game's own steering help is taken out: the car steers exactly as the wheel, no
   countersteering by itself.
 - **Manual gearbox.** Paddles shift directly (no weapon wheel), the clutch pedal goes straight to the gearbox, and
   the mod knows your car's gearbox from the car itself, so parked cars nearby never confuse it.
+- **Steering range per vehicle** (ikt's soft-lock approach): a car turns to full lock over 720 degrees of rim, a bike over 180,
+  a boat over 360, with a soft lock past it. Set your wheel itself wider (e.g. 900).
 - **1:1 steering and soft lock** (optional): the rim turns the front wheels by the car's own ratio, with a wall of
   force where its steering lock ends.
 - **Steering lock from the car.** The mod measures how far the front wheels really turn on your first turn, so 1:1
   steering and the soft lock fit every car, drift builds included.
-- **Gauge:** gear, manual / automatic, rpm, speed, rev lights (F2). Five 80s synth themes for the menu and gauge:
+- **Gauge:** four styles (full: gear, manual / automatic, rpm, speed, rev lights; compact; speed only; rev strip),
+  anywhere on screen at any size, or off (F2). Five 80s synth themes for the menu and gauge:
   Vice dusk, Outrun, Miami nights, Laser grid, Sunset strip.
 - **On foot:** the pedals walk and the wheel turns you, if you like (Gearbox & display page).
 
@@ -45,17 +50,20 @@ manual; hold View and press Start for the menu.
 Opens over the left of the game. Arrows (or the wheel's hat) move and change, Enter (or A) switches, F5 closes. You can
 tune while driving; changes save by themselves. The bar at the bottom shows the force being played (red = clipping).
 
-- **Force feedback**: strength; **This car** (its own force and steering ratio); **Tyres** (tyres from the game, front tyre force, grip loss, prediction); **Body**
-  (load from dive, weight from roll, suspension kicks); response curve, anti-deadzone, smoothing, rate limit; damper
-  standing and at speed, centre spring; road and engine, bumps and knocks, lock-up and wheelspin.
-- **Steering**: direct inputs, raw steering, wheel rotation, 1:1 steering and ratio, soft lock, sensitivity.
+- **Force feedback** (organised after ikt's FFB v3 settings, so his tuning advice carries over): model; wheelbase maximum torque, strength, lateral acceleration
+  at full force, SAT strength; **This car** (its own force, steering lock and ratio); understeer; wheel load; mechanical
+  steering resistance; viscous rack damping; stationary tyre scrub; suspension; collision and surface. The previous
+  model's settings are under Advanced.
+- **Steering**: direct inputs, raw steering, wheel rotation, steering range per vehicle (car, bike, boat), 1:1 steering
+  and ratio, soft lock, sensitivity.
 - **Controls**: set up everything or one part, invert an axis, reverse force direction, connected devices.
-- **Gearbox & display**: paddles, start in manual, clutch bite point, controller buttons, menu theme, gauge, km/h,
+- **Gearbox & display**: paddles, start in manual, clutch bite point, controller buttons, menu theme, gauge (style, place, size), km/h,
   on foot.
 - **Experiments**: insane reverse (the brake throws the car into reverse at any speed), and a research tool.
 
-**If the steering feels too busy:** lower **Front tyre force** or **Grip loss** first, then **Prediction**; a little
-**Smoothing** calms it further. **Strength** is the overall level.
+**First:** set **Wheelbase maximum torque** to your wheelbase's rated torque (Moza R3 3.9, R5 5.5, CSL DD 8...).
+**Too heavy or too light:** **Lateral acceleration at full force** (higher = lighter; 15 by default) or **Force feedback
+strength**. **Too busy:** lower **Middle strength** under Wheel load, or Surface / Collision.
 
 ## Hotkeys
 
@@ -97,7 +105,10 @@ button, `wheel-setup ffb` plays test forces (it needs `SDL3.dll` beside it).
 - **VIctory**: the hooks the gearbox started from.
 - **jaxe-coop**: the way the mod calls the game's natives.
 - **MrEikka and the jaxe contributors**: jaxe itself.
-- The force feedback is inspired by ikt's Manual Transmission mod for GTA V (ideas only, no code).
+- **ikt**: the force feedback model. Our force feedback is a fresh GTA VI implementation of the FFB v3 formula and
+  research from his Manual Transmission mod for GTA V, based on his published notes, his settings' descriptions and
+  defaults, and telemetry from his mod. None of his code is used; the model's design is his work. If you drive GTA V
+  with a wheel, use his mod.
 - **DriveLab** (MIT licence, codefloe.com/eswrg1243124srg/DriveLab): the car map, the game's component registry and the wheel, engine and transmission offsets the mod reads through it, the car names, the pause flag and the lock-up / wheelspin classifier (their research and data, reimplemented in Rust).
 
 GPL-3.0-or-later (see LICENSE), like the work it builds on. Whoever passes the DLL on passes the source with it:

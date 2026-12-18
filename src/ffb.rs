@@ -60,6 +60,17 @@ pub struct Tyres {
     /// A front tyre locked or slipping under braking (1 locked), and spinning under power (0.17.1), confirmed.
     pub lock: f32,
     pub spin: f32,
+    /// The rear tyres' slip angle, radians (0.18.7).
+    pub rear_slip: f32,
+    /// The front suspension, left compressing faster than right, m/s (0.18.7; None when not read).
+    pub bump: Option<f32>,
+    /// The fronts' load against half the car's, from the game's tyre loads (0.19.2; None when not read).
+    pub load: Option<f32>,
+    /// The two front tyres' loads, newtons (left, right), and all four's together (0.20.0; None / 0 when not read).
+    pub front_loads: Option<[f32; 2]>,
+    pub total_load: f32,
+    /// The two front tyres' sideways forces, newtons, right-positive (the game's, 0.20.1; None when not read).
+    pub front_fy: Option<[f32; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -88,6 +99,11 @@ pub struct Tuning {
     pub antideadzone: f32,
     /// Readings to average the tyre force over (0 or 1 = raw).
     pub smoothing: usize,
+    /// How gradually the tyre force builds as the slip grows, 0..1 (0.18.5): 0 follows the slip at once.
+    pub buildup: f32,
+    /// The front slip angle where the tyres give most grip, radians: the game's own tyre data (its fPeakSlipAngle,
+    /// 0.18.8) when found, else the default.
+    pub slip_peak: f32,
     /// Fastest change of the tyre force per second (None = no limit).
     pub rate_limit: Option<f32>,
     /// Prediction: how many game readings ahead the front axle's direction is projected (0 = none).
@@ -129,29 +145,29 @@ impl Curve {
 impl Tuning {
     pub fn from_settings(s: &Settings) -> Tuning {
         let p = |v: u32| (v.min(200) as f32) / 100.0;
-        let amount = (s.ffb_curve_amount.clamp(10, 500) as f32) / 100.0;
+        // 0.19.0: the menu was slimmed down; curve, anti-deadzone, smoothing, rate limit, prediction, centre spring
+        // and the tyres-from-the-game switch are fixed (raw, off, game's tyres). Roll follows "Weight transfer" and the
+        // suspension kicks follow "Bumps and kerbs". The old fields stay in the profile, unused.
         Tuning {
             strength: p(s.ffb_strength).min(1.0),
             tyre: p(s.ffb_cornering),
             grip_loss: p(s.ffb_slide),
-            centering: p(s.ffb_centering),
+            centering: 0.0,
             damper_max: p(s.ffb_damper),
             damper_min: p(s.ffb_damper_min),
             road: p(s.ffb_road),
             bumps: p(s.ffb_bumps),
-            curve: match s.ffb_curve {
-                1 => Curve::Gamma(1.0 / amount),
-                2 => Curve::Boosted(1.0 + 2.0 * amount),
-                _ => Curve::Linear,
-            },
-            antideadzone: (s.ffb_antideadzone.min(50) as f32) / 100.0,
-            smoothing: s.ffb_smoothing.min(20) as usize,
-            rate_limit: (s.ffb_rate_limit > 0).then(|| s.ffb_rate_limit as f32 * 10.0 / 100.0),
-            lead: (s.ffb_lead.min(200) as f32) / 100.0,
+            curve: Curve::Linear,
+            antideadzone: 0.0,
+            smoothing: 0,
+            buildup: (s.ffb_buildup.min(100) as f32) / 100.0,
+            slip_peak: SLIP_PEAK,
+            rate_limit: None,
+            lead: 0.0,
             load: p(s.ffb_load),
-            roll_weight: p(s.ffb_roll),
-            suspension: p(s.ffb_suspension),
-            game_tyres: s.ffb_game_tyres,
+            roll_weight: p(s.ffb_load) * 0.5,
+            suspension: p(s.ffb_bumps) * 0.5,
+            game_tyres: true,
             slip_feel: p(s.ffb_slip_feel),
         }
     }
@@ -186,7 +202,7 @@ fn soft_limit(x: f32) -> f32 {
     }
 }
 
-fn smoothstep(lo: f32, hi: f32, x: f32) -> f32 {
+pub fn smoothstep(lo: f32, hi: f32, x: f32) -> f32 {
     let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -217,9 +233,10 @@ pub struct Model {
     raw_last: Option<f32>,
     raw_prev: Option<f32>,
     tyre: f32,
+    /// The tyre force as it builds (0.18.5).
+    tyre_built: f32,
     airborne: bool,
     /// The game's tyre slip against the model's: its sign once settled (0 = not yet), and the running tally.
-    tyre_sign: f32,
     sign_votes: (i32, u32),
     bump: f32,
     last_up: Option<f32>,
@@ -412,6 +429,13 @@ impl Model {
         }
         self.bump = (self.bump - 5.0 * dt).max(0.0);
         self.kick = approach(self.kick, 0.0, 6.0 * dt);
+        // The suspension itself (0.18.7, as IKT): a front wheel compressing faster than the other turns the rim,
+        // the way a kerb or pothole under one wheel does. Taken over the body's movement when it is read.
+        if let Some(b) = motion_tyres.and_then(|ty| ty.bump).filter(|b| b.is_finite()) {
+            if b.abs() > 0.1 && b.abs() / 1.5 > self.kick.abs() {
+                self.kick = (-b / 1.5).clamp(-1.0, 1.0);
+            }
+        }
         self.airborne = self.air_since.is_some_and(|t| self.clock - t >= 0.1);
         // Ramped, so landing or taking off never drops or slams the force in one step. With the game's tyres, a front
         // wheel off the ground takes half the rack's grip away (0.16.2).
@@ -430,7 +454,7 @@ impl Model {
         let mut front_dir = if self.readings.is_empty() { 0.0 } else { self.readings.iter().sum::<f32>() / self.readings.len() as f32 };
         let wheels = wheel.input * wheel.lock_rad.max(0.1);
         // How far past the grip peak the front is before any prediction: a slide.
-        let sliding = smoothstep(1.0, 2.0, ((front_dir - wheels) / SLIP_PEAK).abs());
+        let sliding = smoothstep(1.0, 2.0, ((front_dir - wheels) / t.slip_peak).abs());
         // Prediction: the game reports about 30 times a second and the wheel is driven 120 times, so between
         // readings the direction is carried on along its last trend (a ramp instead of steps), plus `lead` readings
         // ahead to make up for the game's own delay. Capped, so a bad reading cannot fling the wheel.
@@ -446,22 +470,18 @@ impl Model {
         let model_slip = front_dir - wheels;
         let moving_now = smoothstep(1.0, 10.0, tel.speed_fwd);
         if let Some(ty) = tyres {
-            if self.tyre_sign == 0.0 && moving_now > 0.5 && grounded > 0.9 && (model_slip - ahead).abs() > 0.03 && ty.slip.abs() > 0.02 {
+            // The sign is fixed (0.18.3): the game's slip runs opposite the model's on every car checked (Elegy,
+            // Coquette, V-STR, Sultan). 0.16.2 to 0.18.2 learnt it from votes, which a wrong lock could turn (0.18.2's
+            // Sultan: lock measured 18 degrees for 64, sign +1, the rack pushed to full lock). The votes are only
+            // counted now, for the log.
+            if moving_now > 0.5 && grounded > 0.9 && (model_slip - ahead).abs() > 0.03 && ty.slip.abs() > 0.02 {
                 let v = &mut self.sign_votes;
-                v.0 += if (model_slip - ahead) * ty.slip > 0.0 { 1 } else { -1 };
+                v.0 += if (model_slip - ahead) * ty.slip * GAME_SLIP_SIGN > 0.0 { 1 } else { -1 };
                 v.1 += 1;
-                if v.1 >= 200 {
-                    let share = v.0 as f32 / v.1 as f32;
-                    if share.abs() >= 0.4 {
-                        self.tyre_sign = share.signum();
-                    } else {
-                        *v = (0, 0);
-                    }
-                }
             }
         }
-        let game_slip = tyres.filter(|_| self.tyre_sign != 0.0).map(|ty| ty.slip * self.tyre_sign + ahead);
-        let slip = game_slip.unwrap_or(model_slip) / SLIP_PEAK;
+        let game_slip = tyres.map(|ty| ty.slip * GAME_SLIP_SIGN + ahead);
+        let slip = game_slip.unwrap_or(model_slip) / t.slip_peak;
         let loss = (0.65 * t.grip_loss).clamp(0.0, 0.95);
         let shape = if slip.abs() <= 1.0 { slip } else { slip.signum() * (1.0 - loss * smoothstep(1.0, 3.0, slip.abs())) };
         let moving = smoothstep(1.0, 10.0, tel.speed_fwd) * (0.65 + 0.35 * smoothstep(10.0, 35.0, tel.speed_fwd));
@@ -474,15 +494,28 @@ impl Model {
         //    flicking from one corner into the next, the roll drains through the middle and builds again on the
         //    other side, so the wheel goes light for a moment and reloads, the way the body moves.
         // 3. Detail: the suspension's kicks, in the room the rack force leaves (below).
-        let (dive, roll) = self.body_last.unwrap_or((0.0, 0.0));
-        let front_load = 1.0 - t.load * 0.25 * (dive / 0.035).clamp(-1.0, 1.0);
-        let roll_load = 1.0 + t.roll_weight * 0.2 * (roll.abs() / 0.052).min(1.0);
-        let weight_target = (front_load * roll_load).clamp(0.75, 1.35);
+        // 0.19.2: the game's own tyre loads when read (as IKT: "FFB takes weight transfer/tyre loads in account"): the
+        // fronts' share of the car's load, so braking, power, crests and a nose-heavy car all come from the game.
+        // Without them, the body's pitch and roll stand in, as before.
+        let weight_target = match tyres.and_then(|ty| ty.load) {
+            Some(f) => (1.0 + t.load * (f - 1.0)).clamp(0.5, 1.6),
+            None => {
+                let (dive, roll) = self.body_last.unwrap_or((0.0, 0.0));
+                let front_load = 1.0 - t.load * 0.25 * (dive / 0.035).clamp(-1.0, 1.0);
+                let roll_load = 1.0 + t.roll_weight * 0.2 * (roll.abs() / 0.052).min(1.0);
+                (front_load * roll_load).clamp(0.75, 1.35)
+            }
+        };
         self.weight += (weight_target - self.weight) * (1.0 - (-dt / 0.12).exp());
         let tyre_target = shape * 0.6 * t.tyre * moving * grounded * self.weight;
+        // Build-up (0.18.5): a real tyre's force builds over about its own relaxation length of rolling as it takes a
+        // set, rather than jumping with the slip (0.18.4's "an immediate force, where a sim ramps and loads it as you
+        // load the tyre"). Up to 3 m of rolling at 100%: 0.15 s at 72 km/h, held to 0.3 s when slow.
+        let tau = (3.0 * t.buildup / speed.max(3.0)).min(0.3);
+        self.tyre_built = if tau > 0.001 { self.tyre_built + (tyre_target - self.tyre_built) * (1.0 - (-dt / tau).exp()) } else { tyre_target };
         self.tyre = match t.rate_limit {
-            Some(r) => approach(self.tyre, tyre_target, r * dt),
-            None => tyre_target,
+            Some(r) => approach(self.tyre, self.tyre_built, r * dt),
+            None => self.tyre_built,
         };
 
         // Curve and anti-deadzone on the tyre force, then the soft lock wall on top.
@@ -508,7 +541,7 @@ impl Model {
             if game_slip.is_some() {
                 m.game_tyre_steps += 1;
             }
-            m.tyre_sign = self.tyre_sign;
+            m.tyre_sign = GAME_SLIP_SIGN;
             if self.sign_votes.1 > 0 {
                 m.checks = self.sign_votes.1;
                 m.agree = (self.sign_votes.0 as f32 / self.sign_votes.1 as f32 + 1.0) / 2.0;
@@ -545,7 +578,9 @@ impl Model {
         let road = t.road * (0.01 + 0.035 * sn) * grounded;
         let (mut vib, mut hz) = (road, 18.0 + 40.0 * sn);
         if let Some(e) = tel.engine {
-            let engine = t.road * 0.05 * (0.4 + 0.6 * e.revs.clamp(0.0, 1.2)) * (1.0 - 0.7 * sn);
+            // faded with the wheels off the ground (0.18.4): in the air the engine runs into the limiter, which
+            // buzzed the rim like a rumble strip
+            let engine = t.road * 0.05 * (0.4 + 0.6 * e.revs.clamp(0.0, 1.2)) * (1.0 - 0.7 * sn) * grounded;
             if engine > vib {
                 vib = engine;
                 hz = (e.rpm / 30.0).clamp(14.0, 60.0);
@@ -560,7 +595,11 @@ impl Model {
         // game's own wheels (0.17.1). Only the fronts: the rear tyres spinning in a drift are not in the rim.
         if let Some(ty) = tyres.filter(|_| t.slip_feel > 0.0) {
             let lock = 0.28 * t.slip_feel * ty.lock.clamp(0.0, 1.0) * grounded;
-            let spin = 0.14 * t.slip_feel * ty.spin.clamp(0.0, 1.0) * grounded;
+            // Not while the car is sideways (0.19.0): an AWD car's fronts spin through a whole drift, and the shudder
+            // ran 10-17 s of every 30 (0.18.8's Elegy), a buzz on top of the steering. Gone past 10 degrees of slide.
+            let body_slip = tel.speed_side.abs().atan2(tel.speed_fwd.abs().max(1.0));
+            let straight = 1.0 - smoothstep(0.08, 0.17, body_slip);
+            let spin = 0.14 * t.slip_feel * ty.spin.clamp(0.0, 1.0) * grounded * straight;
             if lock > 0.0 {
                 self.mix.lock_secs += dt;
             }
@@ -771,6 +810,66 @@ impl Drop for FfbDriver {
     }
 }
 
+/// Which way the wheel moves when the force changes (0.18.4): settles whether "Reverse force direction" is right for
+/// this wheel, from the wheel itself. A change of force moves the rim within a few hundredths of a second, far faster
+/// than hands do, so the force's changes are compared with the change of the rim's speed `LAG` steps later. With the
+/// direction right, the rim speeds up the way the force pushes (positive); reversed, the other way (negative).
+#[derive(Clone, Debug, Default)]
+pub struct DirCheck {
+    hist: std::collections::VecDeque<(f32, f32)>,
+    sxy: f64,
+    sxx: f64,
+    syy: f64,
+    n: u32,
+}
+
+impl DirCheck {
+    const LAG: usize = 4;
+
+    /// One step: the force sent (as the model gives it: positive pushes the wheel toward positive input) and where
+    /// the wheel is (-1..1).
+    pub fn push(&mut self, force: f32, input: f32) {
+        self.hist.push_back((force, input));
+        if self.hist.len() > Self::LAG + 2 {
+            self.hist.pop_front();
+        }
+        if self.hist.len() < Self::LAG + 2 {
+            return;
+        }
+        let h = &self.hist;
+        let k = h.len() - 1;
+        let df = h[1].0 - h[0].0;
+        let (v_then, v_now) = (h[1].1 - h[0].1, h[k].1 - h[k - 1].1);
+        let dv = v_now - v_then;
+        if df.abs() > 0.003 && df.is_finite() && dv.is_finite() {
+            self.sxy += f64::from(df) * f64::from(dv);
+            self.sxx += f64::from(df) * f64::from(df);
+            self.syy += f64::from(dv) * f64::from(dv);
+            self.n += 1;
+        }
+    }
+
+    /// How well the rim followed the force since the last call (-1..1) and over how many changes; starts again.
+    pub fn take(&mut self) -> (f32, u32) {
+        let c = if self.sxx > 0.0 && self.syy > 0.0 { (self.sxy / (self.sxx * self.syy).sqrt()) as f32 } else { 0.0 };
+        let n = self.n;
+        (self.sxy, self.sxx, self.syy, self.n) = (0.0, 0.0, 0.0, 0);
+        (c, n)
+    }
+}
+
+/// The game's front tyre slip runs opposite the model's (its sign, checked on four cars; 0.18.3).
+pub const GAME_SLIP_SIGN: f32 = -1.0;
+
+/// How much heavier the wheel gets for a heavier car (0.18.2): the square root of its mass over a typical car's
+/// (1500 kg), by `share` (0 = every car alike), held to 0.6..1.5. A 1000 kg car at full share: 0.82; 2500 kg: 1.29.
+pub fn mass_factor(mass_kg: f32, share: f32) -> f32 {
+    if !(mass_kg > 0.0) {
+        return 1.0;
+    }
+    (1.0 + share.clamp(0.0, 1.0) * ((mass_kg / 1500.0).sqrt() - 1.0)).clamp(0.6, 1.5)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -800,14 +899,16 @@ mod tests {
     }
 
     #[test]
-    fn the_games_tyre_slip_is_used_once_it_agrees_with_the_cars_movement() {
+    fn the_games_tyre_slip_is_used_with_its_fixed_sign() {
         let t = tuning();
         let mut m = Model::new();
         // a steady corner: the model sees the front sliding one way; the game's tyres say the same, with its own sign
         let corner = Telemetry { speed_fwd: 20.0, speed_side: 1.0, ..Telemetry::default() };
         let tyres = |slip| Telemetry { tyres: Some(Tyres { slip, ground: 1.0, ..Default::default() }), ..corner };
         run(&mut m, tyres(-0.05), wheel(0.0), 3.0, &t);
-        assert_eq!(m.tyre_sign, -1.0, "learnt: the game's sign is opposite the model's");
+        let mix = m.take_mix();
+        assert_eq!(mix.tyre_sign, -1.0, "the game's sign is opposite the model's, always");
+        assert!(mix.checks > 0 && mix.agree > 0.9, "and the checks agree: {mix:?}");
         // now the game says the front grips more than the movement suggests: the rack follows the game
         let with_game = run(&mut m, tyres(-0.02), wheel(0.0), 0.5, &t).constant.abs();
         let mut plain = Model::new();
@@ -818,16 +919,62 @@ mod tests {
     #[test]
     fn a_front_wheel_off_the_ground_lightens_the_rack_and_the_switch_turns_it_off() {
         let corner = Telemetry { speed_fwd: 20.0, speed_side: 1.0, ..Telemetry::default() };
-        let on = |ground| Telemetry { tyres: Some(Tyres { slip: 0.0, ground, ..Default::default() }), ..corner };
+        let on = |ground| Telemetry { tyres: Some(Tyres { slip: -0.05, ground, ..Default::default() }), ..corner };
         let t = tuning();
         let both = run(&mut Model::new(), on(1.0), wheel(0.0), 2.0, &t).constant.abs();
         let one = run(&mut Model::new(), on(0.5), wheel(0.0), 2.0, &t).constant.abs();
-        assert!(one < both * 0.7, "one front up {one} vs both down {both}");
+        assert!(both > 0.01 && one < both * 0.7, "one front up {one} vs both down {both}");
         let off = Tuning { game_tyres: false, ..t };
         let ignored = run(&mut Model::new(), on(0.5), wheel(0.0), 2.0, &off).constant.abs();
-        assert!((ignored - both).abs() < 1e-4, "switched off: {ignored} vs {both}");
+        let model_only = run(&mut Model::new(), corner, wheel(0.0), 2.0, &off).constant.abs();
+        assert!((ignored - model_only).abs() < 1e-4, "switched off: the game's tyres ignored, {ignored} vs {model_only}");
     }
 
+
+    #[test]
+    fn the_direction_check_tells_a_reversed_wheel() {
+        // a rim with some mass, held loosely, the force changing; the hands move it slowly on their own
+        let rim = |reversed: bool| {
+            let (mut x, mut v) = (0.0f32, 0.0f32);
+            let mut d = DirCheck::default();
+            for i in 0..3000 {
+                let t = i as f32 * 0.008;
+                let force = 0.3 * (t * 9.0).sin() + 0.2 * (t * 23.0).sin();
+                let push = if reversed { -force } else { force };
+                v += (push * 0.5 - v * 2.0) * 0.008;
+                let hands = 0.2 * (t * 0.7).sin();
+                x = (x + v * 0.008).clamp(-1.0, 1.0);
+                d.push(force, x + hands);
+            }
+            d.take()
+        };
+        let (right, n) = rim(false);
+        let (wrong, _) = rim(true);
+        assert!(right > 0.3 && wrong < -0.3 && n > 1000, "right {right}, reversed {wrong}, {n} changes");
+    }
+
+    #[test]
+    fn the_tyre_force_builds_with_buildup_and_jumps_without() {
+        let corner = Telemetry { speed_fwd: 20.0, tyres: Some(Tyres { slip: -0.08, ground: 1.0, ..Default::default() }), ..Telemetry::default() };
+        let instant = Tuning { buildup: 0.0, ..tuning() };
+        let gradual = Tuning { buildup: 1.0, ..tuning() };
+        let a = run(&mut Model::new(), corner, wheel(0.0), 0.05, &instant).constant.abs();
+        let b = run(&mut Model::new(), corner, wheel(0.0), 0.05, &gradual).constant.abs();
+        assert!(b < a * 0.6, "50 ms in: built {b} vs instant {a}");
+        let settled = run(&mut Model::new(), corner, wheel(0.0), 1.5, &gradual).constant.abs();
+        assert!((settled - run(&mut Model::new(), corner, wheel(0.0), 1.5, &instant).constant.abs()).abs() < 0.02, "the same in the end");
+    }
+
+    #[test]
+    fn heavier_cars_steer_heavier() {
+        assert_eq!(mass_factor(1500.0, 1.0), 1.0);
+        assert!((mass_factor(1000.0, 1.0) - 0.8165).abs() < 1e-3);
+        assert!((mass_factor(2500.0, 1.0) - 1.291).abs() < 1e-3);
+        assert!((mass_factor(2500.0, 0.5) - 1.1455).abs() < 1e-3, "half share");
+        assert_eq!(mass_factor(17_000.0, 1.0), 1.5, "a bus is held");
+        assert_eq!(mass_factor(0.0, 1.0), 1.0, "not read: as before");
+        assert_eq!(mass_factor(2500.0, 0.0), 1.0, "off");
+    }
 
     #[test]
     fn a_front_tyre_locking_or_spinning_judders_the_rim() {
@@ -846,6 +993,15 @@ mod tests {
     }
 
     #[test]
+    fn wheelspin_does_not_shudder_while_sideways() {
+        let t = tuning();
+        let spin = |side| Telemetry { speed_fwd: 15.0, speed_side: side, tyres: Some(Tyres { ground: 1.0, spin: 1.0, ..Default::default() }), ..Telemetry::default() };
+        let launch = run(&mut Model::new(), spin(0.0), wheel(0.0), 0.5, &t);
+        let drift = run(&mut Model::new(), spin(6.0), wheel(0.0), 0.5, &t);
+        assert!(launch.vibration_hz == 22.0 && drift.vibration_hz != 22.0, "{launch:?} {drift:?}");
+    }
+
+    #[test]
     fn steering_into_a_corner_pushes_back_and_a_slide_pulls_into_the_counter_steer() {
         let t = tuning();
         let f = run(&mut Model::new(), cruising(), wheel(0.1), 1.0, &t);
@@ -856,8 +1012,9 @@ mod tests {
     }
 
     #[test]
-    fn the_force_is_raw_by_default_no_lag_between_steps() {
-        let t = tuning();
+    fn with_build_up_off_there_is_no_lag_between_steps() {
+        // (0.18.5: the build-up is on by default; at 0 the force is raw, as before)
+        let t = Tuning { buildup: 0.0, ..tuning() };
         let mut m = Model::new();
         run(&mut m, cruising(), wheel(0.0), 0.5, &t);
         // the wheel jumps: the very next step already has the full force
@@ -920,7 +1077,7 @@ mod tests {
         let t = tuning();
         let still = run(&mut Model::new(), Telemetry::default(), wheel(0.0), 0.3, &t).damper;
         let fast = run(&mut Model::new(), cruising(), wheel(0.0), 0.3, &t).damper;
-        assert!((still - 0.15).abs() < 0.01 && (fast - 0.08).abs() < 0.01, "{still} {fast}");
+        assert!((still - 0.25).abs() < 0.01 && (fast - 0.20).abs() < 0.01, "{still} {fast}");
     }
 
     #[test]

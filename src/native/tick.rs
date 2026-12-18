@@ -18,6 +18,23 @@ use crate::mapper::{direct_write, Controls, DirectBrake, Reverse};
 pub const PLAYER_PED_ID_PROLOGUE: [u8; 7] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30];
 
 /// 0 = not known yet, 1 = on foot (or a passenger), 2 = driving.
+/// The steering the game applied last tick and what was sent then (0.18.3; f32 bits, applied low, sent high, both
+/// positive left), and when. The lock is measured against what the game applied: right after getting in, the game
+/// can ignore the steering for a moment (0.18.2's log: sent +0.65, applied +0.00), which measured 18 degrees for a
+/// 64 degree car.
+pub static APPLIED: AtomicU64 = AtomicU64::new(0);
+pub static APPLIED_MS: AtomicU64 = AtomicU64::new(0);
+
+/// The steering the game applies now (positive left), if read in the last 100 ms and matching what was sent.
+pub fn applied_steering() -> Option<f32> {
+    if now_ms().saturating_sub(APPLIED_MS.load(Relaxed)) > 100 {
+        return None;
+    }
+    let v = APPLIED.load(Relaxed);
+    let (applied, sent) = (f32::from_bits(v as u32), f32::from_bits((v >> 32) as u32));
+    ((applied - sent).abs() < 0.05).then_some(applied)
+}
+
 pub static VEHICLE: AtomicU8 = AtomicU8::new(0);
 static VEH: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
@@ -311,6 +328,9 @@ unsafe fn direct(now: u64, veh: [u64; 2]) {
         if let Some(r) = unsafe { natives::call(Native::GET_VEHICLE_STEERING_ANGLE, &[veh[0], veh[1]]) } {
             let angle = f32::from_bits(r[0] as u32);
             if angle.is_finite() {
+                // 0.18.3: what the game applied, with what was sent, for the lock measured on the wheels
+                APPLIED.store(u64::from(angle.to_bits()) | (u64::from(sent.to_bits()) << 32), Relaxed);
+                APPLIED_MS.store(now, Relaxed);
                 if side.abs() > 2.0 {
                     GAP_SUM.fetch_add(((sent - angle).abs() * 1000.0) as u64, Relaxed);
                     GAP_N.fetch_add(1, Relaxed);
