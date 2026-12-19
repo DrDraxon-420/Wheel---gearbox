@@ -22,10 +22,12 @@ pub mod input;
 pub mod keyboard;
 pub mod log;
 pub mod natives;
+pub mod roads;
 pub mod overlay;
 pub mod steer;
 pub mod vehicle;
 pub mod tick;
+pub mod traffic;
 pub mod watchdog;
 pub mod xinput;
 

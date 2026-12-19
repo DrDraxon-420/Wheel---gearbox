@@ -153,8 +153,8 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         }
     };
     log::line(format!(
-        "hotkeys: {} direct inputs, {} manual gearbox, {} overlay, {} restart force feedback, {} car/foot",
-        profile.settings.key_direct, profile.settings.key_manual, profile.settings.key_overlay, profile.settings.key_ffb, profile.settings.key_mode
+        "hotkeys: {} direct inputs, {} manual gearbox, {} overlay, {} restart force feedback, {} car/foot, {} wheel on/off",
+        profile.settings.key_direct, profile.settings.key_manual, profile.settings.key_overlay, profile.settings.key_ffb, profile.settings.key_mode, profile.settings.key_wheel
     ));
 
     // SAFETY: balanced with timeEndPeriod (never reached: the thread lives as long as the game); ~1 ms sleeps.
@@ -163,6 +163,25 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
     let mut keys = Keys { prev: Vec::new() };
     let mut paddles = Paddles::default();
     let mut clutch_down = false;
+    // The wheel on or off (0.23.1: F8 or a wheel hotkey; off = a controller drives, the wheel goes limp), and which
+    // wheel hotkeys were down last time.
+    let mut wheel_on = true;
+    let mut hot_prev: Vec<u8> = Vec::new();
+    // Speed limiter and cruise (0.23.0, DriveLab's): the road table, the controller, and when each last ran.
+    let mut roads: Option<super::roads::Roads> = None;
+    let mut roads_tried = false;
+    let mut cruise_cc = crate::cruise::CruiseControl::default();
+    let mut cruise_last = Instant::now();
+    let mut cruise_lookup = Instant::now();
+    let mut cruise_logged: (Option<i32>, bool) = (None, false);
+    // Distance keeping (0.23.2, DriveLab's lead finder): nearby vehicles, the one to follow, and whether it was logged.
+    let mut traffic: Option<super::traffic::Traffic> = None;
+    let mut lead_finder = crate::lead::LeadFinder::default();
+    let mut lead_now: Option<(f32, f32)> = None;
+    let cruise_clock = Instant::now();
+    let mut lead_logged = false;
+    let mut h_state = crate::hshifter::State::default();
+    let mut h_mode_prev = false;
     let mut manual_car = profile.settings.start_in_car_mode;
     let mut last_mode: Option<Mode> = None;
     let mut foot_with_car: Option<Instant> = None;
@@ -188,6 +207,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
     let mut v3_corr = [0.0f64; 3];
     // the game's tyre forces against the stand-in: steps from tyres, and their agreement (sum xy, xx, yy)
     let mut v3_tyre_steps = 0u32;
+    let mut v3_settings_logged = String::new();
     let mut v3_vs = [0.0f64; 3];
     // Health, for the 30-second log: model steps, how many had a fresh reading, the oldest reading used.
     let mut steer_writers_logged = false;
@@ -221,6 +241,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
     let mut wheel_jump_max = 0.0f32;
     let mut wheels_started = false;
     let mut car_probe = super::carmap::Probe::default();
+    let mut surface_probe = super::carmap::SurfaceProbe::default();
     // Whether the force turns the rim the way it pushes (0.18.4): settles "Reverse force direction" from the wheel.
     let mut dir_check = crate::ffb::DirCheck::default();
 
@@ -292,13 +313,15 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 save_due = Some(Instant::now());
                 overlay::status(None);
                 overlay::message("setup saved", 4.0);
-                log::line(format!("setup: done and saved: {} axes, {} buttons", profile.axes.len(), profile.buttons.len()));
+                log::line(format!("setup: done and saved: {} axes, {} buttons, {} shifter buttons", profile.axes.len(), profile.buttons.len(), profile.shifter.len()));
             }
         }
         if loops % 32 == 1 {
             let s = &profile.settings;
             let named = |n: &str| gearbox::pad::named(n).unwrap_or(0);
             gearbox::set_pad_keys(named(&s.pad_shift_up), named(&s.pad_shift_down), named(&s.pad_clutch));
+            let has_gears = profile.shifter.iter().any(|b| b.gear != crate::hshifter::MODE_BUTTON);
+            gearbox::set_h_mode(if has_gears { s.h_shifter.min(2) } else { 0 });
         }
         if loops % 64 == 0 || devices.len() != last_device_count {
             if devices.len() < last_device_count && last_device_count != usize::MAX {
@@ -361,6 +384,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
             parse_key(&s.key_mode),
             parse_key(&s.key_ffb),
             parse_key(&s.key_menu),
+            parse_key(&s.key_wheel),
         ]);
         if edges[5] && setup.is_some() {
             setup = None;
@@ -381,6 +405,41 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
             overlay::message("force feedback restarted", 2.0);
         }
         let mut changed = false;
+        // Wheel hotkeys (0.23.1): wheel buttons for the mod's own functions, on the press.
+        let hot_down: Vec<u8> = profile
+            .hotkeys
+            .iter()
+            .filter(|h| devices.iter().find(|d| d.key == h.device).and_then(|d| d.buttons.get(usize::from(h.button)).copied()).unwrap_or(false))
+            .map(|h| h.what)
+            .collect();
+        let hot_pressed: Vec<u8> = if menu.open || setup.is_some() { Vec::new() } else { hot_down.iter().copied().filter(|w| !hot_prev.contains(w)).collect() };
+        hot_prev = hot_down;
+        if edges.get(6).copied().unwrap_or(false) || hot_pressed.contains(&crate::profile::hotkey::WHEEL) {
+            wheel_on = !wheel_on;
+            if let (false, Some(driver)) = (wheel_on, ffb.as_mut()) {
+                driver.silence(profile.settings.ffb_flip);
+            }
+            if !wheel_on {
+                ffb = None;
+            }
+            ffb_next_try = Instant::now();
+            overlay::message(if wheel_on { "wheel on" } else { "wheel off: controller" }, 2.0);
+            log::line(if wheel_on { "wheel: on" } else { "wheel: off (no force, no steering, no pedals, no pad from the wheel)" });
+        }
+        if hot_pressed.contains(&crate::profile::hotkey::SPEED_MODE) {
+            profile.settings.speed_limit = (profile.settings.speed_limit.min(2) + 1) % 3;
+            changed = true;
+            overlay::message(format!("speed limit: {}", ["off", "limiter", "cruise"][profile.settings.speed_limit as usize]), 1.5);
+            log::line(format!("hotkey: speed limit {}", ["off", "limiter", "cruise"][profile.settings.speed_limit as usize]));
+        }
+        for (what, step) in [(crate::profile::hotkey::LIMIT_UP, 1i32), (crate::profile::hotkey::LIMIT_DOWN, -1)] {
+            if hot_pressed.contains(&what) {
+                profile.settings.limit_offset = (profile.settings.limit_offset.min(12) as i32 + step).clamp(0, 12) as u32;
+                changed = true;
+                overlay::message(format!("limit offset {}", crate::cruise::OFFSETS[profile.settings.limit_offset as usize]), 1.5);
+                log::line(format!("hotkey: limit offset {}", crate::cruise::OFFSETS[profile.settings.limit_offset as usize]));
+            }
+        }
         if edges[0] {
             profile.settings.direct_inputs = !profile.settings.direct_inputs;
             changed = true;
@@ -473,7 +532,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         };
         overlay::LOCK_DEG.store(lock_rad.to_degrees().to_bits(), Relaxed);
 
-        let controls = read_controls(&profile, &devices).filter(|_| setup.is_none()).map(|mut c| {
+        let controls = read_controls(&profile, &devices).filter(|_| setup.is_none() && wheel_on).map(|mut c| {
             // 1:1 steering: the rim turns the front wheels by the steering ratio; past the car's lock the soft lock
             // holds the rim. Otherwise full rim = full lock, as before.
             let s = &profile.settings;
@@ -487,9 +546,11 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 wheel_beyond = if s.soft_lock && rim_deg.abs() > soft_deg { (rim_deg.abs() - soft_deg) / soft_deg * rim_deg.signum() } else { 0.0 };
             } else if s.steer_ranges {
                 // IKT's soft lock: this vehicle type's range of rim is full lock; past it the wall
+                let per_car = profile.car(super::carmap::current_model()).range;
                 let range = match super::carmap::vehicle_kind() {
                     2 => s.steer_range_bike,
                     3 => s.steer_range_boat,
+                    _ if per_car > 0 => per_car,
                     _ => s.steer_range_car,
                 };
                 let half = (range.min(s.wheel_rotation).max(30) as f32) / 2.0;
@@ -506,6 +567,90 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
             game_input = c.steer;
             c
         });
+        // The road's speed limit (DriveLab's limiter and cruise): the wheel's own pedals shaped before they reach the
+        // car, so a limiter caps the throttle and a held cruise presses it.
+        let mut controls = controls;
+        let mut cruise_pedals: Option<(f32, f32)> = None;
+        let cruise_mode = profile.settings.speed_limit.min(2);
+        let elapsed = cruise_last.elapsed().as_secs_f32();
+        cruise_last = Instant::now();
+        cruise_cc.offset = crate::cruise::offset_mps(profile.settings.limit_offset);
+        cruise_cc.accel = profile.settings.cruise_accel.clamp(25, 600) as f32 / 100.0;
+        cruise_cc.decel = profile.settings.cruise_decel.clamp(25, 600) as f32 / 100.0;
+        // (still shaping the pedals with the menu open: the limiter must not let go while you change a setting)
+        if cruise_mode > 0 && mode == Mode::Car && profile.settings.direct_inputs && wheel_on {
+            if !roads_tried {
+                roads_tried = true;
+                roads = super::roads::Roads::find(super::image::base());
+                if roads.is_some() {
+                    log::line("speed limits: the game's road table found (DriveLab's; the limit traffic follows)");
+                }
+                traffic = super::traffic::Traffic::find(super::image::base());
+                if traffic.is_some() {
+                    log::line("cruise: the vehicle table found (DriveLab's; keeps distance to the car ahead)");
+                }
+            }
+            if let Some(r) = roads.as_mut() {
+                let since = cruise_lookup.elapsed().as_secs_f32();
+                if since >= 0.1 {
+                    cruise_lookup = Instant::now();
+                    let ent = tick::vehicle_object() as usize;
+                    let pose = super::roads::car_pose(ent);
+                    let limit = pose.and_then(|(p, h)| r.limit(p, h, cruise_cc.limit));
+                    cruise_cc.observe_limit(limit, since.min(0.5));
+                    // the car ahead in our lane, for cruise (only cruise brakes for it)
+                    lead_now = None;
+                    if cruise_mode == crate::cruise::CRUISE {
+                        if let (Some(t), Some((p, h)), Some(me)) = (traffic.as_mut(), pose, super::traffic::index_of(ent)) {
+                            let vehicles = t.around(p);
+                            if let Some(own) = vehicles.iter().find(|v| v.index == me).copied() {
+                                let lane = r.lane(p, h);
+                                lead_now = lead_finder.update(&own, &vehicles, lane.as_ref(), tick::forward_speed(), cruise_clock.elapsed().as_secs_f32());
+                            }
+                        }
+                    } else {
+                        lead_finder.reset();
+                    }
+                    if lead_now.is_some() != lead_logged {
+                        lead_logged = lead_now.is_some();
+                        log::line(match lead_now {
+                            Some((gap, ls)) => format!("cruise: a car {gap:.0} m ahead at {:.0} mph", ls * crate::cruise::MPH),
+                            None => "cruise: no car ahead".to_string(),
+                        });
+                    }
+                }
+            }
+            tick::CRUISE_OWNS.store(false, Relaxed);
+            if let Some(c) = controls.as_mut() {
+                let speed = tick::forward_speed();
+                // between the lead's readings (ten a second) its gap closes at the difference in speed
+                if let Some((gap, ls)) = lead_now.as_mut() {
+                    *gap = (*gap - (speed - *ls) * elapsed.min(0.2)).max(0.0);
+                }
+                let p = cruise_cc.update(cruise_mode, speed, c.throttle, c.brake, c.handbrake > 0.5, elapsed.min(0.2), true, lead_now);
+                (c.throttle, c.brake) = crate::cruise::apply(p, c.throttle, c.brake);
+                tick::CRUISE_OWNS.store(p != crate::cruise::Pedals::Untouched, Relaxed);
+                cruise_pedals = Some((c.throttle, c.brake)).filter(|_| p != crate::cruise::Pedals::Untouched);
+            }
+            let now = (cruise_cc.limit.map(|l| (l * crate::cruise::MPH).round() as i32), cruise_cc.engaged);
+            if now != cruise_logged {
+                if now.0 != cruise_logged.0 {
+                    log::line(match now.0 {
+                        Some(mph) => format!("speed limit: {mph} mph here ({} km/h)", (cruise_cc.limit.unwrap_or(0.0) * 3.6).round()),
+                        None => "speed limit: off the roads".to_string(),
+                    });
+                }
+                if now.1 != cruise_logged.1 {
+                    overlay::message(if now.1 { format!("cruise {} mph", now.0.unwrap_or(0)) } else { "cruise off".to_string() }, 1.5);
+                    log::line(if now.1 { "cruise: holding the limit" } else { "cruise: off (brake, handbrake or slow)" });
+                }
+                cruise_logged = now;
+            }
+        } else if cruise_cc.limit.is_some() || cruise_cc.engaged || tick::CRUISE_OWNS.load(Relaxed) {
+            tick::CRUISE_OWNS.store(false, Relaxed);
+            cruise_cc.reset();
+            cruise_logged = (None, false);
+        }
         if let Some(c) = controls {
             tick::CTRL[0].store(c.steer.to_bits(), Relaxed);
             tick::CTRL[1].store(c.throttle.to_bits(), Relaxed);
@@ -518,6 +663,10 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         super::watchdog::DRIVING.store(mode == Mode::Car, Relaxed);
         // The car map (DriveLab's): the wheels, the gearbox and the front tyres for the force feedback, read only.
         car_probe.tick(if mode == Mode::Car { tick::vehicle_object() as usize } else { 0 }, tick::forward_speed());
+        // Log the road surface under each tyre (Experiments, 0.24.0).
+        if profile.settings.probe_surface && mode == Mode::Car {
+            surface_probe.tick(tick::vehicle_object() as usize, tick::forward_speed());
+        }
         // Map the wheel objects (Experiments).
         if profile.settings.map_wheels && !wheels_started {
             wheels_started = true;
@@ -570,6 +719,37 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                     None => {}
                 }
             }
+            // The H-shifter (0.22.0): the held gear button is the gear, none is neutral; the mode button cycles
+            // automatic, H, H with clutch.
+            let held = |b: &crate::profile::GearButton| {
+                devices.iter().find(|d| d.key == b.device).and_then(|d| d.buttons.get(usize::from(b.button)).copied()).unwrap_or(false)
+            };
+            let mode_down = profile.shifter.iter().any(|b| b.gear == crate::hshifter::MODE_BUTTON && held(b));
+            if mode_down && !h_mode_prev && !menu.open {
+                let (manual, h) = crate::hshifter::next_mode(gearbox::is_manual(), profile.settings.h_shifter);
+                gearbox::set_manual(manual);
+                profile.settings.h_shifter = h;
+                gearbox::set_h_mode(h);
+                publish(&profile);
+                save_due = Some(Instant::now() + Duration::from_millis(800));
+                let name = crate::hshifter::mode_name(manual, h);
+                overlay::message(name, 2.0);
+                log::line(format!("gearbox: shift mode {name}"));
+            }
+            h_mode_prev = mode_down;
+            let pos = crate::hshifter::position(profile.shifter.iter().filter(|b| held(b)).map(|b| b.gear));
+            let was_blocked = h_state.blocked;
+            if h_state.step(pos, gearbox::h_mode() == crate::hshifter::WITH_CLUTCH, gearbox::clutch_pressed()) && gearbox::h_mode() > 0 && gearbox::is_manual() {
+                if h_state.blocked && !was_blocked {
+                    overlay::message("clutch!", 1.0);
+                    log::line(format!("gearbox: H {} without the clutch: neutral until it is pressed", crate::hshifter::gear_name(pos.unwrap_or(0))));
+                } else if let Some(g) = h_state.engaged {
+                    log::line(format!("gearbox: H {}", crate::hshifter::gear_name(g)));
+                } else {
+                    log::line("gearbox: H neutral");
+                }
+            }
+            gearbox::set_h_gear(h_state.engaged);
         } else {
             gearbox::set_wheel_throttle(0.0);
             gearbox::set_wheel_clutch(false);
@@ -581,7 +761,14 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         // The wheel's pad: never the clutch as LB (the gearbox takes the pedal directly), never the paddles in a car
         // when they shift directly.
         // (nothing reaches the game from the wheel while a setup binds it)
-        let wheel_pad = build_pad(&profile, &devices, mode, tick::DIRECT_ACTIVE.load(Relaxed), false).filter(|_| setup.is_none());
+        let wheel_pad = build_pad(&profile, &devices, mode, tick::DIRECT_ACTIVE.load(Relaxed), false).filter(|_| setup.is_none() && wheel_on).map(|mut p| {
+            // the pad's pedal triggers follow the limiter or cruise too (they stay on the pad for Manual 6)
+            if let Some((t, b)) = cruise_pedals {
+                p.right_trigger = crate::pad::trigger(t);
+                p.left_trigger = crate::pad::trigger(b);
+            }
+            p
+        });
 
         // The tuning menu: the wheel's hat and buttons, a controller's D-pad and buttons, or the arrows and Enter.
         // A controller opens and closes it with View + Start.
@@ -646,8 +833,26 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 overlay::set_menu(None);
             }
             menu_prev_close = close;
+            // Mouse clicks on the menu (0.24.1) act like presses.
+            let mut outs = Vec::new();
+            for c in overlay::take_clicks() {
+                match c {
+                    overlay::Click::Page(i) => menu.go_page(i),
+                    overlay::Click::Row(i, f) => outs.push(menu.click(&mut profile, i, f)),
+                    overlay::Click::Scroll(d) => {
+                        for _ in 0..d.unsigned_abs() {
+                            outs.push(menu.nav(&mut profile, if d > 0 { Nav::Down } else { Nav::Up }));
+                        }
+                    }
+                }
+            }
             if let Some(n) = nav.filter(|_| menu.open) {
-                let out = menu.nav(&mut profile, n);
+                outs.push(menu.nav(&mut profile, n));
+            }
+            for out in outs {
+                if !menu.open {
+                    break;
+                }
                 if out.changed {
                     publish(&profile);
                     save_due = Some(Instant::now() + Duration::from_millis(800));
@@ -661,6 +866,8 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                         Action::SetupPedals => Wizard::axes(&[AxisRole::Throttle, AxisRole::Brake, AxisRole::Clutch, AxisRole::Handbrake], existing),
                         Action::SetupPaddles => Wizard::paddles(existing),
                         Action::SetupButtons => Wizard::buttons(existing),
+                        Action::SetupShifter => Wizard::shifter(existing),
+                        Action::SetupHotkeys => Wizard::hotkeys(existing),
                     });
                     log::line(format!("setup: {a:?} started"));
                     menu.open = false;
@@ -672,6 +879,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
             }
         } else {
             menu_prev_close = true;
+            let _ = overlay::take_clicks();
         }
 
         match wheel_pad {
@@ -690,7 +898,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         // Force feedback.
         super::watchdog::stage(3);
         let ffb_device = profile.axes.get(&AxisRole::Steering).map(|b| &b.device).filter(|k| devices.iter().any(|d| &d.key == *k)).cloned();
-        if profile.settings.ffb && ffb.is_none() && Instant::now() >= ffb_next_try {
+        if profile.settings.ffb && wheel_on && ffb.is_none() && Instant::now() >= ffb_next_try {
             if let (Some(key), Some(sdl)) = (&ffb_device, sdl.as_mut()) {
                 match FfbDriver::open(sdl, key, profile.settings.ffb_flip) {
                     Ok((driver, text)) => {
@@ -936,6 +1144,27 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
             v3_corr = [0.0; 3];
             v3_tyre_steps = 0;
             v3_vs = [0.0; 3];
+            {
+                // the settings in use, whenever they change (0.21.1: the V3 model's too)
+                let st = &profile.settings;
+                let car = profile.car(super::carmap::current_model());
+                let now = format!(
+                    "settings: wheelbase {:.1} Nm, strength {}% (this car {}%), full force at {:.1} m/s², reverse {}; fade end {}% min {}%; load low {}% at {:.1} Hz, mid {}% to {} Hz, high {}%; damping {:.3} Nm per deg/s up to {:.2} Nm; resistance {:.2} Nm {}..{} deg/s, dead zone {:.2} Nm; scrub {}% ({:.2} Nm/deg, break {:.2} Nm, {:.2} m, {:.1}..{:.1} m/s); smoothing {} ms; surface {}%, collision {}%; steering {}, wheel {} deg, car range {} deg{}",
+                    st.v3_wheelbase_nm10 as f32 / 10.0, st.ffb_strength, car.force, st.v3_full_lat10 as f32 / 10.0, if st.ffb_flip { "ON" } else { "off" },
+                    st.v3_fade_end, st.v3_fade_min, st.v3_load_low, st.v3_load_low_hz10 as f32 / 10.0, st.v3_load_mid, st.v3_load_high_hz, st.v3_load_high,
+                    st.v3_viscous as f32 / 1000.0, st.v3_viscous_max as f32 / 100.0, st.v3_resist as f32 / 100.0, st.v3_resist_from, st.v3_resist_full, st.v3_resist_deadband as f32 / 100.0,
+                    st.v3_scrub, st.v3_scrub_stiff as f32 / 100.0, st.v3_scrub_break as f32 / 100.0, st.v3_scrub_relax as f32 / 100.0, st.v3_scrub_full10 as f32 / 10.0, st.v3_scrub_zero10 as f32 / 10.0,
+                    st.v3_smooth_ms,
+                    st.ffb_road, st.v3_collision,
+                    if st.steer_one_to_one { format!("1:1 at {}:1", profile.strength_and_ratio(super::carmap::current_model()).1) } else if st.steer_ranges { "range per vehicle".to_string() } else { "full rim".to_string() },
+                    st.wheel_rotation, st.steer_range_car,
+                    if car.range > 0 { format!(" (this car {})", car.range) } else { String::new() }
+                );
+                if now != v3_settings_logged {
+                    log::line(&now);
+                    v3_settings_logged = now;
+                }
+            }
             let mix = ffb_model.take_mix();
             if mix.steps > 0 {
                 let n = mix.steps as f32;

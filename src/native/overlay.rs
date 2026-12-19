@@ -10,15 +10,17 @@ use std::sync::Mutex;
 
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateRoundRectRgn, CreateSolidBrush,
+    BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePolygonRgn, CreateRoundRectRgn, CreateSolidBrush,
     DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, FillRgn, GetDC, GetTextExtentPoint32W, InvalidateRect, ReleaseDC,
     SelectObject, SetBkMode, SetTextColor, DT_CENTER, DT_CALCRECT, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
     DT_WORDBREAK, HDC, HFONT, PAINTSTRUCT, SRCCOPY,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows, GetClientRect, GetForegroundWindow, GetMessageW,
+    CreateWindowExW, DefWindowProcW, GetWindowLongPtrW, LoadCursorW, SetCursor, SetWindowLongPtrW, GWL_EXSTYLE, IDC_ARROW, MA_NOACTIVATE,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SETCURSOR, DispatchMessageW, EnumWindows, GetClientRect, GetForegroundWindow, GetMessageW,
     GetWindowThreadProcessId, IsWindowVisible, RegisterClassW, SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow,
     TranslateMessage, HWND_TOPMOST, LWA_ALPHA, LWA_COLORKEY, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_ERASEBKGND, WM_PAINT,
     WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -97,7 +99,7 @@ struct Theme {
     sunset: [(u8, u8, u8); 4],
 }
 
-const THEMES: [Theme; 5] = [
+const THEMES: [Theme; 6] = [
     // Vice dusk: a night-purple sky, hot-pink neon, aqua water, a sunset on the horizon.
     Theme {
         panel: rgb(22, 12, 36),
@@ -168,6 +170,20 @@ const THEMES: [Theme; 5] = [
         dark: rgb(24, 6, 14),
         sunset: [(255, 60, 110), (255, 110, 80), (255, 170, 60), (255, 222, 100)],
     },
+    // Blade (0.24.0, the default): graphite, one violet accent, white knobs.
+    Theme {
+        panel: rgb(22, 22, 28),
+        raised: rgb(40, 40, 52),
+        track: rgb(62, 62, 80),
+        text: rgb(246, 246, 252),
+        dim: rgb(148, 148, 170),
+        label: rgb(214, 214, 228),
+        accent: rgb(124, 92, 255),
+        on: rgb(166, 144, 255),
+        warn: rgb(255, 92, 112),
+        dark: rgb(12, 12, 16),
+        sunset: [(124, 92, 255), (146, 110, 255), (170, 132, 255), (200, 170, 255)],
+    },
 ];
 
 /// The menu and gauge theme (index into [`THEMES`]).
@@ -180,7 +196,7 @@ fn th() -> &'static Theme {
 // Unscaled sizes (1080p).
 const GW: i32 = 330;
 const GH: i32 = 128;
-const MW: i32 = 780;
+const MW: i32 = 1010;
 const ROW: i32 = 38;
 const MARGIN: i32 = 28;
 
@@ -357,19 +373,31 @@ const ONE: u32 = DT_SINGLELINE | DT_VCENTER;
 /// The menu's height for `rows` rows, unscaled.
 fn menu_height(_rows: usize) -> i32 {
     // always room for a full window of rows, so the panel does not jump in size between pages
-    112 + ROW * crate::tune::VISIBLE as i32 + 172
+    112 + ROW * crate::tune::VISIBLE as i32 + 206
 }
 
 /// The banner's lines: the status, then a message (or the pad-steering reminder). (text, is status, is warning)
+/// When the gauge last turned to pad steering (0.23.1: the reminder shows for a few seconds, not the whole time).
+static PAD_SINCE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PAD_WAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn banner_lines(g: Option<&Gauge>) -> Vec<(String, bool, bool)> {
     let mut out = Vec::new();
+    let pad = g.is_some_and(|g| g.pad);
+    let now = tick::now_ms();
+    if pad && !PAD_WAS.swap(true, Relaxed) {
+        PAD_SINCE_MS.store(now, Relaxed);
+    } else if !pad {
+        PAD_WAS.store(false, Relaxed);
+    }
+    let pad_reminder = pad && now.saturating_sub(PAD_SINCE_MS.load(Relaxed)) < 5000;
     if let Some(st) = current_status() {
         out.push((st, true, false));
     }
     match current_message() {
         Some(m) => out.push((m, false, false)),
         None => {
-            if g.is_some_and(|g| g.pad) {
+            if pad_reminder {
                 out.push(("pad steering - F7 for the wheel".to_string(), false, true));
             }
         }
@@ -486,6 +514,14 @@ unsafe fn place(hwnd: HWND) {
         ClientToScreen(game, &mut corner);
         // Every time: topmost, shown, in place. A flag of our own could go stale when the game or Windows hides us
         // (alt-tab, a fullscreen switch), which left the gauge gone until something else changed.
+        // The menu takes clicks; the gauge and banner let them through to the game (0.24.1).
+        if !is_banner {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let want = if menu.is_some() { ex & !(WS_EX_TRANSPARENT as isize) } else { ex | WS_EX_TRANSPARENT as isize };
+            if want != ex {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
+            }
+        }
         SetWindowPos(hwnd, HWND_TOPMOST, corner.x, corner.y, w.max(1), h.max(1), SWP_NOACTIVATE | SWP_SHOWWINDOW);
         InvalidateRect(hwnd, std::ptr::null(), 0);
     }
@@ -653,124 +689,290 @@ unsafe fn paint_banner(dc: HDC, w: i32, h: i32) {
     }
 }
 
+/// `a` moved toward `b` by `t` (0..1).
+fn mix(a: COLORREF, b: COLORREF, t: f32) -> COLORREF {
+    let ch = |c: COLORREF, s: u32| ((c >> s) & 0xFF) as f32;
+    let m = |s: u32| (ch(a, s) + (ch(b, s) - ch(a, s)) * t).round().clamp(0.0, 255.0) as u8;
+    rgb(m(0), m(8), m(16))
+}
+
+unsafe fn polygon(dc: HDC, pts: &[(i32, i32)], color: COLORREF) {
+    let p: Vec<POINT> = pts.iter().map(|&(x, y)| POINT { x, y }).collect();
+    // SAFETY: a valid device context; the region and brush are ours and freed.
+    unsafe {
+        let rgn = CreatePolygonRgn(p.as_ptr(), p.len() as i32, 1);
+        let b = CreateSolidBrush(color);
+        FillRgn(dc, rgn, b);
+        DeleteObject(b as _);
+        DeleteObject(rgn as _);
+    }
+}
+
+/// What a click on the menu hit (0.24.1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Click {
+    Page(usize),
+    /// A row's item, and where on its slider bar (0..1) if the bar was hit.
+    Row(usize, Option<f32>),
+    /// The mouse wheel: rows down (positive) or up.
+    Scroll(i32),
+}
+
+#[derive(Clone, Copy)]
+enum Hit {
+    Page(usize),
+    Row(usize),
+    Bar(usize, i32, i32),
+}
+
+/// The menu's clickable areas as last drawn, and the clicks waiting for the input loop.
+static HITS: Mutex<Vec<(RECT, Hit)>> = Mutex::new(Vec::new());
+static CLICKS: Mutex<Vec<Click>> = Mutex::new(Vec::new());
+/// The slider being dragged (its item and bar ends), while the left button is held.
+static DRAG: Mutex<Option<(usize, i32, i32)>> = Mutex::new(None);
+
+/// The clicks since the last call.
+pub fn take_clicks() -> Vec<Click> {
+    CLICKS.lock().map(|mut c| std::mem::take(&mut *c)).unwrap_or_default()
+}
+
+fn push_click(c: Click) {
+    if let Ok(mut q) = CLICKS.lock() {
+        if q.len() < 64 {
+            q.push(c);
+        }
+    }
+}
+
+fn mouse_at(x: i32, y: i32, down: bool) {
+    let frac = |l: i32, r: i32| ((x - l) as f32 / (r - l).max(1) as f32).clamp(0.0, 1.0);
+    if !down {
+        if let Some((item, l, r)) = DRAG.lock().ok().and_then(|d| *d) {
+            push_click(Click::Row(item, Some(frac(l, r))));
+        }
+        return;
+    }
+    let hits = HITS.lock().map(|h| h.clone()).unwrap_or_default();
+    let inside = |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+    // bars first: they sit inside their rows
+    let hit = hits.iter().find(|(r, h)| matches!(h, Hit::Bar(..)) && inside(r)).or_else(|| hits.iter().find(|(r, _)| inside(r)));
+    match hit.map(|(_, h)| *h) {
+        Some(Hit::Page(i)) => push_click(Click::Page(i)),
+        Some(Hit::Row(i)) => push_click(Click::Row(i, None)),
+        Some(Hit::Bar(i, l, r)) => {
+            if let Ok(mut d) = DRAG.lock() {
+                *d = Some((i, l, r));
+            }
+            push_click(Click::Row(i, Some(frac(l, r))));
+        }
+        None => {}
+    }
+}
+
+/// Each page's own accent in the Blade theme (0.24.4), in sidebar order: violet, blue, sky, cyan, teal, green, lime,
+/// amber, orange, pink, magenta. Other themes keep their one accent.
+const PAGE_ACCENTS: [COLORREF; 11] = [
+    rgb(124, 92, 255),
+    rgb(86, 120, 255),
+    rgb(64, 160, 255),
+    rgb(40, 196, 230),
+    rgb(32, 200, 170),
+    rgb(70, 206, 110),
+    rgb(160, 210, 60),
+    rgb(255, 184, 48),
+    rgb(255, 130, 60),
+    rgb(255, 84, 150),
+    rgb(214, 80, 230),
+];
+
+fn page_accent(page: usize) -> COLORREF {
+    if THEME.load(Relaxed) as usize == THEMES.len() - 1 {
+        PAGE_ACCENTS[page % PAGE_ACCENTS.len()]
+    } else {
+        th().accent
+    }
+}
+
+/// The sidebar's width, unscaled (0.24.0: the pages run down the left, so they never run off the edge).
+const SIDEBAR: i32 = 236;
+
+/// The menu (0.24.0, after the "Blade" interface concept): the pages in a sidebar under a slanted brand block, a
+/// breadcrumb bar, the rows on a card with hairlines between them, pill switches, slider bars with a round knob,
+/// choices in chips, then the help, the force bar and the keys.
 unsafe fn paint_menu(dc: HDC, w: i32, h: i32, v: &View) {
     // SAFETY: a valid device context.
     unsafe {
-        round(dc, rect(0, 0, w, h), sc(18), th().panel);
-        let pad = sc(MARGIN);
-        // header
-        draw(dc, "WHEEL + GEARBOX", rect(pad, sc(14), w - pad, sc(40)), sc(15), 800, th().accent, ONE | DT_LEFT);
-        let lock = f32::from_bits(LOCK_DEG.load(Relaxed));
-        let info = if lock > 0.0 { format!("car steering lock {lock:.1} deg") } else { "car steering lock unknown".to_string() };
-        draw(dc, &info, rect(pad, sc(14), w - pad, sc(40)), sc(15), 500, th().dim, ONE | DT_RIGHT);
-        sunset(dc, rect(pad, sc(40), w - pad, sc(40) + sc(2).max(2)));
-        // page tabs
-        let mut x = pad;
-        let (ty, tb) = (sc(48), sc(84));
+        let t = th();
+        let acc = page_accent(v.page);
+        let mut hits: Vec<(RECT, Hit)> = Vec::new();
+        round(dc, rect(0, 0, w, h), sc(18), t.panel);
+        // sidebar
+        let sb = sc(SIDEBAR);
+        let side = mix(t.panel, t.dark, 0.7);
+        round(dc, rect(0, 0, sb, h), sc(18), side);
+        fill(dc, rect(sb - sc(20), 0, sb, h), side);
+        // the brand: a slanted accent block with the name across it
+        polygon(dc, &[(sc(16), sc(16)), (sb - sc(16), sc(16)), (sb - sc(16), sc(46)), (sc(16), sc(94))], t.accent);
+        draw(dc, "WHEEL +", rect(sc(28), sc(18), sb - sc(16), sc(54)), sc(30), 900, t.text, ONE | DT_LEFT);
+        draw(dc, "GEARBOX", rect(sc(28), sc(54), sb - sc(16), sc(92)), sc(30), 900, t.text, ONE | DT_LEFT);
+        draw(dc, concat!("v", env!("CARGO_PKG_VERSION")), rect(sc(28), sc(98), sb - sc(16), sc(118)), sc(13), 600, t.dim, ONE | DT_LEFT);
+        // the pages, top to bottom
+        let mut y = sc(128);
+        let item_h = sc(42);
         for (i, name) in v.pages.iter().enumerate() {
-            let tw = measure(dc, name, sc(17), 600) + sc(28);
-            let r = rect(x, ty, x + tw, tb);
+            let r = rect(sc(14), y, sb - sc(14), y + item_h - sc(6));
+            hits.push((r, Hit::Page(i)));
             if i == v.page {
                 if v.on_tabs {
-                    round(dc, rect(r.left - sc(3), r.top - sc(3), r.right + sc(3), r.bottom + sc(3)), sc(13), th().text);
+                    round(dc, rect(r.left - sc(2), r.top - sc(2), r.right + sc(2), r.bottom + sc(2)), sc(12), acc);
                 }
-                round(dc, r, sc(11), th().accent);
-                draw(dc, name, r, sc(17), 700, th().dark, ONE | DT_CENTER);
+                round(dc, r, sc(10), t.raised);
+                round(dc, rect(r.left, r.top + sc(9), r.left + sc(4), r.bottom - sc(9)), sc(2), acc);
+                round(dc, rect(r.left + sc(18), (r.top + r.bottom) / 2 - sc(5), r.left + sc(28), (r.top + r.bottom) / 2 + sc(5)), sc(5), acc);
+                draw(dc, name, rect(r.left + sc(40), r.top, r.right - sc(8), r.bottom), sc(18), 600, t.text, ONE | DT_LEFT | DT_END_ELLIPSIS);
             } else {
-                round(dc, r, sc(11), th().raised);
-                draw(dc, name, r, sc(17), 600, th().dim, ONE | DT_CENTER);
+                round(dc, rect(r.left + sc(19), (r.top + r.bottom) / 2 - sc(4), r.left + sc(27), (r.top + r.bottom) / 2 + sc(4)), sc(4), mix(page_accent(i), t.panel, 0.45));
+                draw(dc, name, rect(r.left + sc(40), r.top, r.right - sc(8), r.bottom), sc(18), 400, t.dim, ONE | DT_LEFT | DT_END_ELLIPSIS);
             }
-            x += tw + sc(8);
+            y += item_h;
         }
-        // rows (a window of the page: arrows say when there is more above or below)
-        let mut y = sc(100);
+        // the car's steering lock, at the foot of the sidebar
+        let lock = f32::from_bits(LOCK_DEG.load(Relaxed));
+        draw(dc, "STEERING LOCK", rect(sc(28), h - sc(76), sb - sc(16), h - sc(58)), sc(12), 800, t.dim, ONE | DT_LEFT);
+        let info = if lock > 0.0 { format!("{lock:.1} deg") } else { "unknown".to_string() };
+        draw(dc, &info, rect(sc(28), h - sc(58), sb - sc(16), h - sc(30)), sc(20), 700, t.text, ONE | DT_LEFT);
+
+        // content
+        let left = sb + sc(24);
+        let right = w - sc(MARGIN);
+        // breadcrumb: the page, then the selected row
+        let bar = rect(left, sc(18), right, sc(62));
+        round(dc, bar, sc(12), t.raised);
+        round(dc, rect(bar.left + sc(16), (bar.top + bar.bottom) / 2 - sc(7), bar.left + sc(30), (bar.top + bar.bottom) / 2 + sc(7)), sc(7), acc);
+        round(dc, rect(bar.left + sc(20), (bar.top + bar.bottom) / 2 - sc(3), bar.left + sc(26), (bar.top + bar.bottom) / 2 + sc(3)), sc(3), t.raised);
+        let page = v.pages.get(v.page).copied().unwrap_or("");
+        let pw = measure(dc, page, sc(18), 600);
+        draw(dc, page, rect(bar.left + sc(42), bar.top, bar.left + sc(42) + pw + sc(2), bar.bottom), sc(18), 600, t.text, ONE | DT_LEFT);
+        if let Some(sel) = v.rows.iter().find(|r| r.selected && !r.header) {
+            let x = bar.left + sc(42) + pw + sc(12);
+            draw(dc, "->", rect(x, bar.top, x + sc(26), bar.bottom), sc(16), 600, t.dim, ONE | DT_LEFT);
+            draw(dc, &sel.label, rect(x + sc(30), bar.top, bar.right - sc(16), bar.bottom), sc(17), 400, t.dim, ONE | DT_LEFT | DT_END_ELLIPSIS);
+        } else if v.on_tabs {
+            let x = bar.left + sc(42) + pw + sc(12);
+            draw(dc, "up / down: pages     right or A: open", rect(x, bar.top, bar.right - sc(16), bar.bottom), sc(15), 500, t.dim, ONE | DT_LEFT);
+        }
+        // the rows, on a card
         let row = sc(ROW);
+        let card_top = sc(76);
+        let card_bottom = card_top + sc(16) + row * crate::tune::VISIBLE as i32;
+        round(dc, rect(left, card_top, right, card_bottom), sc(14), mix(t.panel, t.raised, 0.45));
         let more = |dc: HDC, text: &str, top: i32| {
-            let tw = measure(dc, text, sc(13), 700) + sc(20);
-            let r = rect(w - pad - tw, top, w - pad, top + sc(18));
-            round(dc, r, sc(9), th().raised);
-            draw(dc, text, r, sc(13), 700, th().text, ONE | DT_CENTER);
+            let tw = measure(dc, text, sc(12), 700) + sc(20);
+            let r = rect(right - sc(14) - tw, top, right - sc(14), top + sc(18));
+            round(dc, r, sc(9), t.track);
+            draw(dc, text, r, sc(12), 700, t.text, ONE | DT_CENTER);
         };
-        if v.more_above {
-            more(dc, "more above", sc(88));
-        }
+        let (rl, rr) = (left + sc(18), right - sc(18));
+        let mut y = card_top + sc(8);
+        let mut prev_plain = false;
         for item in &v.rows {
-            let r = rect(pad - sc(10), y, w - pad + sc(10), y + row - sc(4));
+            let r = rect(left + sc(6), y, right - sc(6), y + row - sc(2));
             if item.header {
-                // a section title: small caps in the accent colour, with a hairline
-                draw(dc, &item.label.to_uppercase(), rect(pad, r.top + sc(8), w - pad, r.bottom), sc(13), 800, th().accent, ONE | DT_LEFT);
-                let tw = measure(dc, &item.label.to_uppercase(), sc(13), 800);
-                fill(dc, rect(pad + tw + sc(12), (r.top + r.bottom) / 2 + sc(4), w - pad, (r.top + r.bottom) / 2 + sc(4) + sc(1).max(1)), th().track);
+                round(dc, rect(rl, r.top + sc(17), rl + sc(3), r.bottom - sc(5)), sc(1), acc);
+                draw(dc, &item.label.to_uppercase(), rect(rl + sc(10), r.top + sc(8), rr, r.bottom), sc(12), 800, acc, ONE | DT_LEFT);
                 y += row;
+                prev_plain = false;
                 continue;
             }
-            if item.selected {
-                round(dc, r, sc(9), th().raised);
-                round(dc, rect(r.left, r.top + sc(7), r.left + sc(4), r.bottom - sc(7)), sc(2), th().accent);
+            if prev_plain {
+                fill(dc, rect(rl, y - sc(1), rr, y - sc(1) + sc(1).max(1)), mix(t.panel, t.track, 0.6));
             }
-            let label_color = if item.info { th().dim } else if item.selected { th().text } else { th().label };
-            draw(dc, &item.label, rect(pad + sc(6), r.top, w * 3 / 5, r.bottom), sc(19), if item.selected { 600 } else { 400 }, label_color, ONE | DT_LEFT | DT_END_ELLIPSIS);
-            let right = w - pad;
+            prev_plain = true;
+            if item.item != usize::MAX && !item.info {
+                hits.push((r, Hit::Row(item.item)));
+            }
+            if item.selected {
+                round(dc, r, sc(10), t.raised);
+                round(dc, rect(r.left, r.top + sc(8), r.left + sc(4), r.bottom - sc(8)), sc(2), acc);
+            }
+            let label_color = if item.info { t.dim } else if item.selected { t.text } else { t.label };
+            draw(dc, &item.label, rect(rl, r.top, left + (right - left) * 11 / 20, r.bottom), sc(18), if item.selected { 600 } else { 400 }, label_color, ONE | DT_LEFT | DT_END_ELLIPSIS);
+            let mid = (r.top + r.bottom) / 2;
             if item.action {
-                // a button
-                let bw = sc(86);
-                let br = rect(right - bw, r.top + sc(5), right, r.bottom - sc(5));
-                round(dc, br, sc(8), if item.selected { th().accent } else { th().track });
-                draw(dc, if item.selected { "A: start" } else { "start" }, br, sc(15), 700, if item.selected { th().dark } else { th().text }, ONE | DT_CENTER);
+                let bw = sc(92);
+                let br = rect(rr - bw, r.top + sc(6), rr, r.bottom - sc(6));
+                round(dc, br, (br.bottom - br.top) / 2, if item.selected { acc } else { t.track });
+                draw(dc, if item.selected { "A: start" } else { "start" }, br, sc(14), 700, t.text, ONE | DT_CENTER);
             } else if item.info {
-                draw(dc, &item.value, rect(w / 2, r.top, right, r.bottom), sc(16), 500, if item.value == "connected" { th().on } else { th().dim }, ONE | DT_RIGHT);
+                draw(dc, &item.value, rect(left + (right - left) / 2, r.top, rr, r.bottom), sc(15), 500, if item.value == "connected" { t.on } else { t.dim }, ONE | DT_RIGHT);
             } else if let Some(on) = item.switch {
-                let pw = sc(46);
-                let ph = sc(24);
-                let pr = rect(right - pw, (r.top + r.bottom - ph) / 2, right, (r.top + r.bottom + ph) / 2);
-                round(dc, pr, ph / 2, if on { th().on } else { th().track });
+                // a pill switch with a dot menu beside it, as in the concept
+                let (pw, ph) = (sc(48), sc(24));
+                let pr = rect(rr - pw, mid - ph / 2, rr, mid + ph / 2);
+                round(dc, pr, ph / 2, if on { acc } else { t.track });
                 let k = ph - sc(6);
                 let kx = if on { pr.right - sc(3) - k } else { pr.left + sc(3) };
-                round(dc, rect(kx, pr.top + sc(3), kx + k, pr.top + sc(3) + k), k / 2, if on { th().text } else { th().dim });
-                draw(dc, &item.value, rect(w / 2, r.top, pr.left - sc(12), r.bottom), sc(17), 600, if on { th().text } else { th().dim }, ONE | DT_RIGHT);
-            } else {
-                let vw = sc(92);
-                let value_color = if item.selected { th().accent } else { th().text };
-                let value = if item.selected && item.fill.is_none() { format!("<  {}  >", item.value) } else { item.value.clone() };
-                draw(dc, &value, rect(right - vw - sc(60), r.top, right, r.bottom), sc(19), 600, value_color, ONE | DT_RIGHT);
-                if let Some(f) = item.fill {
-                    let tw = sc(200);
-                    let tr = rect(right - vw - sc(16) - tw, (r.top + r.bottom) / 2 - sc(3), right - vw - sc(16), (r.top + r.bottom) / 2 + sc(3));
-                    round(dc, tr, sc(3), th().track);
-                    let fx = tr.left + ((tr.right - tr.left) as f32 * f) as i32;
-                    if fx > tr.left {
-                        round(dc, rect(tr.left, tr.top, fx.max(tr.left + sc(6)), tr.bottom), sc(3), if item.selected { th().accent } else { th().dim });
-                    }
-                    let kr = sc(7);
-                    round(dc, rect(fx - kr, (tr.top + tr.bottom) / 2 - kr, fx + kr, (tr.top + tr.bottom) / 2 + kr), kr, if item.selected { th().text } else { th().dim });
+                round(dc, rect(kx, pr.top + sc(3), kx + k, pr.top + sc(3) + k), k / 2, if on { t.text } else { t.dim });
+                draw(dc, &item.value, rect(left + (right - left) / 2, r.top, pr.left - sc(14), r.bottom), sc(15), 600, if on { t.text } else { t.dim }, ONE | DT_RIGHT);
+            } else if let Some(f) = item.fill {
+                // a slider: the value on the right, a bar with a round white knob before it
+                let vw = sc(96);
+                draw(dc, &item.value, rect(rr - vw - sc(40), r.top, rr, r.bottom), sc(17), 600, if item.selected { t.text } else { t.label }, ONE | DT_RIGHT);
+                let tw = sc(190);
+                let tr = rect(rr - vw - sc(18) - tw, mid - sc(3), rr - vw - sc(18), mid + sc(3));
+                hits.push((rect(tr.left - sc(10), r.top, tr.right + sc(10), r.bottom), Hit::Bar(item.item, tr.left, tr.right)));
+                round(dc, tr, sc(3), t.track);
+                let fx = tr.left + ((tr.right - tr.left) as f32 * f.clamp(0.0, 1.0)) as i32;
+                if fx > tr.left {
+                    round(dc, rect(tr.left, tr.top, fx.max(tr.left + sc(6)), tr.bottom), sc(3), if item.selected { acc } else { mix(acc, t.track, 0.5) });
                 }
+                let kr = if item.selected { sc(9) } else { sc(7) };
+                round(dc, rect(fx - kr, mid - kr, fx + kr, mid + kr), kr, if item.selected { t.text } else { t.dim });
+            } else {
+                // a choice: its value in a chip, arrows when selected
+                let text = if item.selected { format!("<  {}  >", item.value) } else { item.value.clone() };
+                let cw = (measure(dc, &text, sc(15), 600) + sc(28)).min((right - left) / 2);
+                let cr = rect(rr - cw, r.top + sc(6), rr, r.bottom - sc(6));
+                round(dc, cr, sc(9), if item.selected { acc } else { t.raised });
+                draw(dc, &text, cr, sc(15), 600, t.text, ONE | DT_CENTER | DT_END_ELLIPSIS);
             }
             y += row;
         }
+        if v.more_above {
+            more(dc, "more above", card_top - sc(9));
+        }
         if v.more_below {
-            more(dc, "more below", y - sc(2));
+            more(dc, "more below", card_bottom - sc(9));
         }
-        y += sc(14);
-        // help for the selected row
-        y += sc(6);
-        fill(dc, rect(pad, y, w - pad, y + sc(1).max(1)), th().track);
-        draw(dc, &v.help, rect(pad, y + sc(10), w - pad, y + sc(76)), sc(17), 400, th().dim, DT_WORDBREAK | DT_LEFT);
-        y += sc(82);
+        // help for the selected row (room for six lines; smaller type if it would still not fit)
+        let mut y = card_bottom + sc(14);
+        let help_box = rect(left + sc(4), y, right, y + sc(124));
+        let help_px = {
+            let mut calc = help_box;
+            let wv = wide(&v.help);
+            SelectObject(dc, font(sc(16), 400) as _);
+            DrawTextW(dc, wv.as_ptr(), (wv.len() - 1) as i32, &mut calc, DT_WORDBREAK | DT_LEFT | DT_CALCRECT | DT_NOPREFIX);
+            if calc.bottom > help_box.bottom { 14 } else { 16 }
+        };
+        draw(dc, &v.help, help_box, sc(help_px), 400, t.dim, DT_WORDBREAK | DT_LEFT);
+        y += sc(130);
         // the force now: a bar from the middle, red when at full scale (clipping)
-        draw(dc, "force", rect(pad, y, pad + sc(60), y + sc(16)), sc(14), 600, th().dim, ONE | DT_LEFT);
+        draw(dc, "FORCE", rect(left + sc(4), y, left + sc(70), y + sc(16)), sc(12), 800, t.dim, ONE | DT_LEFT);
         let f = f32::from_bits(FORCE.load(Relaxed)).clamp(-1.0, 1.0);
-        let bar = rect(pad + sc(60), y + sc(3), w - pad, y + sc(13));
-        round(dc, bar, sc(5), th().track);
-        let mid = (bar.left + bar.right) / 2;
-        let end = mid + (f * ((bar.right - bar.left) / 2) as f32) as i32;
-        let (a, b) = if end < mid { (end, mid) } else { (mid, end) };
+        let fb = rect(left + sc(70), y + sc(3), right, y + sc(13));
+        round(dc, fb, sc(5), t.track);
+        let fm = (fb.left + fb.right) / 2;
+        let end = fm + (f * ((fb.right - fb.left) / 2) as f32) as i32;
+        let (a, b) = if end < fm { (end, fm) } else { (fm, end) };
         if b > a {
-            round(dc, rect(a, bar.top, b, bar.bottom), sc(5), if f.abs() > 0.98 { th().warn } else { th().on });
+            round(dc, rect(a, fb.top, b, fb.bottom), sc(5), if f.abs() > 0.98 { t.warn } else { acc });
         }
-        fill(dc, rect(mid - sc(1), bar.top - sc(4), mid + sc(1).max(1), bar.bottom + sc(4)), th().text);
-        y += sc(30);
-        // keys
-        draw(dc, "F5 or View + Start: close     up / down: move     left / right: change     A: switch", rect(pad, y, w - pad, y + sc(24)), sc(15), 500, th().dim, ONE | DT_LEFT);
+        fill(dc, rect(fm - sc(1), fb.top - sc(4), fm + sc(1).max(1), fb.bottom + sc(4)), t.text);
+        y += sc(28);
+        draw(dc, "F5 or View + Start: close     up / down: move     left / right: change     A: switch     mouse: click, drag, wheel", rect(left + sc(4), y, right, y + sc(24)), sc(14), 500, t.dim, ONE | DT_LEFT);
+        if let Ok(mut hs) = HITS.lock() {
+            *hs = hits;
+        }
     }
 }
 
@@ -830,6 +1032,38 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             0
         }
         WM_ERASEBKGND => 1,
+        // The menu takes the mouse (0.24.1): never the focus, the arrow cursor over it, clicks and the wheel.
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+        WM_SETCURSOR if menu_view().is_some() => {
+            // SAFETY: a system cursor.
+            unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_ARROW)) };
+            1
+        }
+        WM_LBUTTONDOWN => {
+            mouse_at((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32, true);
+            // SAFETY: our window.
+            unsafe { SetCapture(hwnd) };
+            0
+        }
+        WM_MOUSEMOVE => {
+            if wp & 1 != 0 && DRAG.lock().is_ok_and(|d| d.is_some()) {
+                mouse_at((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32, false);
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            if let Ok(mut d) = DRAG.lock() {
+                *d = None;
+            }
+            // SAFETY: our capture.
+            unsafe { ReleaseCapture() };
+            0
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wp >> 16) & 0xFFFF) as i16 as i32;
+            push_click(Click::Scroll(if delta < 0 { 1 } else { -1 }));
+            0
+        }
         WM_PAINT => {
             // SAFETY: our window.
             unsafe { paint(hwnd) };

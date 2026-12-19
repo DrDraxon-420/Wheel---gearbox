@@ -63,6 +63,10 @@ pub fn front_tyres() -> Option<crate::ffb::Tyres> {
             let (l, r) = (f32::from_bits(FRONT_FY[0].load(Relaxed)), f32::from_bits(FRONT_FY[1].load(Relaxed)));
             (l.is_finite() && r.is_finite()).then_some([l, r])
         },
+        surface: {
+            let (rough, grip) = (f32::from_bits(FRONT_GROUND[0].load(Relaxed)), f32::from_bits(FRONT_GROUND[1].load(Relaxed)));
+            (rough.is_finite() && grip.is_finite()).then_some(crate::ffb::Surface { rough, grip })
+        },
     })
 }
 
@@ -95,6 +99,14 @@ pub fn front_load_factor(w: &[WheelObj], mass_kg: Option<f32>) -> Option<f32> {
 /// The front tyres locking (braking) and spinning (driven), each 0..1, confirmed (0.17.1; f32 bits).
 /// [2]: the fronts' suspension, left compressing faster than right (m/s; NaN when not read), 0.18.7. [3]: the rears'
 /// slip angle (radians, f32 bits).
+/// The ground under the fronts (0.24.2): roughness 0..1 and grip, f32 bits (NaN when not read).
+static FRONT_GROUND: [AtomicU32; 2] = [AtomicU32::new(0x7fc0_0000), AtomicU32::new(0x7fc0_0000)];
+
+/// Roughness 0..1 from the ground's bump size: 0.2 (the roughest seen, 0.24.1's log) is 1.
+pub fn roughness(bumps: f32) -> f32 {
+    (bumps / 0.2).clamp(0.0, 1.5)
+}
+
 static FRONT_FEEL: [AtomicU32; 4] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0x7fc0_0000), AtomicU32::new(0)];
 
 /// The game's pause flag (DriveLab: the byte the code at 0x4F7B6A0 tests, `cmp byte [rip+x], 0; setne al; ret`).
@@ -114,6 +126,13 @@ static LOCK_BY_MODEL: std::sync::Mutex<Vec<(u32, f32)>> = std::sync::Mutex::new(
 
 /// The car's mass from its body module (0.18.2), kg (f32 bits; 0 = not read).
 static MASS: AtomicU32 = AtomicU32::new(0);
+
+/// Road speed over the driven wheels' surface speed, 1 without wheelspin (0.23.2).
+static DRIVEN_GRIP: AtomicU32 = AtomicU32::new(0x3F80_0000);
+
+pub fn driven_grip() -> f32 {
+    f32::from_bits(DRIVEN_GRIP.load(Relaxed))
+}
 
 pub fn current_mass() -> Option<f32> {
     Some(f32::from_bits(MASS.load(Relaxed))).filter(|&m| m > 0.0)
@@ -648,6 +667,14 @@ pub struct WheelObj {
     /// when unreadable). Found by 0.19.1's tyre search on the Elegy: follows each front's own slip (+0.75 both sides),
     /// against the car's cornering, up to about 1.35 times a wheel's weight. The force IKT's model is built on.
     pub fy: f32,
+    /// The ground under the tyre (0.24.2, found by 0.24.1's surface search on the Sultan): its material number
+    /// (+0x128, low byte; the same on all four tyres on one surface, e.g. 0xad, 0xae on road, 0x15 on rough ground),
+    /// the rough-ground flag (+0x13c, 1 only off the road), the grip the ground gives (+0xb00: 1.0 on road, 0.68 to
+    /// 0.81 off it) and the size of its bumps (+0xb14: 0 on road, 0.15 to 0.19 off it). NaN / 0 when unreadable.
+    pub material: u8,
+    pub rough: bool,
+    pub ground_grip: f32,
+    pub ground_bumps: f32,
 }
 
 fn decode_wheel(head: &[u8], contact: u32, slip: &[u8], meta: &[u8], radius: f32) -> Result<WheelObj, String> {
@@ -664,6 +691,10 @@ fn decode_wheel(head: &[u8], contact: u32, slip: &[u8], meta: &[u8], radius: f32
         compress: f32::NAN,
         load: f32::NAN,
         fy: f32::NAN,
+        material: 0,
+        rough: false,
+        ground_grip: f32::NAN,
+        ground_bumps: f32::NAN,
     };
     let v = [w.spin, w.radius, w.side_slip, w.fwd_slip, w.side_speed, w.fwd_speed];
     if !v.iter().all(|x| x.is_finite()) {
@@ -717,7 +748,20 @@ pub fn wheels(ent: usize) -> Result<Vec<WheelObj>, String> {
         }
         let compress = image::read(w + 0x2c4, 4).map(|b| f32_in(&b, 0)).filter(|c| (-0.05..=1.5).contains(c)).unwrap_or(f32::NAN);
         let load = Some(f32_in(&slip, 0xBBC - 0xB60)).filter(|n| (0.0..=200_000.0).contains(n)).unwrap_or(f32::NAN);
-        out.push(WheelObj { steer, compress, load, fy, ..decode_wheel(&head, contact, &slip, &meta, radius)? });
+        let (material, rough, ground_grip, ground_bumps) = match (image::read(w + 0x128, 0x18), image::read(w + 0xB00, 0x18)) {
+            (Some(m), Some(g)) => {
+                let flag = u32_in(&m, 0x14);
+                let grip = f32_in(&g, 0);
+                let bumps = f32_in(&g, 0x14);
+                if flag <= 1 && (0.05..=2.0).contains(&grip) && (0.0..=1.0).contains(&bumps) {
+                    ((u32_in(&m, 0) & 0xFF) as u8, flag == 1, grip, bumps)
+                } else {
+                    (0, false, f32::NAN, f32::NAN)
+                }
+            }
+            _ => (0, false, f32::NAN, f32::NAN),
+        };
+        out.push(WheelObj { steer, compress, load, fy, material, rough, ground_grip, ground_bumps, ..decode_wheel(&head, contact, &slip, &meta, radius)? });
     }
     Ok(out)
 }
@@ -893,6 +937,122 @@ pub fn drivetrain(ent: usize) -> Result<Drivetrain, String> {
     Ok(Drivetrain { rpm: omega * to_rpm, redline: max * to_rpm, idle: idle * to_rpm, gear, gears })
 }
 
+/// The road under each tyre (0.24.1, read only). 0.24.0 read the surface pointer a community header puts at +0x110
+/// (and +0x290): it was null on every wheel for a whole drive in this build, though the contact word beside it
+/// worked. So this watches every 4-byte field of each wheel object (the first 0x1300 bytes) ten times a second while
+/// all four tyres are on the ground and the car moves, and every 30 s logs the fields that sat on a few values and
+/// switched between them now and then, with when each value first showed: the ground type should look like that,
+/// changing as you drive from road onto grass or dirt.
+pub struct SurfaceProbe {
+    car: usize,
+    last: Option<Instant>,
+    window: Option<Instant>,
+    /// Per wheel, per field: the values seen (value, readings, first seen s), the last value, switches; None once a
+    /// field has shown too many values to be a surface.
+    fields: Vec<Vec<Option<SurfaceField>>>,
+    readings: u32,
+}
+
+#[derive(Clone, Default)]
+struct SurfaceField {
+    values: Vec<(u32, u32, f32)>,
+    last: u32,
+    switches: u32,
+}
+
+const SURFACE_SPAN: usize = 0x1300;
+const SURFACE_MAX_VALUES: usize = 8;
+const SURFACE_MAX_SWITCHES: u32 = 40;
+
+impl Default for SurfaceProbe {
+    fn default() -> Self {
+        Self { car: 0, last: None, window: None, fields: Vec::new(), readings: 0 }
+    }
+}
+
+impl SurfaceProbe {
+    pub fn tick(&mut self, ent: usize, speed: f32) {
+        if ent == 0 {
+            return;
+        }
+        if self.last.is_some_and(|t| t.elapsed() < Duration::from_millis(100)) {
+            return;
+        }
+        self.last = Some(Instant::now());
+        if ent != self.car {
+            self.car = ent;
+            self.reset();
+            log::line("surface: watching every field of the four wheel objects for the ground type (Experiments); a summary every 30 s");
+        }
+        let Ok(ptrs) = wheel_ptrs(ent) else { return };
+        if ptrs.len() < 4 || speed.abs() < 1.0 {
+            return;
+        }
+        let mut blocks = Vec::with_capacity(4);
+        for &w in ptrs.iter().take(4) {
+            let Some(b) = image::read(w, SURFACE_SPAN) else { return };
+            if u32_in(&b, 0xA0) == 0 {
+                return; // a wheel off the ground: no reading
+            }
+            blocks.push(b);
+        }
+        let t = self.window.map_or(0.0, |w| w.elapsed().as_secs_f32());
+        for (wheel, b) in blocks.iter().enumerate() {
+            for (k, slot) in self.fields[wheel].iter_mut().enumerate() {
+                let Some(f) = slot else { continue };
+                let v = u32_in(b, k * 4);
+                if self.readings > 0 && v != f.last {
+                    f.switches += 1;
+                }
+                f.last = v;
+                match f.values.iter_mut().find(|x| x.0 == v) {
+                    Some(x) => x.1 += 1,
+                    None => f.values.push((v, 1, t)),
+                }
+                if f.values.len() > SURFACE_MAX_VALUES || f.switches > SURFACE_MAX_SWITCHES {
+                    *slot = None;
+                }
+            }
+        }
+        self.readings += 1;
+        if self.window.is_some_and(|w| w.elapsed() >= Duration::from_secs(30)) {
+            self.report();
+            self.reset();
+        }
+    }
+
+    fn reset(&mut self) {
+        self.fields = vec![vec![Some(SurfaceField::default()); SURFACE_SPAN / 4]; 4];
+        self.readings = 0;
+        self.window = Some(Instant::now());
+    }
+
+    fn report(&self) {
+        if self.readings < 20 {
+            log::line(format!("surface: only {} readings with all four tyres down and moving in 30 s", self.readings));
+            return;
+        }
+        let show = |f: &SurfaceField| {
+            f.values.iter().map(|(v, n, at)| format!("{v:#x}@{at:.0}s({n})")).collect::<Vec<_>>().join(" ")
+        };
+        let mut lines = Vec::new();
+        for k in 0..SURFACE_SPAN / 4 {
+            // a field that changed on at least two wheels, a few values, a few switches
+            let wheels: Vec<(usize, &SurfaceField)> =
+                (0..4).filter_map(|w| self.fields[w][k].as_ref().filter(|f| f.values.len() >= 2).map(|f| (w, f))).collect();
+            if wheels.len() < 2 {
+                continue;
+            }
+            let per: Vec<String> = wheels.iter().map(|(w, f)| format!("{} {}x [{}]", ["FL", "FR", "RL", "RR"][*w], f.switches, show(f))).collect();
+            lines.push(format!("+{:#x}: {}", k * 4, per.join("; ")));
+        }
+        log::line(format!("surface: 30 s, {} readings: {} fields switched between a few values on two or more wheels", self.readings, lines.len()));
+        for l in lines.iter().take(60) {
+            log::line(format!("surface {l}"));
+        }
+    }
+}
+
 /// The check, from the input loop: once per car the map is tried and the result logged, then a 30 s summary.
 #[derive(Default)]
 pub struct Probe {
@@ -931,6 +1091,8 @@ pub struct Probe {
     load_range: (u32, f32, f32, f32, f32, u32),
     /// Readings dropped as jumps (0.18.9).
     susp_jumps: u32,
+    /// The ground materials logged for this car (0.24.2).
+    grounds: Vec<u8>,
 }
 
 impl Probe {
@@ -1063,10 +1225,40 @@ impl Probe {
                     }
                     log::line(format!("steering lock: {d:.1} deg, measured on the front wheels (used for 1:1 steering and the force feedback)"));
                 }
+                // Road speed over the driven wheels' surface speed (0.23.2): below 1 with wheelspin, so the gearbox's
+                // over-rev check can judge a downshift by the road, not by revs the spinning wheels raised.
+                let fastest = w.iter().filter(|x| x.driven).map(|x| (x.spin * x.radius).abs()).fold(0.0f32, f32::max);
+                let grip = if fastest > 1.0 && speed.abs() > 1.0 { (speed.abs() / fastest).clamp(0.2, 1.0) } else { 1.0 };
+                DRIVEN_GRIP.store(grip.to_bits(), Relaxed);
                 let brake = f32::from_bits(tick::CTRL[2].load(Relaxed));
                 let (lock, spin) = self.slip_watch.update(now_ms() as f32 / 1000.0, &w, brake);
                 FRONT_FEEL[0].store(lock.to_bits(), Relaxed);
                 FRONT_FEEL[1].store(spin.to_bits(), Relaxed);
+                // the ground under the fronts (0.24.2): the rougher of the two on the ground, the lower grip
+                let fronts: Vec<&WheelObj> = w.iter().take(2).filter(|x| x.contact > 0 && x.ground_bumps.is_finite()).collect();
+                if fronts.is_empty() {
+                    FRONT_GROUND[0].store(if w.len() >= 2 && w[0].ground_bumps.is_finite() { 0.0f32 } else { f32::NAN }.to_bits(), Relaxed);
+                    FRONT_GROUND[1].store(if w.len() >= 2 && w[0].ground_grip.is_finite() { w[0].ground_grip } else { f32::NAN }.to_bits(), Relaxed);
+                } else {
+                    let rough = fronts.iter().map(|x| roughness(x.ground_bumps)).fold(0.0f32, f32::max);
+                    let grip = fronts.iter().map(|x| x.ground_grip).fold(f32::INFINITY, f32::min);
+                    FRONT_GROUND[0].store(rough.to_bits(), Relaxed);
+                    FRONT_GROUND[1].store(grip.to_bits(), Relaxed);
+                }
+                // log each new ground under the front-left once per car, so the materials can be named
+                if let Some(fl) = w.first().filter(|x| x.contact > 0 && x.ground_grip.is_finite()) {
+                    if !self.grounds.contains(&fl.material) && self.grounds.len() < 64 {
+                        self.grounds.push(fl.material);
+                        log::line(format!(
+                            "ground: material {:#04x} under the front-left: {}, grip {:.2}, bumps {:.3} at {:.0} mph",
+                            fl.material,
+                            if fl.rough { "rough" } else { "smooth" },
+                            fl.ground_grip,
+                            fl.ground_bumps,
+                            speed.abs() * 2.237
+                        ));
+                    }
+                }
                 // the fronts' suspension speed, left against right (0.18.7, IKT's road detail)
                 let t_now = now_ms() as f32 / 1000.0;
                 // A real suspension moves at most a few m/s; the field jumps when a wheel leaves the road or the game
@@ -1304,7 +1496,7 @@ fn clear_feel() {
     FRONT_FEEL[2].store(f32::NAN.to_bits(), Relaxed);
     FRONT_FEEL[3].store(0, Relaxed);
     FRONT_LOAD.store(f32::NAN.to_bits(), Relaxed);
-    for a in FRONT_LOADS.iter().chain(&FRONT_FY) {
+    for a in FRONT_LOADS.iter().chain(&FRONT_FY).chain(&FRONT_GROUND) {
         a.store(f32::NAN.to_bits(), Relaxed);
     }
 }

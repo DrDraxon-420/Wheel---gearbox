@@ -1,5 +1,179 @@
 # Changelog
 
+## 0.25.0
+
+- **Menu: no page ever scrolls.** The long pages are split so every page fits on one screen: Force feedback, FFB
+  tuning, Parked feel (tyre scrub), Steering, Ratio & this car, Controls, Devices, Gearbox & cruise, Display, Tuning
+  guide, Experiments. A test checks every page fits.
+- **Menu: accents.** In the Blade theme each page has its own colour (sidebar dot, section bars, switches, sliders,
+  chips, the force bar); section titles have an accent bar.
+- **Road texture removed.** The made-up texture from 0.24.3 is gone; Surface (the game's own ground) stays.
+- Reverse force direction lives on the Controls page only (it was on two pages).
+
+## 0.24.3
+
+- **Surface reshaped: jolts, not a buzz.** 0.24.2 played rough ground as a steady shake (a vibration at 10-30 Hz),
+  which feels like a buzz. Now it is uneven torque through the steering: bumps of random size and side, eased from
+  one to the next, big ones about 2.5 m apart and smaller ones about 0.9 m apart, so they come quicker with speed
+  and never in a steady rhythm. How big they are is the game's own bump size for that ground: the log shows three
+  kinds of rough ground (bumps 0.153 grip 0.81; 0.190 grip 0.68; 0.319 grip 0.50, likely gravel or sand), and the
+  last is the strongest. Smooth road gives nothing from the game.
+- **Road texture (new, Force feedback page).** Made up, not from the game, as asked: a fine grain and a slow sway on
+  smooth road, so tarmac is not dead smooth. It fades out on rough ground, where Surface takes over. Off by default;
+  50-100% is subtle.
+
+## 0.24.2
+
+- **Surface follows the real ground.** 0.24.1's surface search found it in each wheel object: a material number
+  (+0x128; the same on all four tyres on one surface), a rough-ground flag (+0x13c), the grip the ground gives
+  (+0xb00: 1.00 on road, 0.68 to 0.81 off it) and the size of its bumps (+0xb14: 0 on road, 0.15 to 0.19 off it).
+  All changed together, at the same moments, on all four wheels. Surface now uses them: nothing on smooth road (the
+  fake buzz is gone), a rumble on grass, dirt and gravel as big as the game makes that ground's bumps, quicker with
+  speed. If the ground cannot be read, the old small texture stays.
+- The log names each new ground under the front-left once per car (material, rough or smooth, grip, bumps), so
+  the materials can be named later.
+
+## 0.24.1
+
+- **Menu: up and down move the sidebar.** On the sidebar, up and down go through the pages and right or A opens
+  the page; up from a page's first setting goes back to the sidebar. Down stops at a page's last setting instead of
+  jumping out.
+- **Menu: mouse.** While the menu is open it takes the mouse: click a page in the sidebar, click a switch to flip
+  it, a choice to move it on, a button twice to start it, click or drag a slider bar to set it, and the mouse wheel
+  moves up and down. The game never loses focus. If the game keeps the cursor hidden or locked in the middle, the
+  mouse cannot reach the menu; the wheel, pad and keys still work.
+- **Experiments: Log the road surface, second try.** 0.24.0 read the surface pointer from the community header: it
+  was empty on every wheel for a whole drive, though the contact word beside it worked. This version watches every
+  field of the four wheel objects while all tyres are down and the car moves, and every 30 s logs the fields that sat
+  on a few values and switched now and then, with when each value first showed. Drive about 10 s each on road,
+  grass, dirt and sand and note the order: the field that changes with the ground is the surface.
+
+## 0.24.0
+
+- **New menu look (Blade).** The pages run down a sidebar under a slanted brand block, so none run off the edge any
+  more. A bar at the top shows the page and the setting you are on; the settings sit on a card with thin lines
+  between them; switches are violet pills, sliders have a round white knob, choices sit in chips. The help box has
+  room for six lines. Steering lock moved to the foot of the sidebar. Blade is a new theme and every profile is moved
+  to it once; the old themes are still under Menu theme. The design idea is from the "Blade" interface concept on
+  Dribbble; no artwork from it is used.
+- **Clearer force feedback names and help.** Steering weight is now **Tyre force**: it scales only what the tyres
+  send (steering force and load feel), not damping or friction, which is why raising it calms the wheel. Each feel
+  setting now says what you feel, when it shows and how big it is next to the steering force: Road feel is the one
+  extra worth raising (150-200%); Weight transfer is small; Surface is still a plain buzz until the road surface is
+  read; Tyre scrub only works under about 4 mph; Collisions only on hits.
+- **Experiments: Log the road surface.** Logs what each tyre stands on, from the game's wheel data (two contact
+  blocks per wheel, each with a pointer to the surface's data), with the bytes behind each new surface once. Read
+  only. Drive slowly over road, grass, dirt, sand and a kerb, a few seconds each, and send the log with the order:
+  that finds the road material, so Surface can follow the real ground instead of buzzing.
+
+## 0.23.2
+
+- **Cruise keeps its distance** (DriveLab 0.6.3's lead finder and lane prediction, MIT, ported with their tests).
+  The car ahead in your own lane, found among the vehicles within 220 m (the game's vehicle table, read only) and
+  along the road ahead from the road table, round bends and through junctions. Cruise slows behind it with about two
+  seconds' gap, eases rather than brakes for a car at nearly your speed, stops behind a stopped car and pulls away
+  with it. Oncoming cars, cars in the next lane, wide trucks beside you and cars turning off are not followed; a car
+  turning into your lane is. Your gas overrides, your brake cancels. The log says when it finds a car ahead and when
+  the road ahead is clear. Still no red lights or people: be ready to brake.
+- **Gearbox: downshifts during wheelspin.** The over-rev check now judges a downshift at the revs the road speed
+  gives, not the revs the spinning wheels raised (a Sultan sliding up a garage ramp was refused 2nd).
+- The log notes each wheel hotkey press (speed limit mode, limit offset).
+
+## 0.23.1
+
+- **Wheel on / off (F8, or a wheel hotkey).** Off, the wheel goes limp (every force effect stopped) and sends nothing:
+  no steering or pedals into the car, no pad from the wheel, so a controller drives as if the wheel were not there.
+  Again, and it is back. (F7 still switches only the direct inputs.)
+- **Wheel hotkeys** (Controls page: Set up wheel hotkeys): any wheel buttons for the wheel on / off, the speed limit
+  (off, limiter, cruise in turn), and the limit +5 / -5 mph. No controller mapping needed; the menu's Speed limit
+  stays for controllers. A button given to a hotkey leaves the pad buttons.
+- **Limit offset** (Gearbox & display, and the hotkeys): run over or under the road's limit, -30 to +30 mph in 5s
+  (e.g. 60 in a 70).
+- **Cruise speeds up / slows** (Gearbox & display): how quickly a held speed climbs to and falls to the limit
+  (DriveLab's 1.50 and 2.00 m/s² by default).
+- **Fixed: the limiter let go with the menu open.** It keeps shaping the pedals while you change settings.
+- **The "pad steering - F7" banner** shows for five seconds when the wheel goes to pad steering, not the whole time.
+- **Force feedback: finer updates.** Changes down to 0.3% of full force are sent to the wheel (was 0.6%), so the
+  smoothing's ramp reaches the rim in smaller steps; still at most 125 updates a second.
+
+## 0.23.0
+
+- **Speed limiter and cruise control** (DriveLab 0.6.3's, MIT; Gearbox & display: Speed limit, off by default). The
+  speed limit of the road under the car, read from the game's own road table (the one traffic takes its limits from;
+  70 mph on the fixed fast roads), smoothed over junctions (a new limit must hold half a second; off the roads for
+  three seconds, none).
+  - Limiter: the throttle stops pulling at the limit. It never presses gas for you and never brakes.
+  - Cruise: above about 15 mph use the gas and let go, and the car holds the limit (eases up at 1.5 m/s², down at 2,
+    a light brake downhill). Brake or handbrake cancels; gas again resumes; your gas always overrides.
+  - With the wheel's pedals: it shapes the throttle and brake before they are written into the car (direct inputs),
+    and the pad's pedal triggers follow it, so the cap holds.
+  - Not yet: keeping distance to the car ahead (DriveLab's lead finder, next), the tall gear while cruising in
+    automatic, and it does not see red lights or people.
+  - The log says each limit ("speed limit: 45 mph here") and when cruise holds or lets go.
+- DriveLab's cruise and lead-vehicle source (Python, MIT) kept in research/drivelab-0.6.3 for the next step.
+
+## 0.22.2
+
+- **Menu: every tab reachable.** Seven tabs ran off the right edge of the menu, so FFB tuning (where Frame smoothing
+  is) and the pages after it could be off screen. Tabs now get smaller when they do not fit, and the strip scrolls so
+  the page you are on always shows, with < and > when there are more to a side.
+- **Menu: full tips.** The help under the selected row had room for three lines and long tips were cut. Now five
+  lines, in slightly smaller type for the longest ones.
+
+## 0.22.1
+
+- **Frame smoothing (FFB tuning page, 20 ms by default).** The game sends a new tyre force once a frame (every 25-40
+  ms), and held until the next one that is a staircase: a direct-drive rim plays it as a notchy, gear-like feel (a
+  Moza R3 at 25-28 game readings a second). The steering (rack) and tyre-load forces are now rounded over the time set,
+  about one frame, the way a direct-drive base's reconstruction filter or iRacing's old 60 Hz upsampling do it.
+  Damping, steering friction, tyre scrub and the soft lock are worked out from the rim 120 times a second and stay
+  instant. 0 ms gives the previous feel. Our own addition; ikt's rack is unsmoothed (GTA V gave him more frames).
+- **Delay fill removed.** Its own check in the logs showed it no closer than waiting for the game (0-4% in every
+  window): the game's tyre force follows the car's movement, not the steering directly.
+- **Suspension force reset to ikt's default (off)** in saved profiles: it left the menu in 0.21.1, so a profile that
+  had it on could not turn it off, and it added bump jitter.
+- Tuning guide: new "Notchy or gear-like"; "Lively or twitchy at speed" now starts with Frame smoothing. Damping
+  that sits at its cap (the log's average close to the cap) feels stiff, not calmer.
+
+## 0.22.0
+
+- **H-shifter.** New "Set up H-shifter" on the Controls page: put the shifter in 1st when asked, and the first button
+  that comes on is 1st; then 2nd through 7th and R (Space skips a gear you do not have), then a shift mode button (or
+  skip). In manual the button held is the gear and no button is neutral: the clutch stays open, so the engine revs
+  freely and the car rolls. A gear the car does not have (7th in a 6-speed, R in a car without one) is neutral too.
+  Reverse is held like any gear (to test: how the game drives in reverse with the throttle).
+- **H-shifter** on the Gearbox page: Off (the paddles shift), No clutch needed (default), Clutch needed: a gear goes
+  in only with the clutch down; moved in without it, the car stays in neutral ("clutch!") until you press it.
+- **Shift mode button** (taught in the same setup): automatic, H-shifter, H-shifter with clutch, back to automatic.
+  The paddles do nothing while the H-shifter has the gear.
+- The gauge shows N in the shifter's neutral. The log says each H gear ("gearbox: H 3rd", "H neutral") and the mode.
+- The Controls page scrolls to its end on its last row, so the connected devices show under the new row.
+- Method from MirachWhale's own mod (our code); credited in the README.
+
+## 0.21.2
+
+- **Calmer centre (MirachWhale's RS50 report: the wheel swings past centre and back).** Every log so far shows the
+  wheel crossing centre 2-5 times a second. The cause: the game's tyre force comes 25-30 times a second, a frame or
+  two after the rim moved, and a spring that answers late overshoots. New **Delay fill** (FFB tuning page, 100% by
+  default): between game readings the rack adds what the steering since the last reading does, from the game's own
+  tyre curve (its cornering stiffness, read per car like the grip peak and logged as "cornering stiffness"). Only
+  near centre (below half the grip peak), at speed, capped at 3 degrees' worth. The log now says every 30 s whether
+  the fill beat waiting for the game ("delay fill: ... the fill helps"). Our own addition, not in ikt's model;
+  0% gives his exactly.
+- **Tyre scrub no longer bounces a parked wheel.** The parked tyre is a stiff spring (0.5 Nm per degree), and on a
+  light direct-drive rim it swung back and forth after getting in (a tester's RS50; it stopped with scrub off). The
+  scrub now carries its own damping, sized to its stiffness and capped at the breakaway. In a test with a light rim
+  let go 20 degrees off, it settles with no swing where before it swung 26 times. Ours, not ikt's.
+- The settings log line includes the delay fill.
+
+## 0.21.1
+
+- **A cleaner menu.** The Force feedback page has only what most people touch: on/off and reverse, wheelbase torque, strength, steering weight, this car's force, and seven feel sliders (road feel, weight transfer, damping, steering friction, surface, collisions, tyre scrub), in plain names with ikt's names in the help. The detail moved to a new **FFB tuning** page. Dropped from the menu: the model choice and the previous model's settings, SAT strength (the same as strength) and the legacy suspension effect (0 by default).
+- **Tuning guide** page: pick what is happening (too heavy, too light, lively at speed, numb, buzzy, harsh kerbs, light too early in a slide, no warning before understeer, sticky when parked, steering too slow or quick, one car different, sending a log) and it says what to change, with values.
+- **This car's steering moved to the Steering page**, with the same live help as the overall settings (where the soft lock lands for this car's lock and ratio, and a warning past your wheel's rotation), and a new **Range in this car**.
+- **Car range 630 degrees by default** (540 to 720 drove best; profiles still on 720 get 630).
+- **The log records the settings in use** whenever they change (the V3 model's were missing).
+
 ## 0.21.0: Update 2
 
 Update 2 brings 0.18 to 0.20 together. In short:

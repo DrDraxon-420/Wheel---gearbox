@@ -146,3 +146,71 @@ LooseSurfaceUndersteerFadeEnd 2.25, UndersteerFadeEnd 1.5, UndersteerMinimumStre
 smoothing 0.1 s), NormalLoad 0.5 / 1 Hz / 1 / 10 Hz / 0, TyreScrub on: 0.5 Nm/deg, breakaway 1 Nm, relaxation 0.25 m,
 full below 0.1 m/s, zero at 2 m/s; RackResistance on: 0.2 Nm, dead zone 0.05 Nm, 5 to 60 deg/s; viscous 0.005 Nm per
 deg/s capped 0.1 Nm; collision ×1, acceleration 75 m/s², jerk log 3.3 to 5.3, limit 10000, 0.1 s; SurfaceMult 1.
+
+## Next build (after Update 2, 0.21.0): to do
+
+- **Cleaner menu**, understandable at a glance: a short Force feedback page (on/off, model, reverse, wheelbase torque,
+  strength, full-force acceleration, this car, and four quick sliders: road feel, damping, surface, collision); the
+  detail on its own "FFB tuning" page; only the chosen model's settings shown; a one-line summary at the top
+  ("V3 · 3.9 Nm · 15 m/s²"); Steering page hides what does not apply (sensitivity and ranges under 1:1).
+- **Steering range:** car default 630 degrees (the user found 540-720 the sweet spot; 900 too much range, the game
+  wants quicker input). A per-car range override under "This car". The range mode already maps any car's lock to
+  the set rim range (no per-car tuning needed); 1:1 is the per-car alternative.
+- **Surface feel:** find the road material under each tyre. Lead: the game's tyre data must reach the surface for its
+  grip (the SDK's `_0xA95E2621` material has friction +0x50, rolling friction +0x60, a tyre profile +0x1C), so the
+  wheel object or its tyre data likely points at the current material. Then ikt-style per-surface texture and his
+  loose-surface settings (strength 1.0, fade end 2.25).
+- Watch: the centre check still counts 3-5 swings a second at speed (not felt on the R3; check on stronger bases).
+- **Liveliness at speed (Comet S2):** first ask the user to restore damping cap 0.10 and rack friction 0.20 (they had
+  0.05 / 0.05 in the 0.21.0 log). If still lively: optional "damping at speed" (more viscous damping above a set
+  speed), our own addition, off by default. ikt's V3 has no speed term; his V2 damper went the other way (max standing,
+  min at speed). The Comet's tyre curve peaks at ~5.5 deg against the Elegy's ~16.5: its rack builds ~3x faster.
+- **Log gap:** the "force feedback settings" line only prints for the previous model; log the V3 settings too.
+
+## 0.21.2 done
+- Delay fill (game cornering stiffness × front load × steering since the last game reading, near centre) and scrub
+  damping while parked. Check in the next log: "delay fill: ... the fill helps" and the centre swings per second.
+- Still open: Set centre button + centre-rest log line; damping 0.010 / cap 0.20 defaults (user's call);
+  surface material; optional damping at speed.
+
+## 0.22.0 H-shifter
+- Neutral = drive state 3 (same as the clutch held); gear = both limits on the gear; R = both on +0xe4's index.
+- To check in a tester's log: reverse with the throttle (the game may want the brake to back up), launching from
+  neutral into 1st, the "H" lines matching the shifter.
+- MirachWhale's RS50 settings (profile v13): 8 Nm, strength 40%, reverse force on, damping 0.008 up to 0.40,
+  friction 0.40, scrub 20%, surface/collision 100%, 1:1 at 9:1, car range 1080. More damping and friction and less
+  scrub is what calmed their light rim: supports 0.21.2's scrub damping and the damping-defaults question.
+
+## 0.22.1
+- Frame smoothing 20 ms on rack + load only. Delay fill and the cornering-stiffness reader removed (no gain in any
+  window across two logs). Profile v15: v3_suspension → 0.
+- User's R3 log (25-28 readings/s, oldest 186 ms): damping 0.010/0.20 sat at its cap (avg 0.15-0.19) and felt stiff;
+  back to ikt's 0.005/0.10. Centre swings 2.9-4.6/s unchanged by damping, fill, high band: watch with smoothing.
+- Possible later if hitches still bite: a hitch guard (ease toward 0 when the reading is > ~2 frames old; stale is
+  600 ms now).
+
+## Ideas (user, Dec 18): not started
+- Cruise control / speed limiter: DriveLab has the game's speed limit per road; we already write throttle directly,
+  so holding a set speed is our own throttle. Speed limiter per road from DriveLab's table.
+- Auto drive: ikt / trainers have one; the game has one for its cinematic camera. Look for a way to start it without
+  the cinematic camera.
+- truekeys actions build: parked (wheel-gearbox-actions, 0.23.0-actions).
+- FFB at speed (user's R3, Comet/Elegy highway): force arrives late then steep. Next: log the lag between steering and
+  rack (cross-correlation, ms) per car/speed before changing the model.
+
+## 0.23.0 limiter / cruise (DriveLab 0.6.3)
+- Road store: code at 0x2F59D6 (`48 8b 15 e3 2e 6f 0a 48 8b 8c ca 30 0c 00 00`), store = [rip]; region ptr at
+  store+0xC30+region*8; header 0x1A: nodes u64 @0, count u16 @8, links u64 @16, count u16 @24. Node 0x34: xyz, flags
+  @0xC (bit 17 = fixed 70 mph), ends 2xu32 @0x18, limit f16 @0x24 (m/s). Link 16: from region, a, to region, b (u16).
+  Grid 60x80 of 512 m: col = floor(x/512)+30, row = floor(y/512)+40.
+- Car pose: entity +0x70 xyz + i16 cells (32 m) at +0x7C/+0x7E; forward xy at +0x50; type byte +0x30 == 2.
+- Next: lead following (research/drivelab-0.6.3/lead_vehicle.py: vehicle table descriptor rip(0x50BB785,7,3),
+  archetype 0x40000, physical slot field +0x66, record+0x80 velocity, model+0x30 box), GearChooser (lowest gear while
+  cruising), AutodriveWatch (component +0x10B0 target speed).
+
+## Ideas after 0.23.1
+- DriveLab 0.6.3 also has: traffic speed (NPC road limits 1.00-2.00x: hooks 0x82BFE0 limit range etc., see the
+  speedscale notes), autodrive speed (the game's own autodrive, incl. cinematic camera), its own "Autodriver"
+  autopilot (Dev Mode), no traffic, vehicle spawn, drift assist / traction control (controller triggers), less-lethal.
+- Cruise: distance keeping (lead_vehicle.py), tall gear (GearChooser), a speed-limit sign on the gauge.
+- Menu look: user's "interface blade" idea (dribbble 27431620): needs a screenshot.

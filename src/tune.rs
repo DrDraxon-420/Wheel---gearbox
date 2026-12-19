@@ -30,6 +30,10 @@ enum Kind {
     CarForce,
     CarRatio,
     CarLock,
+    /// This car's rim range (0.21.1).
+    CarRange,
+    /// A tuning guide entry: its help says what to change (0.21.1).
+    Guide,
 }
 
 /// What a menu row asks the device thread to do.
@@ -40,6 +44,8 @@ pub enum Action {
     SetupPedals,
     SetupPaddles,
     SetupButtons,
+    SetupShifter,
+    SetupHotkeys,
 }
 
 struct Item {
@@ -60,6 +66,9 @@ macro_rules! switch {
     ($label:expr, $help:expr, $f:ident) => {
         Item { label: $label, help: $help, kind: Kind::Switch { get: |s| s.$f, set: |s, v| s.$f = v } }
     };
+}
+fn guide(label: &'static str, help: &'static str) -> Item {
+    Item { label, help, kind: Kind::Guide }
 }
 fn header(label: &'static str) -> Item {
     Item { label, help: "", kind: Kind::Header }
@@ -84,87 +93,67 @@ fn clutch_index(name: &str) -> u32 {
 }
 
 /// The menu and gauge colour themes, all 80s synth (the overlay draws them in this order).
-pub const THEMES: &[&str] = &["Vice dusk", "Outrun", "Miami nights", "Laser grid", "Sunset strip"];
+pub const THEMES: &[&str] = &["Vice dusk", "Outrun", "Miami nights", "Laser grid", "Sunset strip", "Blade"];
 
 /// The gauge's styles (the overlay draws them in this order).
 pub const GAUGE_STYLES: &[&str] = &["full", "compact", "speed only", "rev strip"];
 
 /// The page the connected devices are listed on (below its items).
-const DEVICES_PAGE: usize = 2;
+const DEVICES_PAGE: usize = 6;
 
-fn pages() -> [(&'static str, Vec<Item>); 5] {
+fn pages() -> [(&'static str, Vec<Item>); 11] {
     [
         (
             "Force feedback",
             vec![
                 switch!("Force feedback", "All forces on the wheel on or off.", ffb),
-                Item {
-                    label: "Force feedback model",
-                    help: "V3: uses GTA's native tyre forces for force feedback (our GTA VI implementation of ikt's FFB v3 formula and research, from his Manual Transmission mod for GTA V). Previous: this mod's 0.19 model, its settings under Advanced at the end.",
-                    kind: Kind::Choice { get: |s| s.ffb_model, set: |s, v| s.ffb_model = v, options: &["V3", "Previous"] },
-                },
-                switch!("Reverse force direction", "Flips which way the force feedback pushes (not the steering), for a wheel whose driver reports force the other way. Same switch as on the Controls page.", ffb_flip),
-                header("Force feedback scaling"),
-                num!("Wheelbase maximum torque", "Maximum torque your wheelbase can produce at the steering-wheel shaft. Unit: Nm. Use the wheelbase manufacturer's rating. This calibrates tyre scrub, mechanical resistance and viscous damping.", v3_wheelbase_nm10, 10, 250, 1, "~1 Nm"),
-                num!("Force feedback strength", "Vehicle-specific steering strength is applied as well. Watch the bar below: red means it is clipping.", ffb_strength, 0, 100, 5, "%"),
-                num!("Lateral acceleration at full force", "Lateral acceleration that produces 100% steering force. Unit: m/s². 9.8 gives full force at 1 g. Higher values make steering lighter.", v3_full_lat10, 30, 400, 5, "~1 m/s²"),
-                num!("SAT strength", "The steered tyres' force at the rim. Recommended to leave at 100% and tune with the scaling above.", v3_rack, 0, 300, 5, "%"),
+                header("Strength"),
+                num!("Wheelbase maximum torque", "Your wheelbase's rated torque (Moza R3 3.9, R5 5.5, R9 9, CSL DD 8). Every force is in Nm against this, so it feels the same on any base. Set this first.", v3_wheelbase_nm10, 10, 250, 1, "~1 Nm"),
+                num!("Strength", "Overall force. The bar at the bottom shows the force; red means it is clipping.", ffb_strength, 0, 100, 5, "%"),
+                num!("Tyre force", "(Was Steering weight.) Scales only what the tyres send: the steering force and the load feel. Damping and friction stay as set, so raising this makes those calm the wheel more against the tyres; lowering it lets the tyres lead. It is the cornering (m/s²) that gives full force: higher = lighter. 15 default, 18-20 calmer at speed; 9.8 = full force at 1 g.", v3_full_lat10, 30, 400, 5, "~1 m/s²"),
                 Item { label: "This car", help: "", kind: Kind::CarHeader },
                 Item {
                     label: "Force in this car",
-                    help: "Vehicle-specific steering strength: this car's force, as a share of Force feedback strength, kept for this car only. 100% = the same as every car.",
+                    help: "This car's force, as a share of Strength, kept for this car only (a heavy truck up, a twitchy street car down). 100% = the same as every car.",
                     kind: Kind::CarForce,
                 },
-                Item {
-                    label: "Steering lock in this car",
-                    help: "How far this car's front wheels turn, as a share of its stock lock (kept for this car only; drift cars want more). Held to 9..77 degrees; a car whose handling other cars share is left alone. Set back to stock when you get out, and again when you get in.",
-                    kind: Kind::CarLock,
-                },
-                Item {
-                    label: "Steering ratio in this car",
-                    help: "With 1:1 steering: this car's own ratio, kept for this car only. Left to the end: the Steering page's ratio.",
-                    kind: Kind::CarRatio,
-                },
-                header("Understeer"),
-                num!("Fade end", "Point after peak grip where steering reaches its minimum strength. Unit: multiple of the slip angle at peak grip; 150% means 50% farther past the grip limit. Higher values spread the loss of force over more tyre slip.", v3_fade_end, 105, 400, 5, "%"),
-                num!("Minimum strength", "Steering force kept after the front tyres exceed the fade end. 50% keeps half of the force.", v3_fade_min, 0, 100, 5, "%"),
-                header("Wheel load"),
-                num!("Lower strength", "Strength below the lower crossover. Controls slow load transfer and centering; 0 removes it.", v3_load_low, 0, 300, 10, "%", "off"),
-                num!("Lower crossover", "Boundary between the lower and middle regions. Unit: Hz. Lower values move slower motion into the middle section. Must be lower than the upper crossover.", v3_load_low_hz10, 1, 100, 1, "~1 Hz"),
-                num!("Middle strength", "Strength between the lower and upper crossovers. Use to control useful bumps and road detail.", v3_load_mid, 0, 300, 10, "%", "off"),
-                num!("Upper crossover", "Boundary between the middle and upper regions. Unit: Hz. Lower values move more sharp detail into the upper region. Must be higher than the lower crossover.", v3_load_high_hz, 2, 50, 1, " Hz"),
-                num!("Upper strength", "Strength above the upper crossover. Controls the shortest spikes; 0 removes them and 100% preserves them.", v3_load_high, 0, 300, 10, "%", "off"),
-                header("Mechanical steering resistance"),
-                num!("Resistance torque", "Maximum mechanical steering resistance. Unit: Nm at the player steering wheel. Always pushes against the direction the wheel is moving; it releases when the main steering force is turning the wheel.", v3_resist, 0, 150, 5, "~2 Nm", "off"),
-                num!("Motion threshold", "Physical steering-wheel speed required before resistance engages. Unit: steering-wheel degrees per second, using the wheel rotation set on the Steering page.", v3_resist_from, 0, 200, 1, " deg/s"),
-                num!("Full resistance speed", "Physical steering-wheel speed where resistance reaches its maximum. Higher values need more steering movement.", v3_resist_full, 5, 400, 5, " deg/s"),
-                num!("Main-force dead zone", "Main steering torque below this value is treated as zero (it does not release the resistance).", v3_resist_deadband, 0, 100, 1, "~2 Nm"),
-                header("Viscous rack damping"),
-                num!("Damping", "Steering-speed damping. Unit: steering-wheel torque per steering-wheel speed (Nm per degree a second).", v3_viscous, 0, 100, 1, "~3 Nm", "off"),
-                num!("Maximum torque", "Maximum torque added by viscous damping.", v3_viscous_max, 0, 300, 5, "~2 Nm", "off"),
-                header("Stationary tyre scrub"),
-                num!("Tyre scrub", "Makes the tyres resist steering while stopped or moving very slowly. The effect fades out as the car starts rolling.", v3_scrub, 0, 200, 10, "%", "off"),
-                num!("Stiffness", "How quickly resistance builds as you turn the wheel. Unit: steering-wheel torque per degree of road-wheel angle (Nm/degree).", v3_scrub_stiff, 1, 300, 1, "~2 Nm"),
-                num!("Breakaway torque", "Maximum resistance before the stationary tyres begin to slide. Together with stiffness, this sets the available scrub movement.", v3_scrub_break, 5, 400, 5, "~2 Nm"),
-                num!("Relaxation length", "Distance driven before stored tyre resistance is released. Unit: metres of tyre travel.", v3_scrub_relax, 5, 300, 5, "~2 m"),
-                num!("Full-strength speed", "Scrub stays at full strength below this speed. Unit: tyre ground speed (m/s).", v3_scrub_full10, 0, 50, 1, "~1 m/s"),
-                num!("Zero-strength speed", "Scrub is fully gone at this speed.", v3_scrub_zero10, 1, 100, 1, "~1 m/s"),
-                header("Suspension"),
-                num!("Strength", "Strength of bumps and suspension movement felt through the wheel (front left against right compression speed). Legacy effect: wheel load gives more accurate FFB.", v3_suspension, 0, 300, 10, "%", "off"),
-                num!("Smoothing time", "How long suspension movement is averaged. Longer times make sharp bumps smoother.", v3_suspension_time, 1, 100, 1, "~2 s"),
-                header("Collision and surface"),
-                num!("Collision FFB strength", "Strength of the collision kick through the wheel, for impacts and extreme acceleration or deceleration.", v3_collision, 0, 200, 10, "%", "off"),
-                num!("Surface FFB strength", "Strength of road texture effects.", ffb_road, 0, 200, 10, "%", "off"),
-                header("Advanced: previous model"),
-                num!("Front tyre force", "Previous model: the weight of the front tyres.", ffb_cornering, 0, 200, 10, "%"),
-                num!("Grip loss", "Previous model: how light the wheel goes when the front tyres slide.", ffb_slide, 0, 200, 10, "%"),
-                num!("Tyre build-up", "Previous model: how gradually the tyre force builds. 0 = at once.", ffb_buildup, 0, 100, 10, "%", "instant"),
-                num!("Weight from the car's mass", "Previous model: heavier cars steer heavier, against a 1500 kg car.", ffb_mass, 0, 100, 10, "%", "off"),
-                num!("Damper at speed", "Previous model: the wheel's damper effect while driving.", ffb_damper_min, 0, 100, 5, "%", "off"),
-                num!("Damper standing", "Previous model: the same when parked.", ffb_damper, 0, 100, 5, "%", "off"),
-                num!("Weight transfer", "Previous model: how much the front tyres' load changes the weight.", ffb_load, 0, 200, 10, "%", "off"),
-                num!("Bumps and kerbs", "Previous model: kerbs, potholes, landings and hits.", ffb_bumps, 0, 200, 10, "%", "off"),
-                num!("Lock-up and wheelspin", "Previous model: a judder when a front tyre locks or spins.", ffb_slip_feel, 0, 200, 10, "%", "off"),
+                header("Feel"),
+                num!("Road feel", "Quick load changes at the front tyres (about 1-10 Hz): bumps, kerbs, the car settling and weight moving front to back. At 100% it is about a tenth of the steering force, so off barely shows; 150-200% brings the weight shifts through. The one extra that adds real information (ikt: wheel load, middle).", v3_load_mid, 0, 300, 10, "%", "off"),
+                num!("Weight transfer", "Slow load change (under about 1 Hz) as the body rolls in a long corner or goes light over a crest. Small: about a tenth of the steering force or less, so 0 and 30% feel close. 20-30% suggested (ikt: wheel load, lower).", v3_load_low, 0, 300, 10, "%", "off"),
+                num!("Damping", "Weight against how fast the rim turns, Nm per degree a second: calms a lively wheel. The cap is on FFB tuning.", v3_viscous, 0, 100, 1, "~3 Nm", "off"),
+                num!("Steering friction", "A small steady resistance when the rim moves, let go when the tyres are turning the wheel (ikt: rack resistance).", v3_resist, 0, 150, 5, "~2 Nm", "off"),
+                num!("Surface", "The ground under the front tyres, from the game: nothing on smooth road; uneven jolts through the steering on dirt, grass and gravel, as big as the game makes that ground's bumps (gravel and sand most), coming quicker with speed. 100% is firm.", ffb_road, 0, 200, 10, "%", "off"),
+                num!("Collisions", "A knock through the rim when the car hits something. Nothing while driving clean.", v3_collision, 0, 200, 10, "%", "off"),
+                num!("Tyre scrub", "Only below about 4 mph: the tyres resist the rim when parked or crawling and let go at the breakaway torque (Parked feel page). Nothing at driving speed.", v3_scrub, 0, 200, 10, "%", "off"),
+            ],
+        ),
+        (
+            "FFB tuning",
+            vec![
+                header("Understeer (past the grip peak)"),
+                num!("Fade end", "Where the force reaches its minimum, as a multiple of the grip peak (read from the game per car). 150% = 50% past the peak. Higher spreads the loss over more slip.", v3_fade_end, 105, 400, 5, "%"),
+                num!("Minimum strength", "Force kept once the front tyres are past the fade end. Higher = less light in slides.", v3_fade_min, 0, 100, 5, "%"),
+                num!("Frame smoothing", "The game sends a new tyre force every 25-40 ms (once a frame); a direct-drive wheel plays those steps as a notchy, gear-like feel. This rounds them over the time set (about one frame). Only the steering and load forces: damping, friction and the soft lock stay instant. 0 = off.", v3_smooth_ms, 0, 60, 5, " ms", "off"),
+                header("Wheel load bands"),
+                num!("Lower crossover", "Below this, load changes count as Weight transfer; above it, as Road feel. Hz.", v3_load_low_hz10, 1, 100, 1, "~1 Hz"),
+                num!("Upper crossover", "Above this, the quickest detail. Hz.", v3_load_high_hz, 2, 50, 1, " Hz"),
+                num!("Quick detail", "The quickest spikes (buzzy). 0 removes them.", v3_load_high, 0, 300, 10, "%", "off"),
+                header("Damping and friction"),
+                num!("Damping cap", "The most Damping adds.", v3_viscous_max, 0, 300, 5, "~2 Nm", "off"),
+                num!("Friction starts at", "Rim speed where Steering friction begins, degrees a second.", v3_resist_from, 0, 200, 1, " deg/s"),
+                num!("Friction full at", "Rim speed where Steering friction is full.", v3_resist_full, 5, 400, 5, " deg/s"),
+                num!("Friction release", "Below this main force the friction is never let go (ikt: main-force dead zone).", v3_resist_deadband, 0, 100, 1, "~2 Nm"),
+            ],
+        ),
+        (
+            "Parked feel",
+            vec![
+                header("Tyre scrub (parked and crawling)"),
+                num!("Stiffness", "How quickly the parked tyres resist, Nm per degree of road-wheel angle.", v3_scrub_stiff, 1, 300, 1, "~2 Nm"),
+                num!("Breakaway torque", "The most they resist before they slide.", v3_scrub_break, 5, 400, 5, "~2 Nm"),
+                num!("Relaxation length", "How far the car rolls before the stored resistance lets go, metres.", v3_scrub_relax, 5, 300, 5, "~2 m"),
+                num!("Full-strength speed", "Full scrub below this speed.", v3_scrub_full10, 0, 50, 1, "~1 m/s"),
+                num!("Zero-strength speed", "No scrub above this speed.", v3_scrub_zero10, 1, 100, 1, "~1 m/s"),
             ],
         ),
         (
@@ -174,15 +163,21 @@ fn pages() -> [(&'static str, Vec<Item>); 5] {
                 switch!("Direct inputs", "The wheel and pedals drive the car directly (F7). Off: through the pad.", direct_inputs),
                 switch!("Raw steering", "The game's own steering (its countersteer) is taken out: the car steers exactly as the wheel. Needs direct inputs.", raw_steering),
                 switch!("Brake via pad only", "The brake pedal goes through the pad's trigger instead of directly.", direct_brake_pad_only),
-                header("Lock and rotation"),
-                num!("Wheel rotation", "Set this to the rotation in your wheel's software (Pit House, G HUB, Fanalab, Thrustmaster panel), lock to lock.", wheel_rotation, 180, 1440, 30, " deg"),
-                switch!("1:1 steering", "The rim turns the front wheels by the car's own ratio instead of full rim = full lock.", steer_one_to_one),
+                header("Rotation and range"),
+                num!("Wheel rotation", "Set this to the rotation in your wheel's software (Pit House, G HUB, Fanalab, Thrustmaster panel), lock to lock. 900 works well with the ranges below.", wheel_rotation, 180, 1440, 30, " deg"),
+                switch!("Steering range per vehicle", "Any car's full lock lands at the range below, so no per-car tuning is needed, with the soft lock past it (ikt's approach). Off: the whole rim is full lock.", steer_ranges),
+                num!("Car", "Rim rotation for full steering in a car, lock to lock. Shorter is quicker: 540 to 720 works well (ikt: 720).", steer_range_car, 90, 1440, 30, " deg"),
+                num!("Bike", "The same on a bike (ikt: 180).", steer_range_bike, 90, 1440, 30, " deg"),
+                num!("Boat", "The same in a boat or anything without wheels (ikt: 360).", steer_range_boat, 90, 1440, 30, " deg"),
+                switch!("Soft lock", "A wall of force where the steering ends: at the range above, or with 1:1 at the car's lock.", soft_lock),
+            ],
+        ),
+        (
+            "Ratio & this car",
+            vec![
+                header("1:1 steering (instead of ranges)"),
+                switch!("1:1 steering", "The rim turns the front wheels by a real steering ratio, so each car's range follows its own lock. Overrides the ranges.", steer_one_to_one),
                 num!("Steering ratio", "With 1:1: how many degrees you turn the rim per degree the front wheels turn.", steer_ratio, 4, 20, 1, ":1"),
-                switch!("Soft lock", "A wall of force where the steering ends: with 1:1 at the car's lock, otherwise at the range below.", soft_lock),
-                switch!("Steering range per vehicle", "ikt's soft-lock approach: without 1:1, this much of the rim turns the wheels to full lock, per vehicle type, and the soft lock holds past it. Set your wheel's own rotation (above) wider, e.g. 900. Off: the whole rim is full lock.", steer_ranges),
-                num!("Car", "Rim rotation for full steering in a car, lock to lock (ikt's default: 720).", steer_range_car, 90, 1440, 30, " deg"),
-                num!("Bike", "The same on a bike (IKT: 180).", steer_range_bike, 90, 1440, 30, " deg"),
-                num!("Boat", "The same in a boat or anything without wheels (IKT: 360).", steer_range_boat, 90, 1440, 30, " deg"),
                 Item {
                     label: "Sensitivity",
                     help: "Without 1:1: scales the steering.",
@@ -196,6 +191,22 @@ fn pages() -> [(&'static str, Vec<Item>); 5] {
                         zero: None,
                     },
                 },
+                Item { label: "This car", help: "", kind: Kind::CarHeader },
+                Item {
+                    label: "Range in this car",
+                    help: "Rim rotation for full steering in this car only, lock to lock (with ranges per vehicle). Shorter is quicker. Left to the end: the Car range above.",
+                    kind: Kind::CarRange,
+                },
+                Item {
+                    label: "Steering lock in this car",
+                    help: "How far this car's front wheels turn, as a share of its stock lock (drift cars want more). Held to 9..77 degrees; a car whose handling other cars share is left alone. Set back to stock when you get out, and again when you get in.",
+                    kind: Kind::CarLock,
+                },
+                Item {
+                    label: "Steering ratio in this car",
+                    help: "With 1:1: how many degrees you turn the rim per degree this car's front wheels turn, for this car only. Left to the end: the Steering ratio above.",
+                    kind: Kind::CarRatio,
+                },
             ],
         ),
         (
@@ -207,22 +218,32 @@ fn pages() -> [(&'static str, Vec<Item>); 5] {
                 action("Set up pedals", "Throttle, brake, clutch, handbrake: press each fully and let go (Space skips one you do not have).", Action::SetupPedals),
                 action("Set up paddles", "Pull the shift-up paddle, then the shift-down paddle.", Action::SetupPaddles),
                 action("Set up rim buttons", "Press the rim buttons for A, B, X, Y, the shoulders, Start and View, the D-pad (Space skips).", Action::SetupButtons),
+                action("Set up wheel hotkeys", "Wheel buttons for: the wheel on / off (hand over to a controller), the speed limit (off / limiter / cruise), limit +5 and -5 mph. Space skips one.", Action::SetupHotkeys),
+                action("Set up H-shifter", "Put the shifter in each gear when asked: 1st to 7th, then R (Space skips a gear you do not have). Then press a button to switch automatic / H-shifter / H with clutch, or skip.", Action::SetupShifter),
                 header("Directions"),
                 invert("Invert steering", AxisRole::Steering),
                 invert("Invert throttle", AxisRole::Throttle),
                 invert("Invert brake", AxisRole::Brake),
                 invert("Invert clutch", AxisRole::Clutch),
                 invert("Invert handbrake", AxisRole::Handbrake),
-                switch!("Reverse force direction", "Flips which way the force feedback pushes, not the steering: for a wheel that pushes away from centre. Same switch as on the Force feedback page.", ffb_flip),
-                header("Connected devices"),
+                switch!("Reverse force direction", "Flips which way the force feedback pushes, not the steering: for a wheel that pushes away from centre.", ffb_flip),
             ],
         ),
         (
-            "Gearbox & display",
+            "Devices",
+            vec![header("Connected devices")],
+        ),
+        (
+            "Gearbox & cruise",
             vec![
                 header("Gearbox"),
                 switch!("Paddles shift directly", "Paddles shift the gearbox themselves (else they act as pad buttons).", paddles_direct),
                 switch!("Start in manual", "The gearbox starts in manual (F3, or both shift buttons together, switch).", start_manual),
+                Item {
+                    label: "H-shifter",
+                    help: "With an H-shifter set up (Controls page) and manual on: the shifter picks the gear, no gear = neutral (the engine still revs). Clutch needed: a gear only goes in with the clutch down, else the car stays in neutral. Off: the paddles shift. The shift mode button switches this too.",
+                    kind: Kind::Choice { get: |s| s.h_shifter.min(2), set: |s, v| s.h_shifter = v, options: &["Off (paddles)", "No clutch needed", "Clutch needed"] },
+                },
                 Item {
                     label: "Clutch bite point",
                     help: "How far the clutch pedal goes down before the clutch opens.",
@@ -252,10 +273,28 @@ fn pages() -> [(&'static str, Vec<Item>); 5] {
                     help: "Controller button held for the clutch in manual (off: none).",
                     kind: Kind::Choice { get: |s| clutch_index(&s.pad_clutch), set: |s, v| s.pad_clutch = CLUTCH_BUTTONS[v as usize].into(), options: CLUTCH_BUTTONS },
                 },
+                header("Speed limit and cruise"),
+                Item {
+                    label: "Speed limit",
+                    help: "The speed limit of the road you are on, the one traffic follows (DriveLab's). Limiter: the throttle stops pulling at the limit; it never presses gas for you. Cruise: use the gas, let go, and the car holds the limit; brake or handbrake cancels, gas again resumes. Cruise also slows behind slower traffic (about two seconds back), stops behind stopped cars and pulls away with them. It does not see red lights or people: be ready to brake.",
+                    kind: Kind::Choice { get: |s| s.speed_limit.min(2), set: |s, v| s.speed_limit = v, options: &["Off", "Limiter", "Cruise"] },
+                },
+                Item {
+                    label: "Limit offset",
+                    help: "Over or under the road's limit for the limiter and cruise (e.g. -10 mph: 60 in a 70). Wheel hotkeys move it by 5.",
+                    kind: Kind::Choice { get: |s| s.limit_offset.min(12), set: |s, v| s.limit_offset = v, options: &crate::cruise::OFFSETS },
+                },
+                num!("Cruise speeds up", "How quickly cruise climbs to the limit (DriveLab: 1.50 m/s²).", cruise_accel, 50, 400, 25, "~2 m/s²"),
+                num!("Cruise slows", "How quickly cruise comes down to a lower limit without the brake (DriveLab: 2.00 m/s²).", cruise_decel, 50, 400, 25, "~2 m/s²"),
+            ],
+        ),
+        (
+            "Display",
+            vec![
                 header("Display"),
                 Item {
                     label: "Menu theme",
-                    help: "Colours for this menu and the gauge. Vice dusk: purple and hot pink. Outrun: midnight blue and cyan. Miami nights: teal and flamingo. Laser grid: black, violet and acid green. Sunset strip: plum and gold.",
+                    help: "Colours for this menu and the gauge. Vice dusk: purple and hot pink. Outrun: midnight blue and cyan. Miami nights: teal and flamingo. Laser grid: black, violet and acid green. Sunset strip: plum and gold. Blade: graphite with a colour accent for each page.",
                     kind: Kind::Choice { get: |s| s.theme.min(THEMES.len() as u32 - 1), set: |s, v| s.theme = v, options: THEMES },
                 },
                 switch!("Gauge overlay", "The gauge on or off (F2 too).", overlay),
@@ -277,12 +316,33 @@ fn pages() -> [(&'static str, Vec<Item>); 5] {
             ],
         ),
         (
+            "Tuning guide",
+            vec![
+                guide("Start here", "1) Force feedback: set Wheelbase maximum torque to your base's rating (Moza R3 3.9, R5 5.5, R9 9, CSL DD 8). 2) Strength 100%. 3) Steering: Wheel rotation the same as your wheel's software (e.g. 900); Car range 540 to 720. 4) Drive, then change one thing at a time."),
+                guide("Pushes away from centre", "Turn on Reverse force direction (Controls page). Some wheels report force the other way round."),
+                guide("Too heavy", "Raise Tyre force (15 to 18 or 20): more cornering is needed for full force. Or lower Strength. Check Wheelbase maximum torque is your base's real rating."),
+                guide("Too light", "Lower Tyre force (15 to 12; 9.8 is full force at 1 g). Or raise Strength."),
+                guide("Notchy or gear-like", "FFB tuning: raise Frame smoothing (20 to 30-40 ms). The game sends its tyre force once a frame; low frame rates make bigger steps. Keep Quick detail at 0."),
+                guide("Lively or twitchy at speed", "FFB tuning: raise Frame smoothing (20 to 30-40 ms) first. Then Damping a little (0.005 to 0.007). Damping that sits at its cap feels stiff, not calmer. One car only: lower Force in this car."),
+                guide("Numb, no detail", "Raise Road feel (100 to 130%) and Weight transfer (50 to 70%). Lower Damping a little."),
+                guide("Buzzy on rough roads", "Lower Road feel or Surface. On FFB tuning keep Quick detail at 0."),
+                guide("Kerbs and hits too harsh", "Lower Collisions (50 to 25%) and Road feel."),
+                guide("Goes light too early in a slide", "FFB tuning: raise Minimum strength (25 to 40%) or Fade end (150 to 200%)."),
+                guide("No warning before understeer", "FFB tuning: lower Fade end (150 to 125%) so the wheel goes light sooner past the grip peak."),
+                guide("Heavy or sticky when parked", "Lower Tyre scrub, or on Parked feel lower Breakaway torque (1.00 to 0.60 Nm)."),
+                guide("Steering too slow or too quick", "Steering page: Car range (shorter is quicker; 540 to 720 works well). One car only: its range on the Ratio & this car page."),
+                guide("One car feels different", "Get in it. Force feedback page: Force in this car. Ratio & this car page: this car's range, lock and ratio. Kept for that car."),
+                guide("Sending a log", "bin\\mods\\wheel_gearbox\\wheel-gearbox.log: send it with the car, what happened and your wheel. Its settings line shows what you had set."),
+            ],
+        ),
+        (
             "Experiments",
             vec![
                 header("Insane"),
                 switch!("Insane reverse", "The brake pedal throws the car into reverse at any speed. On purpose.", insane_reverse),
                 header("Research (writes to the log only)"),
                 switch!("Map the wheel objects", "40 s of driving (corners both ways, kerbs left and right, a launch, a hard stop): logs what each field of the wheels follows, and searches for each tyre's load and the sideways force the game works out for it (the base of IKT's force feedback). Reads only; send the log.", map_wheels),
+                switch!("Log the road surface", "Watches the wheel data for the ground type. Drive about 10 s each on road, grass, dirt and sand (any speed, all four tyres on it, no jumps), and note the order and roughly when. A summary goes to the log every 30 s. Reads only; send the log. This finds what Surface can use instead of its plain buzz.", probe_surface),
             ],
         ),
     ]
@@ -304,6 +364,8 @@ pub struct Row {
     pub info: bool,
     /// An action (drawn as a button).
     pub action: bool,
+    /// The item this row shows on its page (for a click; `usize::MAX` for the device list).
+    pub item: usize,
 }
 
 /// What the overlay draws for the open menu.
@@ -357,6 +419,7 @@ const CAR_FORCE: (u32, u32, u32) = (25, 200, 5);
 const CAR_RATIO: (u32, u32) = (4, 20);
 /// Steering lock in this car: 50..250% of stock in 10% steps (0 = stock), as in the Nova menu.
 const CAR_LOCK: (u32, u32, u32) = (50, 250, 10);
+const CAR_RANGE: (u32, u32, u32) = (180, 1440, 30);
 
 impl Menu {
     pub fn toggle(&mut self) {
@@ -376,6 +439,41 @@ impl Menu {
         self.car = hash;
     }
 
+    /// A page clicked in the sidebar (0.24.1).
+    pub fn go_page(&mut self, page: usize) {
+        if page < pages().len() && page != self.page {
+            self.page = page;
+            self.top = 0;
+        }
+        self.sel = None;
+    }
+
+    /// A row clicked (0.24.1): selects it; a switch flips, a choice moves on, a button starts. `frac`, where on a
+    /// slider's bar (0..1), sets a number there.
+    pub fn click(&mut self, p: &mut Profile, item: usize, frac: Option<f32>) -> Outcome {
+        let pages = pages();
+        let Some(it) = pages[self.page].1.get(item) else { return Outcome::default() };
+        if !selectable(&it.kind) {
+            return Outcome::default();
+        }
+        let was = self.sel == Some(item);
+        self.sel = Some(item);
+        match (&it.kind, frac) {
+            (Kind::Number { get, set, min, max, step, .. }, Some(f)) => {
+                let s = &mut p.settings;
+                let raw = *min as f32 + (*max - *min) as f32 * f.clamp(0.0, 1.0);
+                let v = (min + (((raw - *min as f32) / *step as f32).round() as u32) * step).clamp(*min, *max);
+                let changed = v != get(s);
+                set(s, v);
+                Outcome { changed, action: None }
+            }
+            (Kind::Switch { .. } | Kind::Invert(_), _) => self.nav(p, Nav::Select),
+            (Kind::Choice { .. }, _) => self.nav(p, Nav::Right),
+            (Kind::Action(_), _) if was => self.nav(p, Nav::Select),
+            _ => Outcome::default(),
+        }
+    }
+
     /// Applies a press. Returns what changed.
     pub fn nav(&mut self, p: &mut Profile, n: Nav) -> Outcome {
         let pages = pages();
@@ -383,10 +481,22 @@ impl Menu {
         let order: Vec<usize> = (0..items.len()).filter(|&i| selectable(&items[i].kind)).collect();
         let pos = self.sel.and_then(|s| order.iter().position(|&i| i == s));
         match n {
+            // On the sidebar (0.24.1): up and down turn the pages, right or A goes into the page.
+            Nav::Up | Nav::Down if self.sel.is_none() => {
+                let k = pages.len();
+                self.page = if n == Nav::Up { (self.page + k - 1) % k } else { (self.page + 1) % k };
+                self.top = 0;
+                Outcome::default()
+            }
+            Nav::Right | Nav::Select if self.sel.is_none() => {
+                self.sel = order.first().copied();
+                Outcome::default()
+            }
+            Nav::Left if self.sel.is_none() => Outcome::default(),
+            // In a page: up from the first row goes back to the sidebar; down stops at the last row.
             Nav::Up => {
                 self.sel = match pos {
-                    None => order.last().copied(),
-                    Some(0) => None,
+                    None | Some(0) => None,
                     Some(k) => Some(order[k - 1]),
                 };
                 Outcome::default()
@@ -394,21 +504,14 @@ impl Menu {
             Nav::Down => {
                 self.sel = match pos {
                     None => order.first().copied(),
-                    Some(k) if k + 1 >= order.len() => None,
-                    Some(k) => Some(order[k + 1]),
+                    Some(k) => Some(order[(k + 1).min(order.len() - 1)]),
                 };
-                Outcome::default()
-            }
-            Nav::Left | Nav::Right | Nav::Select if self.sel.is_none() => {
-                let k = pages.len();
-                self.page = if n == Nav::Left { (self.page + k - 1) % k } else { (self.page + 1) % k };
-                self.top = 0;
                 Outcome::default()
             }
             _ => {
                 let Some(i) = self.sel else { return Outcome::default() };
                 let dir: i64 = if n == Nav::Left { -1 } else { 1 };
-                if matches!(items[i].kind, Kind::CarForce | Kind::CarRatio | Kind::CarLock) {
+                if matches!(items[i].kind, Kind::CarForce | Kind::CarRatio | Kind::CarLock | Kind::CarRange) {
                     let (car, name) = (self.car, crate::cars::label(self.car));
                     if car == 0 {
                         return Outcome::default();
@@ -417,8 +520,16 @@ impl Menu {
                     let global = p.settings.steer_ratio;
                     let force = matches!(items[i].kind, Kind::CarForce);
                     let lock = matches!(items[i].kind, Kind::CarLock);
+                    let range = matches!(items[i].kind, Kind::CarRange);
+                    let global_range = p.settings.steer_range_car;
                     p.set_car(car, &name, |c| {
-                        if lock {
+                        if range {
+                            let (lo, hi, step) = CAR_RANGE;
+                            let from = if c.range == 0 { global_range } else { c.range };
+                            let v = i64::from(from) + dir * i64::from(step);
+                            // left from "as all cars" stays there; below the shortest goes back to it
+                            c.range = if (c.range == 0 && dir < 0) || v < i64::from(lo) { 0 } else { v.min(i64::from(hi)) as u32 };
+                        } else if lock {
                             let (lo, hi, step) = CAR_LOCK;
                             let from = if c.lock_pct == 0 { 100 } else { c.lock_pct };
                             let v = (i64::from(from) + dir * i64::from(step)).clamp(i64::from(lo), i64::from(hi)) as u32;
@@ -438,7 +549,7 @@ impl Menu {
                 }
                 let s = &mut p.settings;
                 match &items[i].kind {
-                    Kind::Header | Kind::CarHeader | Kind::CarForce | Kind::CarRatio | Kind::CarLock => Outcome::default(),
+                    Kind::Header | Kind::CarHeader | Kind::CarForce | Kind::CarRatio | Kind::CarLock | Kind::CarRange | Kind::Guide => Outcome::default(),
                     Kind::Number { get, set, min, max, step, .. } => {
                         let v = i64::from(get(s)) + dir * i64::from(*step);
                         let v = v.clamp(i64::from(*min), i64::from(*max)) as u32;
@@ -478,7 +589,7 @@ impl Menu {
             .iter()
             .enumerate()
             .map(|(i, item)| {
-                let mut row = Row { label: item.label.to_string(), value: String::new(), fill: None, switch: None, selected: self.sel == Some(i), header: false, info: false, action: false };
+                let mut row = Row { label: item.label.to_string(), value: String::new(), fill: None, switch: None, selected: self.sel == Some(i), header: false, info: false, action: false, item: i };
                 match &item.kind {
                     Kind::Header => row.header = true,
                     Kind::Number { get, unit, zero, min, max, .. } => {
@@ -519,6 +630,17 @@ impl Menu {
                         row.header = true;
                         row.label = if self.car == 0 { "This car (not in one)".to_string() } else { format!("This car: {}", crate::cars::label(self.car)) };
                     }
+                    Kind::Guide => row.value = "?".to_string(),
+                    Kind::CarRange => {
+                        let (lo, hi, _) = CAR_RANGE;
+                        let v = if self.car == 0 { 0 } else { p.car(self.car).range };
+                        row.value = if v == 0 { format!("as all cars ({} deg)", s.steer_range_car) } else { format!("{v} deg") };
+                        row.fill = Some(((if v == 0 { s.steer_range_car } else { v }).saturating_sub(lo) as f32 / (hi - lo) as f32).clamp(0.0, 1.0));
+                        if self.car == 0 {
+                            row.value = "in a car".to_string();
+                            row.info = true;
+                        }
+                    }
                     Kind::CarForce | Kind::CarRatio | Kind::CarLock if self.car == 0 => {
                         row.value = "in a car".to_string();
                         row.info = true;
@@ -547,10 +669,10 @@ impl Menu {
             .collect();
         if self.page == DEVICES_PAGE {
             if self.devices.is_empty() {
-                rows.push(Row { label: "none".into(), value: String::new(), fill: None, switch: None, selected: false, header: false, info: true, action: false });
+                rows.push(Row { label: "none".into(), value: String::new(), fill: None, switch: None, selected: false, header: false, info: true, action: false, item: usize::MAX });
             }
             for d in &self.devices {
-                rows.push(Row { label: d.clone(), value: "connected".into(), fill: None, switch: None, selected: false, header: false, info: true, action: false });
+                rows.push(Row { label: d.clone(), value: "connected".into(), fill: None, switch: None, selected: false, header: false, info: true, action: false, item: usize::MAX });
             }
         }
         // Scroll so the selection shows, with a header kept above it when there is room.
@@ -562,12 +684,17 @@ impl Menu {
         } else if sel >= self.top + VISIBLE - 1 {
             self.top = (sel + 2).saturating_sub(VISIBLE).min(rows.len().saturating_sub(VISIBLE));
         }
+        // On the last row you can select: show everything below it too (the connected devices under Controls)
+        let last_selectable = items.iter().rposition(|i| !matches!(i.kind, Kind::Header | Kind::CarHeader));
+        if self.sel.is_some() && self.sel == last_selectable && sel + VISIBLE >= rows.len() {
+            self.top = rows.len().saturating_sub(VISIBLE);
+        }
         self.top = self.top.min(rows.len().saturating_sub(VISIBLE));
         let more_above = self.top > 0;
         let more_below = self.top + VISIBLE < rows.len();
         let shown = rows.into_iter().skip(self.top).take(VISIBLE).collect();
         let help = match self.sel {
-            None => "Left / right: change page.   Down: into the page.".to_string(),
+            None => "Up / down: change page.   Right or A: into the page.".to_string(),
             Some(i) if items[i].label == "Steering ratio" && self.lock_deg > 0.0 => {
                 let each = self.lock_deg * s.steer_ratio as f32;
                 format!(
@@ -578,6 +705,29 @@ impl Menu {
                     each,
                     each * 2.0,
                     if each * 2.0 > s.wheel_rotation as f32 { "; more than your wheel turns, so lower the ratio or raise Wheel rotation" } else { "" }
+                )
+            }
+            Some(i) if matches!(items[i].kind, Kind::CarRatio) && self.lock_deg > 0.0 && self.car != 0 => {
+                let ratio = p.strength_and_ratio(self.car).1;
+                let each = self.lock_deg * ratio as f32;
+                format!(
+                    "{} This car: {:.0} deg lock x {} = the soft lock at {:.0} deg each way ({:.0} lock to lock{}). Lower is quicker steering.",
+                    items[i].help,
+                    self.lock_deg,
+                    ratio,
+                    each,
+                    each * 2.0,
+                    if each * 2.0 > s.wheel_rotation as f32 { "; more than your wheel turns, so lower the ratio or raise Wheel rotation" } else { "" }
+                )
+            }
+            Some(i) if matches!(items[i].kind, Kind::CarRange) && self.car != 0 => {
+                let r = { let c = p.car(self.car).range; if c == 0 { s.steer_range_car } else { c } };
+                format!(
+                    "{} Now: full lock at {} deg each way ({} lock to lock){}.",
+                    items[i].help,
+                    r / 2,
+                    r,
+                    if r > s.wheel_rotation { "; more than your wheel turns, so lower it or raise Wheel rotation" } else { "" }
                 )
             }
             Some(i) if matches!(items[i].kind, Kind::CarLock) && self.lock_deg > 0.0 => {
@@ -598,10 +748,20 @@ mod tests {
         m.view(p).rows.iter().find(|r| r.label == label).map(|r| r.value.clone()).unwrap_or_default()
     }
 
-    fn go_to(m: &mut Menu, p: &mut Profile, page: usize, label: &str) {
-        while m.view(p).page != page {
-            m.nav(p, Nav::Right);
+    fn go_to(m: &mut Menu, p: &mut Profile, _page: usize, label: &str) {
+        // the page that has the label (0.24.4: pages split so none scrolls)
+        let page = pages().iter().position(|(_, items)| items.iter().any(|i| i.label == label && selectable(&i.kind))).expect(label);
+        // up to the page tabs first: with a row selected, right changes it
+        for _ in 0..80 {
+            if m.view(p).on_tabs {
+                break;
+            }
+            m.nav(p, Nav::Up);
         }
+        while m.view(p).page != page {
+            m.nav(p, Nav::Down);
+        }
+        m.nav(p, Nav::Right);
         for _ in 0..60 {
             if m.view(p).rows.iter().any(|r| r.selected && r.label == label) {
                 return;
@@ -618,7 +778,7 @@ mod tests {
         go_to(&mut m, &mut p, 0, "Force feedback");
         assert!(m.nav(&mut p, Nav::Select).changed);
         assert!(!p.settings.ffb);
-        go_to(&mut m, &mut p, 0, "Force feedback strength");
+        go_to(&mut m, &mut p, 0, "Strength");
         assert!(m.nav(&mut p, Nav::Right).changed);
         assert_eq!(p.settings.ffb_strength, 55);
         for _ in 0..20 {
@@ -629,18 +789,63 @@ mod tests {
     }
 
     #[test]
-    fn headers_are_never_selected_and_up_from_tabs_wraps() {
+    fn headers_are_never_selected_and_the_sidebar_turns_pages() {
         let mut p = Profile::default();
         let mut m = Menu::default();
+        m.nav(&mut p, Nav::Right);
         for _ in 0..40 {
             m.nav(&mut p, Nav::Down);
             assert!(!m.view(&p).rows.iter().any(|r| r.header && r.selected));
         }
-        let mut m = Menu::default();
-        m.nav(&mut p, Nav::Up);
         let v = m.view(&p);
-        assert!(v.rows.last().is_some_and(|r| r.selected), "up from the tabs goes to the last row");
-        assert!(v.more_above, "a long page scrolls");
+        assert!(v.rows.iter().any(|r| r.selected), "down stops at the last row");
+        let mut m = Menu::default();
+        m.nav(&mut p, Nav::Down);
+        assert_eq!((m.view(&p).page, m.view(&p).on_tabs), (1, true), "down on the sidebar is the next page");
+        m.nav(&mut p, Nav::Up);
+        m.nav(&mut p, Nav::Up);
+        assert_eq!(m.view(&p).page, pages().len() - 1, "up from the first page wraps to the last");
+        m.nav(&mut p, Nav::Right);
+        assert!(!m.view(&p).on_tabs, "right goes into the page");
+        m.nav(&mut p, Nav::Up);
+        assert!(m.view(&p).on_tabs, "up from the first row is the sidebar again");
+    }
+
+    #[test]
+    fn no_page_ever_scrolls() {
+        let mut p = Profile::default();
+        let mut m = Menu::default();
+        m.set_devices(vec!["wheel".into(), "pedals".into(), "shifter".into(), "pad".into()]);
+        for (i, (name, items)) in pages().iter().enumerate() {
+            let extra = if i == DEVICES_PAGE { 4 } else { 0 };
+            assert!(items.len() + extra <= VISIBLE, "{name}: {} rows", items.len() + extra);
+        }
+        // and walking every row of every page never scrolls
+        for page in 0..pages().len() {
+            m.go_page(page);
+            m.nav(&mut p, Nav::Right);
+            for _ in 0..20 {
+                let v = m.view(&p);
+                assert!(!v.more_above && !v.more_below, "page {page} scrolled");
+                m.nav(&mut p, Nav::Down);
+            }
+        }
+    }
+
+    #[test]
+    fn clicks_select_flip_and_set() {
+        let mut p = Profile::default();
+        let mut m = Menu::default();
+        let items = &pages()[0].1;
+        let ffb = items.iter().position(|i| i.label == "Force feedback").unwrap();
+        assert!(m.click(&mut p, ffb, None).changed);
+        assert!(!p.settings.ffb, "a click flips a switch");
+        let strength = items.iter().rposition(|i| i.label == "Strength").unwrap();
+        assert!(m.click(&mut p, strength, Some(0.8)).changed);
+        assert_eq!(p.settings.ffb_strength, 80, "a click on the bar sets the value there");
+        assert!(m.view(&p).rows.iter().any(|r| r.selected && r.label == "Strength"));
+        m.go_page(2);
+        assert_eq!((m.view(&p).page, m.view(&p).on_tabs), (2, true));
     }
 
     #[test]
@@ -656,18 +861,44 @@ mod tests {
     }
 
     #[test]
-    fn the_force_page_is_slim_and_values_read_well() {
+    fn the_force_page_is_short_and_values_read_well() {
         let mut p = Profile::default();
         let mut m = Menu::default();
-        go_to(&mut m, &mut p, 0, "Damper at speed");
-        assert_eq!(value(&mut m, &p, "Damper at speed"), "20%");
+        go_to(&mut m, &mut p, 0, "Wheelbase maximum torque");
+        assert_eq!(value(&mut m, &p, "Wheelbase maximum torque"), "4.0 Nm");
         m.nav(&mut p, Nav::Left);
-        assert_eq!(p.settings.ffb_damper_min, 15);
+        assert_eq!(p.settings.v3_wheelbase_nm10, 39);
         assert!(!m.view(&p).help.is_empty());
-        let labels: Vec<String> = pages()[0].1.iter().map(|i| i.label.to_string()).collect();
-        for gone in ["Prediction", "Response curve", "Smoothing", "Rate limit", "Anti-deadzone", "Centre spring", "Tyres from the game"] {
-            assert!(!labels.iter().any(|l| l == gone), "{gone} is still on the page");
+        let rows = pages()[0].1.iter().filter(|i| selectable(&i.kind)).count();
+        assert!(rows <= 14, "{rows} rows on the force feedback page");
+        let all: Vec<&str> = pages().iter().flat_map(|(_, items)| items.iter().map(|i| i.label)).collect();
+        for gone in ["Force feedback model", "SAT strength", "Damper at speed", "Tyre build-up", "Prediction", "Smoothing"] {
+            assert!(!all.contains(&gone), "{gone} is still in the menu");
         }
+    }
+
+    #[test]
+    fn the_tuning_guide_answers_what_is_happening() {
+        let mut p = Profile::default();
+        let mut m = Menu::default();
+        go_to(&mut m, &mut p, 5, "Lively or twitchy at speed");
+        assert!(m.view(&p).help.contains("Damping"), "{}", m.view(&p).help);
+        assert!(!m.nav(&mut p, Nav::Right).changed, "a guide entry changes nothing");
+    }
+
+    #[test]
+    fn this_car_has_its_own_range() {
+        let mut p = Profile::default();
+        let mut m = Menu::default();
+        m.set_car(0x0bba_2261);
+        go_to(&mut m, &mut p, 2, "Range in this car");
+        assert_eq!(value(&mut m, &p, "Range in this car"), "as all cars (630 deg)");
+        assert!(m.view(&p).help.contains("315 deg each way"), "{}", m.view(&p).help);
+        m.nav(&mut p, Nav::Right);
+        assert_eq!(p.car(0x0bba_2261).range, 660);
+        m.nav(&mut p, Nav::Left);
+        m.nav(&mut p, Nav::Left);
+        assert_eq!(p.car(0x0bba_2261).range, 600);
     }
 
     #[test]
@@ -694,24 +925,17 @@ mod tests {
         go_to(&mut m, &mut p, DEVICES_PAGE, "Set up pedals");
         assert_eq!(m.nav(&mut p, Nav::Select).action, Some(Action::SetupPedals));
         assert_eq!(m.nav(&mut p, Nav::Right).action, None, "only A starts an action");
-        for _ in 0..20 {
-            m.nav(&mut p, Nav::Down);
-        }
-        let mut all = Vec::new();
-        m.sel = Some(0);
-        m.top = 0;
-        for _ in 0..30 {
-            all.extend(m.view(&p).rows.into_iter().map(|r| r.label));
-            m.nav(&mut p, Nav::Down);
-        }
-        assert!(all.iter().any(|l| l == "Gudsen R3"));
+        // the devices have a page of their own (0.24.4)
+        m.go_page(DEVICES_PAGE);
+        let all: Vec<String> = m.view(&p).rows.into_iter().map(|r| r.label).collect();
+        assert!(all.iter().any(|l| l == "Gudsen R3"), "{all:?}");
     }
 
     #[test]
     fn pad_buttons_cycle_by_name() {
         let mut p = Profile::default();
         let mut m = Menu::default();
-        go_to(&mut m, &mut p, 3, "Pad: shift up");
+        go_to(&mut m, &mut p, 4, "Pad: shift up");
         assert_eq!(value(&mut m, &p, "Pad: shift up"), "B");
         m.nav(&mut p, Nav::Right);
         assert_eq!(p.settings.pad_shift_up, "X");
@@ -724,7 +948,7 @@ mod tests {
         let mut p = Profile::default();
         let mut m = Menu::default();
         m.set_lock(40.0);
-        go_to(&mut m, &mut p, 1, "Steering ratio");
+        go_to(&mut m, &mut p, 2, "Steering ratio");
         let help = m.view(&p).help;
         assert!(help.contains("360 deg each way") && help.contains("720 lock to lock"), "{help}");
     }
@@ -746,7 +970,7 @@ mod tests {
         assert_eq!(p.strength_and_ratio(banshee), (1.05, 9));
         m.nav(&mut p, Nav::Left);
         assert!(p.cars.is_empty(), "back on the defaults: forgotten");
-        go_to(&mut m, &mut p, 0, "Steering ratio in this car");
+        go_to(&mut m, &mut p, 2, "Steering ratio in this car");
         assert_eq!(value(&mut m, &p, "Steering ratio in this car"), "as all cars (9:1)");
         m.nav(&mut p, Nav::Right);
         assert_eq!(p.car(banshee).steer_ratio, 10, "from the overall ratio, one up");
@@ -758,7 +982,7 @@ mod tests {
         }
         assert_eq!(p.car(banshee).steer_ratio, 0, "below 4:1 is back to the overall ratio");
         assert!(p.cars.is_empty());
-        go_to(&mut m, &mut p, 0, "Steering lock in this car");
+        go_to(&mut m, &mut p, 2, "Steering lock in this car");
         assert_eq!(value(&mut m, &p, "Steering lock in this car"), "stock");
         m.nav(&mut p, Nav::Right);
         assert_eq!(p.car(banshee).lock_pct, 110);
@@ -776,16 +1000,16 @@ mod tests {
     }
 
     #[test]
-    fn the_theme_cycles_through_the_five() {
+    fn the_theme_cycles_through_the_six() {
         let mut p = Profile::default();
         let mut m = Menu::default();
-        go_to(&mut m, &mut p, 3, "Menu theme");
-        assert_eq!(value(&mut m, &p, "Menu theme"), "Vice dusk");
+        go_to(&mut m, &mut p, 4, "Menu theme");
+        assert_eq!(value(&mut m, &p, "Menu theme"), "Blade");
         m.nav(&mut p, Nav::Left);
         assert_eq!(value(&mut m, &p, "Menu theme"), "Sunset strip");
         m.nav(&mut p, Nav::Right);
         m.nav(&mut p, Nav::Right);
-        assert_eq!((p.settings.theme, value(&mut m, &p, "Menu theme").as_str()), (1, "Outrun"));
+        assert_eq!((p.settings.theme, value(&mut m, &p, "Menu theme").as_str()), (0, "Vice dusk"));
     }
 
     #[test]

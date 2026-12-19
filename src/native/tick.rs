@@ -46,6 +46,9 @@ pub static BRAKE_KEY: AtomicBool = AtomicBool::new(false);
 /// steer, throttle, brake, handbrake as f32 bits, and when they were last published.
 pub static CTRL: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 pub static CTRL_STAMP: AtomicU64 = AtomicU64::new(0);
+/// The speed limiter or cruise is shaping the pedals (0.23.0): the throttle is written even at zero, so the pad's
+/// own trigger cannot get past a closed cap, and a held brake is written.
+pub static CRUISE_OWNS: AtomicBool = AtomicBool::new(false);
 
 /// The steering value we last sent (left +, f32 bits).
 pub static SENT_STEER: AtomicU32 = AtomicU32::new(0);
@@ -286,6 +289,12 @@ unsafe fn direct(now: u64, veh: [u64; 2]) {
     super::steer::WHEEL_VALID.store(true, Relaxed);
     // While the hook carries the wheel, the mod writes no steering of its own (the game would add the two).
     let mut wanted = wanted;
+    if CRUISE_OWNS.load(Relaxed) && brake.speed > 1.0 {
+        wanted.throttle = Some(c(1).max(0.0));
+        if c(2) > 0.0 {
+            wanted.brake = Some(c(2));
+        }
+    }
     if super::steer::carrying(now) {
         wanted.steer = None;
     }

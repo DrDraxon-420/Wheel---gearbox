@@ -125,6 +125,40 @@ pub struct ButtonBinding {
     pub to: PadButton,
 }
 
+/// A wheel button for one of the mod's own functions (0.23.1): `what` is a [`Hotkey`] number.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HotkeyButton {
+    pub device: DeviceKey,
+    pub button: u8,
+    pub what: u8,
+}
+
+/// The wheel hotkeys (0.23.1).
+pub mod hotkey {
+    pub const WHEEL: u8 = 1;
+    pub const SPEED_MODE: u8 = 2;
+    pub const LIMIT_UP: u8 = 3;
+    pub const LIMIT_DOWN: u8 = 4;
+    pub const ALL: [u8; 4] = [WHEEL, SPEED_MODE, LIMIT_UP, LIMIT_DOWN];
+    pub fn name(what: u8) -> &'static str {
+        match what {
+            WHEEL => "Wheel on / off",
+            SPEED_MODE => "Speed limit: off / limiter / cruise",
+            LIMIT_UP => "Limit +5 mph",
+            LIMIT_DOWN => "Limit -5 mph",
+            _ => "?",
+        }
+    }
+}
+
+/// One H-shifter button (0.22.0): `gear` 1..=7, -1 reverse, 0 the shift-mode button.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GearButton {
+    pub device: DeviceKey,
+    pub button: u8,
+    pub gear: i8,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -268,6 +302,20 @@ pub struct Settings {
     /// Suspension (his legacy effect, 0 by default) and its smoothing time (hundredths s).
     pub v3_suspension: u32,
     pub v3_suspension_time: u32,
+    /// Smoothing of the game-driven forces (0.22.1), milliseconds; 0 = none.
+    pub v3_smooth_ms: u32,
+    /// The H-shifter (0.22.0): 0 off (paddles), 1 no clutch needed, 2 clutch needed. Only with gears set up.
+    pub h_shifter: u32,
+    /// The road's speed limit (0.23.0, DriveLab's): 0 off, 1 limiter (the throttle stops pulling at the limit),
+    /// 2 cruise (also holds the limit after the gas; brake or handbrake cancels).
+    pub speed_limit: u32,
+    /// Over or under the road's limit (0.23.1): index into -30..+30 mph in 5s (6 = the limit itself).
+    pub limit_offset: u32,
+    /// Cruise: how quickly a held speed climbs and falls, hundredths of m/s² (DriveLab: 1.50 and 2.00).
+    pub cruise_accel: u32,
+    pub cruise_decel: u32,
+    /// The keyboard key that switches the wheel off for a controller and back (0.23.1).
+    pub key_wheel: String,
     /// Heavier cars, heavier wheel: how much the car's real mass sets the force, percent (0.18.2).
     pub ffb_mass: u32,
     /// Degrees of rotation set in the wheel's software (Pit House): lock to lock.
@@ -308,6 +356,9 @@ pub struct Settings {
     /// Experiments: map the wheel objects (never on at start).
     #[serde(default)]
     pub map_wheels: bool,
+    /// Experiments: log what each tyre is standing on (0.24.0; never on at start).
+    #[serde(default)]
+    pub probe_surface: bool,
     /// Opens the tuning menu over the game.
     pub key_menu: String,
 }
@@ -395,15 +446,22 @@ impl Default for Settings {
             v3_scrub_zero10: 20,
             v3_suspension: 0,
             v3_suspension_time: 10,
+            v3_smooth_ms: 20,
+            h_shifter: 1,
+            speed_limit: 0,
+            limit_offset: 6,
+            cruise_accel: 150,
+            cruise_decel: 200,
+            key_wheel: "F8".into(),
             ffb_mass: 50,
-            theme: 0,
+            theme: 5,
             gauge_style: 0,
             wheel_rotation: 900,
             steer_one_to_one: false,
             steer_ratio: 9,
             soft_lock: true,
             steer_ranges: true,
-            steer_range_car: 720,
+            steer_range_car: 630,
             steer_range_bike: 180,
             steer_range_boat: 360,
             key_menu: "F5".into(),
@@ -416,12 +474,13 @@ impl Default for Settings {
 
             raw_steering: true,
             map_wheels: false,
+            probe_surface: false,
         }
     }
 }
 
 /// Written into saved profiles; older numbers get `migrate`d on load.
-pub const PROFILE_VERSION: u32 = 13;
+pub const PROFILE_VERSION: u32 = 16;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -431,6 +490,12 @@ pub struct Profile {
     pub buttons: Vec<ButtonBinding>,
     /// Buttons on foot, when they should differ from the car's (empty: the same as `buttons`).
     pub buttons_foot: Vec<ButtonBinding>,
+    /// The H-shifter's gear buttons and the shift-mode button (0.22.0).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shifter: Vec<GearButton>,
+    /// Wheel buttons for the mod's own functions (0.23.1).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hotkeys: Vec<HotkeyButton>,
     pub settings: Settings,
     /// Settings for one car (0.17.1), by the model's name hash. Only cars changed from the defaults are kept.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -449,17 +514,20 @@ pub struct CarTune {
     pub steer_ratio: u32,
     /// The car's steering lock as a share of its stock lock, percent (0 = stock; 0.18.0).
     pub lock_pct: u32,
+    /// Rim rotation for full steering in this car, lock to lock, degrees (0 = the Steering page's; 0.21.1).
+    #[serde(default)]
+    pub range: u32,
 }
 
 impl Default for CarTune {
     fn default() -> Self {
-        CarTune { name: String::new(), force: 100, steer_ratio: 0, lock_pct: 0 }
+        CarTune { name: String::new(), force: 100, steer_ratio: 0, lock_pct: 0, range: 0 }
     }
 }
 
 impl CarTune {
     pub fn is_default(&self) -> bool {
-        self.force == 100 && self.steer_ratio == 0 && matches!(self.lock_pct, 0 | 100)
+        self.force == 100 && self.steer_ratio == 0 && matches!(self.lock_pct, 0 | 100) && self.range == 0
     }
 }
 
@@ -497,11 +565,28 @@ impl Profile {
         profile.migrate();
         // Experiments never start by themselves: a switch left on (a crash, a hunt cut short) is off again.
         profile.settings.map_wheels = false;
+        profile.settings.probe_surface = false;
         Ok(profile)
     }
 
     /// Brings settings written by an older version up to date.
     fn migrate(&mut self) {
+        // 0.24.0: the new menu look (Blade) once for everyone; the old themes stay in Display.
+        if self.version < 16 {
+            self.settings.theme = 5;
+        }
+        // 0.22.1: suspension force left the menu in 0.21.1, so a profile that had it on could not turn it off: back
+        // to ikt's default (0). Smoothing comes in at its default (20 ms) through the missing field.
+        if self.version < 15 {
+            self.settings.v3_suspension = 0;
+        }
+        // 0.21.1: the car range 630 (540-720 tested best; 720 was the default), and the menu has only the V3 model.
+        if self.version < 14 {
+            if self.settings.steer_range_car == 720 {
+                self.settings.steer_range_car = 630;
+            }
+            self.settings.ffb_model = 0;
+        }
         // 0.21.0: surface and collision were too strong at 100% (testing); 50% where still unchanged.
         if self.version < 13 {
             for v in [&mut self.settings.ffb_road, &mut self.settings.v3_collision] {
@@ -750,5 +835,18 @@ mod tests {
         assert!(p.is_empty());
         assert!(p.settings.merge_with_pad);
         assert_eq!(p.settings.poll_hz, 125);
+    }
+
+    #[test]
+    fn a_0_22_0_profile_loses_the_delay_fill_and_hidden_suspension() {
+        // a v14 profile as saved by 0.22.0: the delay fill (gone) and suspension on (no longer in the menu)
+        let text = r#"{"version": 14, "settings": {"v3_delay_fill": 100, "v3_suspension": 100, "v3_viscous": 10}}"#;
+        let path = std::env::temp_dir().join(format!("wg-profile-test-{}.json", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        let p = Profile::load(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(p.settings.v3_suspension, 0);
+        assert_eq!(p.settings.v3_smooth_ms, 20);
+        assert_eq!(p.settings.v3_viscous, 10, "the user's own damping stays");
     }
 }

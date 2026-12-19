@@ -71,6 +71,15 @@ pub struct Tyres {
     pub total_load: f32,
     /// The two front tyres' sideways forces, newtons, right-positive (the game's, 0.20.1; None when not read).
     pub front_fy: Option<[f32; 2]>,
+    /// The ground under the front tyres, from the game's wheel data (0.24.2; None when not read): how rough it is,
+    /// 0 on smooth road to about 1 on the roughest ground seen, and the grip the ground gives (1 on road).
+    pub surface: Option<Surface>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Surface {
+    pub rough: f32,
+    pub grip: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -646,7 +655,7 @@ pub struct Forces {
 
 const FULL: f32 = 32767.0;
 /// Changes smaller than this (a share of full scale) are not worth another USB message.
-const MIN_CHANGE: f32 = 0.006;
+const MIN_CHANGE: f32 = 0.003;
 /// Even without changes, send the state at least this often.
 const REFRESH: Duration = Duration::from_millis(250);
 /// At most this often.

@@ -1,4 +1,4 @@
-# Wheel + Gearbox 0.21.0 (Update 2)
+# Wheel + Gearbox 0.25.0
 
 Sim wheel support for GTA VI on jaxe (Xbox Series build 1.0.2.1): force feedback from the car's own tyres, a manual
 gearbox (jackonick's Manual 6, built in) with paddles and a clutch pedal, 1:1 steering, and a gear / rpm / speed gauge.
@@ -34,7 +34,18 @@ manual; hold View and press Start for the menu.
   countersteering by itself.
 - **Manual gearbox.** Paddles shift directly (no weapon wheel), the clutch pedal goes straight to the gearbox, and
   the mod knows your car's gearbox from the car itself, so parked cars nearby never confuse it.
-- **Steering range per vehicle** (ikt's soft-lock approach): a car turns to full lock over 720 degrees of rim, a bike over 180,
+- **Speed limiter and cruise** (DriveLab's, Gearbox & cruise: Speed limit). The limit of the road you are on, the
+  one traffic follows, read from the game's own road table. Limiter: your throttle stops pulling at the limit; it
+  never presses gas for you. Cruise: use the gas, let go, and the car holds the limit; brake or handbrake cancels, gas
+  again resumes. Cruise keeps about two seconds behind slower traffic, stops behind stopped cars and pulls away with
+  them. Works with the wheel's pedals (direct inputs). It does not see red lights or people: be ready to brake.
+- **H-shifter.** Controls page, "Set up H-shifter": put the shifter in each gear when asked (1st to 7th, then R;
+  Space skips a gear you do not have), then press a button for the shift mode, or skip. In manual the shifter picks
+  the gear; no gear is neutral, where the engine still revs and the car rolls. "H-shifter" on the Gearbox page: no
+  clutch needed, or clutch needed (a gear only goes in with the clutch down; without it the car stays in neutral).
+  The shift mode button cycles automatic, H-shifter, H-shifter with clutch. A gear the car does not have (7th in a
+  6-speed) is neutral.
+- **Steering range per vehicle** (ikt's soft-lock approach): a car turns to full lock over 630 degrees of rim (any car, whatever its lock), a bike over 180,
   a boat over 360, with a soft lock past it. Set your wheel itself wider (e.g. 900).
 - **1:1 steering and soft lock** (optional): the rim turns the front wheels by the car's own ratio, with a wall of
   force where its steering lock ends.
@@ -43,27 +54,35 @@ manual; hold View and press Start for the menu.
 - **Gauge:** four styles (full: gear, manual / automatic, rpm, speed, rev lights; compact; speed only; rev strip),
   anywhere on screen at any size, or off (F2). Five 80s synth themes for the menu and gauge:
   Vice dusk, Outrun, Miami nights, Laser grid, Sunset strip.
-- **On foot:** the pedals walk and the wheel turns you, if you like (Gearbox & display page).
+- **On foot:** the pedals walk and the wheel turns you, if you like (Display page).
 
 ## The menu (F5)
 
-Opens over the left of the game. Arrows (or the wheel's hat) move and change, Enter (or A) switches, F5 closes. You can
-tune while driving; changes save by themselves. The bar at the bottom shows the force being played (red = clipping).
+Opens over the left of the game. The pages run down a sidebar: up / down picks a page, right or A goes into it, left /
+right change a setting, A switches; the mouse works too (click, drag a slider, wheel to move). F5 closes. No page
+scrolls. You can tune while driving; changes save by themselves. The bar at the bottom shows the force being played
+(red = clipping).
 
-- **Force feedback** (organised after ikt's FFB v3 settings, so his tuning advice carries over): model; wheelbase maximum torque, strength, lateral acceleration
-  at full force, SAT strength; **This car** (its own force, steering lock and ratio); understeer; wheel load; mechanical
-  steering resistance; viscous rack damping; stationary tyre scrub; suspension; collision and surface. The previous
-  model's settings are under Advanced.
-- **Steering**: direct inputs, raw steering, wheel rotation, steering range per vehicle (car, bike, boat), 1:1 steering
-  and ratio, soft lock, sensitivity.
-- **Controls**: set up everything or one part, invert an axis, reverse force direction, connected devices.
-- **Gearbox & display**: paddles, start in manual, clutch bite point, controller buttons, menu theme, gauge (style, place, size), km/h,
-  on foot.
-- **Experiments**: insane reverse (the brake throws the car into reverse at any speed), and a research tool.
+- **Force feedback**: on/off; **Strength** (wheelbase maximum torque, strength, tyre force); **This car** (its own
+  force); **Feel** (road feel, weight transfer, damping, steering friction, surface, collisions, tyre scrub).
+- **FFB tuning**: after ikt's FFB v3 settings: understeer fade, frame smoothing, wheel-load bands, damping cap and
+  friction speeds.
+- **Parked feel**: tyre scrub when parked or crawling.
+- **Steering**: direct inputs, raw steering, brake via pad, wheel rotation, steering range per vehicle (car, bike,
+  boat), soft lock.
+- **Ratio & this car**: 1:1 steering and ratio, sensitivity, and this car's own range, lock and ratio.
+- **Controls**: set up everything or one part (steering, pedals, paddles, rim buttons, wheel hotkeys, H-shifter),
+  invert an axis, reverse force direction.
+- **Devices**: what is connected.
+- **Gearbox & cruise**: paddles, start in manual, H-shifter, clutch bite point, controller buttons, speed limit and
+  cruise.
+- **Display**: menu theme, gauge (style, place, size), km/h, on foot.
+- **Tuning guide**: pick what is happening (too heavy, lively at speed, numb, buzzy, goes light in slides...) and it
+  says which settings to change.
+- **Experiments**: insane reverse, and research tools that only write to the log.
 
-**First:** set **Wheelbase maximum torque** to your wheelbase's rated torque (Moza R3 3.9, R5 5.5, CSL DD 8...).
-**Too heavy or too light:** **Lateral acceleration at full force** (higher = lighter; 15 by default) or **Force feedback
-strength**. **Too busy:** lower **Middle strength** under Wheel load, or Surface / Collision.
+**First:** set **Wheelbase maximum torque** to your wheelbase's rated torque (Moza R3 3.9, R5 5.5, CSL DD 8...), then
+see the **Tuning guide** page.
 
 ## Hotkeys
 
@@ -109,7 +128,10 @@ button, `wheel-setup ffb` plays test forces (it needs `SDL3.dll` beside it).
   research from his Manual Transmission mod for GTA V, based on his published notes, his settings' descriptions and
   defaults, and telemetry from his mod. None of his code is used; the model's design is his work. If you drive GTA V
   with a wheel, use his mod.
-- **DriveLab** (MIT licence, codefloe.com/eswrg1243124srg/DriveLab): the car map, the game's component registry and the wheel, engine and transmission offsets the mod reads through it, the car names, the pause flag and the lock-up / wheelspin classifier (their research and data, reimplemented in Rust).
+- **MirachWhale**: the H-shifter setup (teach each gear, no gear = neutral, a shift mode button), from how their own
+  mod does it, and testing on a Logitech RS50.
+- **DriveLab** (MIT licence, codefloe.com/eswrg1243124srg/DriveLab): the speed limiter and cruise control (0.6.3's
+  road table reader and controller, ported to Rust), the car map, the game's component registry and the wheel, engine and transmission offsets the mod reads through it, the car names, the pause flag and the lock-up / wheelspin classifier (their research and data, reimplemented in Rust).
 
 GPL-3.0-or-later (see LICENSE), like the work it builds on. Whoever passes the DLL on passes the source with it:
 `make-release.ps1` puts it in the zip.

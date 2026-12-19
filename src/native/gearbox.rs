@@ -691,7 +691,10 @@ unsafe fn update_entered_body(regs: *mut Regs) {
         SHOWN_RPM.store((revs_now * 9.549_297).max(0.0) as u32, Relaxed);
         // The layer's gauge ([`set_reading_sink`]): in manual and automatic alike, only while the player sits
         // in a vehicle.
-        let raw_gear = if b.reverse >= 0 && b.engaged == b.reverse {
+        let h_neutral = h_active() && (H_GEAR.load(Relaxed) == H_NEUTRAL || H_BEYOND.load(Relaxed));
+        let raw_gear = if h_neutral {
+            0
+        } else if b.reverse >= 0 && b.engaged == b.reverse {
             -1
         } else if b.engaged < b.first {
             0
@@ -731,6 +734,36 @@ unsafe fn update_entered_body(regs: *mut Regs) {
         let share = revs_now * r / now_ratio / redline;
         (share.is_finite() && r > 0.0).then_some(share)
     };
+    if h_active() {
+        // The H-shifter: its gear held, both limits on it (reverse included); neutral or a gear the car lacks keeps
+        // the last gear's limits with the clutch open (see clutch_in), so the engine revs freely.
+        let h = H_GEAR.load(Relaxed);
+        let limits = if h == H_NEUTRAL { None } else { h_limits(&b, h) };
+        let beyond = h != H_NEUTRAL && limits.is_none();
+        if H_BEYOND.swap(beyond, Relaxed) != beyond && beyond {
+            log::line(format!("gearbox: this car has no {} (neutral)", if h == -1 { "reverse".to_string() } else { format!("gear {h}") }));
+        }
+        let (highest, lowest) = match limits {
+            Some(l) => {
+                HELD.store(l.0, Relaxed);
+                l
+            }
+            None => {
+                let held = HELD.load(Relaxed);
+                let g = if held >= 0 && held <= b.top() { held } else { b.engaged };
+                (g, g)
+            }
+        };
+        PENDING.store(0, Relaxed);
+        UNDER_WAY.with(|u| u.borrow_mut().push((regs.ret, gb, b.highest, b.lowest)));
+        // SAFETY: the player's gearbox during its update; restored on return.
+        unsafe {
+            wr(gb, HIGHEST, highest);
+            wr(gb, LOWEST, lowest);
+        }
+        regs.ret = AFTER.load(Relaxed) as u64;
+        return;
+    }
     // Only when the numbers look like an engine turning in a forward gear.
     let trusted = now_ratio > 0.0 && redline > idle && idle > 0.0 && revs_now >= 0.0 && revs_now <= 1.5 * redline;
     // Stopped with the brake held on: the driver wants to back up. Manual 6 only let reverse in from first, so in a
@@ -755,7 +788,9 @@ unsafe fn update_entered_body(regs: *mut Regs) {
         log::line("gearbox: stopped with the brake held: first, so reverse is next");
     }
     let pending = PENDING.swap(0, Relaxed);
-    let (gear, refused) = decide(&b, HELD.load(Relaxed), pending, |g| if trusted { revs(g) } else { None });
+    // with wheelspin the revs run ahead of the road: a downshift is judged at the revs the road speed gives (0.23.2)
+    let grip = super::carmap::driven_grip();
+    let (gear, refused) = decide(&b, HELD.load(Relaxed), pending, |g| if trusted { revs(g).map(|r| r * grip) } else { None });
     if refused > 0 {
         REFUSED_AT.store(now.max(1), Relaxed);
         log::line(format!("gearbox: downshift to {} refused (over-rev)", gear));
@@ -920,9 +955,60 @@ static WHEEL_THROTTLE: AtomicU32 = AtomicU32::new(0);
 /// Whether the hook is in.
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
-/// The clutch is in: the controller's clutch button, or the wheel's pedal in manual.
+/// The clutch is in: the controller's clutch button, or the wheel's pedal in manual; and the H-shifter in neutral
+/// (or in a gear the car does not have): no drive to the wheels, the engine free to rev.
 fn clutch_in() -> bool {
-    CLUTCH.load(Relaxed) || (WHEEL_CLUTCH.load(Relaxed) && MANUAL.load(Relaxed) && driving())
+    CLUTCH.load(Relaxed)
+        || (WHEEL_CLUTCH.load(Relaxed) && MANUAL.load(Relaxed) && driving())
+        || (h_active() && driving() && (H_GEAR.load(Relaxed) == H_NEUTRAL || H_BEYOND.load(Relaxed)))
+}
+
+/// The clutch pedal or button, as pressed (for the H-shifter's clutch rule).
+pub fn clutch_pressed() -> bool {
+    CLUTCH.load(Relaxed) || WHEEL_CLUTCH.load(Relaxed)
+}
+
+/// The H-shifter (0.22.0): 0 off, 1 no clutch needed, 2 clutch needed (set only with gears set up).
+static H_MODE: AtomicU32 = AtomicU32::new(0);
+/// The gear the shifter has in: 1.., -1 reverse, or neutral.
+static H_GEAR: AtomicI32 = AtomicI32::new(H_NEUTRAL);
+const H_NEUTRAL: i32 = i32::MIN;
+/// The shifter is in a gear this car does not have (7th in a 6-speed, R without one): neutral.
+static H_BEYOND: AtomicBool = AtomicBool::new(false);
+
+pub fn set_h_mode(mode: u32) {
+    if H_MODE.swap(mode, Relaxed) != mode {
+        HELD.store(-1, Relaxed);
+        PENDING.store(0, Relaxed);
+    }
+}
+
+pub fn h_mode() -> u32 {
+    H_MODE.load(Relaxed)
+}
+
+/// Where the shifter has a gear in (None: neutral).
+pub fn set_h_gear(gear: Option<i8>) {
+    H_GEAR.store(gear.map_or(H_NEUTRAL, i32::from), Relaxed);
+}
+
+/// Manual with the H-shifter picking the gear.
+fn h_active() -> bool {
+    MANUAL.load(Relaxed) && H_MODE.load(Relaxed) > 0
+}
+
+/// The limits that hold the shifter's gear (highest, lowest), or None for neutral (the car has no such gear). `h` is
+/// 1.. forward or -1 reverse. Forward gears stay inside what the game allows (it may allow only first at a crawl).
+fn h_limits(b: &Box_, h: i32) -> Option<(i32, i32)> {
+    if h == -1 {
+        return (b.reverse >= 0 && b.reverse < b.first).then_some((b.reverse, b.reverse));
+    }
+    let g = b.first + h - 1;
+    if h < 1 || g > b.top() {
+        return None;
+    }
+    let g = g.clamp(b.lowest.max(b.first), b.highest.max(b.first));
+    Some((g, g))
 }
 
 /// The gear the display shows: a change only once it has held for 150 ms (at a standstill the game flips between
@@ -946,9 +1032,10 @@ static DISPLAY_GEAR: AtomicI32 = AtomicI32::new(i32::MIN);
 static DISPLAY_PENDING: AtomicI32 = AtomicI32::new(i32::MIN);
 static DISPLAY_SINCE: AtomicU64 = AtomicU64::new(0);
 
-/// A shift from the wheel's paddles: +1 up, -1 down. Only in manual while driving.
+/// A shift from the wheel's paddles: +1 up, -1 down. Only in manual while driving, and not while the H-shifter
+/// picks the gear.
 pub fn shift(dir: i32) {
-    if MANUAL.load(Relaxed) && driving() {
+    if MANUAL.load(Relaxed) && driving() && !h_active() {
         PENDING.fetch_add(dir.signum(), Relaxed);
     }
 }
@@ -1052,6 +1139,23 @@ mod tests {
     fn gearbox() -> Box_ {
         // Reverse at 0, first at 1, six forward gears (0..=6).
         Box_ { engaged: 2, wanted: 2, gears: 7, highest: 6, lowest: 0, reverse: 0, first: 1 }
+    }
+
+    #[test]
+    fn the_h_shifter_holds_its_gear_and_reverse() {
+        let b = gearbox();
+        assert_eq!(h_limits(&b, 1), Some((1, 1)));
+        assert_eq!(h_limits(&b, 4), Some((4, 4)));
+        assert_eq!(h_limits(&b, 6), Some((6, 6)));
+        // a 6-speed has no 7th: neutral
+        assert_eq!(h_limits(&b, 7), None);
+        assert_eq!(h_limits(&b, -1), Some((0, 0)));
+        // the game allowing only first at a crawl: 3rd is held as first
+        let crawl = Box_ { highest: 1, lowest: 0, ..b };
+        assert_eq!(h_limits(&crawl, 3), Some((1, 1)));
+        // no reverse in the box: neutral
+        let no_r = Box_ { reverse: -1, ..b };
+        assert_eq!(h_limits(&no_r, -1), None);
     }
 
     fn fresh() -> PadSide {

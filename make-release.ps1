@@ -21,6 +21,7 @@ New-Item -ItemType Directory -Path $stage | Out-Null
 Copy-Item 'target\release\wheel_gearbox.dll' $stage
 if (Test-Path 'target\release\wheel-setup.exe') { Copy-Item 'target\release\wheel-setup.exe' $stage }
 Copy-Item README.md, NOTES.md, CHANGELOG.md, LICENSE $stage
+Copy-Item licenses -Destination $stage -Recurse
 
 # The source, as it was built.
 $src = Join-Path $stage 'source'
