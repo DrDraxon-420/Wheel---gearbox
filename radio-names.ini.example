@@ -1,0 +1,5 @@
+; Optional UTF-8 station name table for Wheel + Gearbox.
+; Save as mods\wheel_gearbox\radio-names.ini (without .example).
+; The log prints "radio catalog: index=... hash=... name=..." for actual game IDs.
+; Add exact display names for those IDs: eight_hex_digits=Exact name.
+; No guessed station names are included. Unknown stations show "Station NN".

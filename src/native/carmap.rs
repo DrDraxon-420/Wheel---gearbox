@@ -15,7 +15,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-use super::{fieldmap, image, log, overlay, tick};
+use super::{image, log, tick};
 
 /// The registry's lookup code (DriveLab: at 0x50572A0, and again at 0x5056860, in its image). From its start, the
 /// instructions reading the table width, the mapping and the arrays (7 bytes each, displacement at +3).
@@ -215,144 +215,6 @@ impl GripMeter {
             return None;
         }
         Some((at as f32 + 0.5).to_radians())
-    }
-}
-
-/// One of the game's tyre types, as the 1.0.2.1 SDK names it (`_0xE2D1C022`): road and off-road performance
-/// (`_0x8D26DFF3` each), penalties, and the temperature and load figures.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct TyreData {
-    pub peak_slip_angle: f32,
-    pub peak_slip_ratio: f32,
-    pub adhesion_limit_angle: f32,
-    pub adhesion_limit_ratio: f32,
-    pub peak_force: f32,
-    pub sliding_force: f32,
-    pub long_friction: f32,
-    pub lat_friction: f32,
-    pub off_road_peak_slip_angle: f32,
-    pub optimum_temp: f32,
-}
-
-/// Reads a tyre type from 0xA8 bytes, only if every field is what such a block holds: the peak slip below the
-/// adhesion limit, the peak force above the sliding force, friction multipliers near 1, an off-road block of the
-/// same shape, a tyre temperature. Anything else is not tyre data.
-pub fn tyre_data(b: &[u8]) -> Option<TyreData> {
-    if b.len() < 0xA8 {
-        return None;
-    }
-    let f = |at: usize| f32_in(b, at);
-    let perf = |at: usize| -> Option<[f32; 8]> {
-        let mut v = [f(at), f(at + 4), f(at + 8), f(at + 12), f(at + 16), f(at + 20), f(at + 24), f(at + 28)];
-        // the angles in degrees (as handling files write them) are taken as well, in radians from here on
-        if (1.0..=45.0).contains(&v[0]) && (v[0]..=90.0).contains(&v[2]) {
-            v[0] = v[0].to_radians();
-            v[2] = v[2].to_radians();
-        }
-        let ok = v.iter().all(|x| x.is_finite())
-            && (0.01..=0.8).contains(&v[0])
-            && (0.01..=0.6).contains(&v[1])
-            && v[2] >= v[0] && v[2] <= 1.6
-            && v[3] >= v[1] && v[3] <= 3.0
-            && (0.3..=4.0).contains(&v[4])
-            && (0.1..=4.0).contains(&v[5])
-            && v[5] <= v[4] * 1.05
-            && (0.2..=3.0).contains(&v[6])
-            && (0.2..=3.0).contains(&v[7]);
-        ok.then_some(v)
-    };
-    let road = perf(0)?;
-    let off = perf(0x20)?;
-    let temp = f(0x70);
-    if !(0.0..=400.0).contains(&temp) || !(0.0..=1000.0).contains(&f(0x74)) {
-        return None;
-    }
-    Some(TyreData {
-        peak_slip_angle: road[0],
-        peak_slip_ratio: road[1],
-        adhesion_limit_angle: road[2],
-        adhesion_limit_ratio: road[3],
-        peak_force: road[4],
-        sliding_force: road[5],
-        long_friction: road[6],
-        lat_friction: road[7],
-        off_road_peak_slip_angle: off[0],
-        optimum_temp: temp,
-    })
-}
-
-fn heap_ptr(p: usize) -> bool {
-    (0x1_0000..0x7FFF_FFFE_FFFF).contains(&p) && p & 7 == 0
-}
-
-/// Tyre data reachable from `base` (`len` bytes): pointed at directly, or one step further through a pointer in a
-/// block it points at (0.18.9: the wheel object holds none directly). The path as offsets, and what was found.
-fn tyre_search(base: usize, len: usize) -> Vec<(Vec<usize>, usize, TyreData)> {
-    let Some(obj) = image::read(base, len) else { return Vec::new() };
-    let mut out = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for off in (0..len - 8).step_by(8) {
-        let p = u64_in(&obj, off) as usize;
-        if !heap_ptr(p) || !seen.insert(p) {
-            continue;
-        }
-        let Some(inner) = image::read(p, 0x200) else { continue };
-        if let Some(t) = tyre_data(&inner) {
-            out.push((vec![off], p, t));
-            continue;
-        }
-        for off2 in (0..0x200 - 8).step_by(8) {
-            let q = u64_in(&inner, off2) as usize;
-            if heap_ptr(q) && seen.insert(q) {
-                if let Some(t) = image::read(q, 0xA8).and_then(|b| tyre_data(&b)) {
-                    out.push((vec![off, off2], q, t));
-                }
-            }
-        }
-    }
-    out
-}
-
-fn find_tyres(wheels: Vec<usize>, set: Option<usize>) {
-    let started = Instant::now();
-    let path = |v: &[usize]| v.iter().map(|o| format!("+{o:#x}")).collect::<Vec<_>>().join(" -> ");
-    let fl = wheels.first().map(|&w| tyre_search(w, OBJ_LEN)).unwrap_or_default();
-    let fr = wheels.get(1).map(|&w| tyre_search(w, OBJ_LEN)).unwrap_or_default();
-    let mut lines: Vec<String> = Vec::new();
-    for (p, at, t) in &fl {
-        lines.push(format!(
-            "tyres: front-left wheel {} -> {at:#x}: peak slip angle {:.1} deg (ratio {:.2}), adhesion limit {:.1} deg, peak force {:.2}, sliding {:.2}, friction long {:.2} lat {:.2}, off-road peak {:.1} deg, optimum temp {:.0}",
-            path(p), t.peak_slip_angle.to_degrees(), t.peak_slip_ratio, t.adhesion_limit_angle.to_degrees(), t.peak_force, t.sliding_force, t.long_friction, t.lat_friction, t.off_road_peak_slip_angle.to_degrees(), t.optimum_temp
-        ));
-    }
-    // the same path from both front wheels: the tyre they drive on
-    let both = fl.iter().find(|(p, _, _)| fr.iter().any(|(p2, _, _)| p2 == p));
-    let from_modules = if both.is_none() {
-        set.map(|s| {
-            let h = image::read(s + 0x20, 0x10);
-            let (count, mods) = h.map_or((0, 0), |h| (u32_in(&h, 0) as usize, u64_in(&h, 8) as usize));
-            (0..count.min(64))
-                .filter_map(|i| image::read(mods + i * 8, 8).map(|b| u64_in(&b, 0) as usize))
-                .flat_map(|m| tyre_search(m, 0x140).into_iter().map(move |(p, at, t)| (m, p, at, t)))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    for (m, p, at, t) in &from_modules {
-        lines.push(format!("tyres: handling module at {m:#x} {} -> {at:#x}: peak slip angle {:.1} deg, adhesion limit {:.1} deg, peak force {:.2}, sliding {:.2}", path(p), t.peak_slip_angle.to_degrees(), t.adhesion_limit_angle.to_degrees(), t.peak_force, t.sliding_force));
-    }
-    let chosen = both.map(|(p, _, t)| (path(p), *t)).or_else(|| from_modules.first().map(|(_, p, _, t)| (format!("a handling module {}", path(p)), *t)));
-    match chosen {
-        Some((via, t)) => {
-            TYRE_PEAK.store(t.peak_slip_angle.to_bits(), Relaxed);
-            lines.push(format!("tyres: using the game's peak slip angle {:.1} deg (via {via}) for where the wheel goes light", t.peak_slip_angle.to_degrees()));
-        }
-        None => lines.push(format!("tyres: the game's tyre data was not found two pointers from the front wheels or the handling ({:.0} ms); the grip peak stays at the default", started.elapsed().as_secs_f64() * 1000.0)),
-    }
-    for l in lines {
-        log::line(l);
     }
 }
 
@@ -937,160 +799,21 @@ pub fn drivetrain(ent: usize) -> Result<Drivetrain, String> {
     Ok(Drivetrain { rpm: omega * to_rpm, redline: max * to_rpm, idle: idle * to_rpm, gear, gears })
 }
 
-/// The road under each tyre (0.24.1, read only). 0.24.0 read the surface pointer a community header puts at +0x110
-/// (and +0x290): it was null on every wheel for a whole drive in this build, though the contact word beside it
-/// worked. So this watches every 4-byte field of each wheel object (the first 0x1300 bytes) ten times a second while
-/// all four tyres are on the ground and the car moves, and every 30 s logs the fields that sat on a few values and
-/// switched between them now and then, with when each value first showed: the ground type should look like that,
-/// changing as you drive from road onto grass or dirt.
-pub struct SurfaceProbe {
-    car: usize,
-    last: Option<Instant>,
-    window: Option<Instant>,
-    /// Per wheel, per field: the values seen (value, readings, first seen s), the last value, switches; None once a
-    /// field has shown too many values to be a surface.
-    fields: Vec<Vec<Option<SurfaceField>>>,
-    readings: u32,
-}
-
-#[derive(Clone, Default)]
-struct SurfaceField {
-    values: Vec<(u32, u32, f32)>,
-    last: u32,
-    switches: u32,
-}
-
-const SURFACE_SPAN: usize = 0x1300;
-const SURFACE_MAX_VALUES: usize = 8;
-const SURFACE_MAX_SWITCHES: u32 = 40;
-
-impl Default for SurfaceProbe {
-    fn default() -> Self {
-        Self { car: 0, last: None, window: None, fields: Vec::new(), readings: 0 }
-    }
-}
-
-impl SurfaceProbe {
-    pub fn tick(&mut self, ent: usize, speed: f32) {
-        if ent == 0 {
-            return;
-        }
-        if self.last.is_some_and(|t| t.elapsed() < Duration::from_millis(100)) {
-            return;
-        }
-        self.last = Some(Instant::now());
-        if ent != self.car {
-            self.car = ent;
-            self.reset();
-            log::line("surface: watching every field of the four wheel objects for the ground type (Experiments); a summary every 30 s");
-        }
-        let Ok(ptrs) = wheel_ptrs(ent) else { return };
-        if ptrs.len() < 4 || speed.abs() < 1.0 {
-            return;
-        }
-        let mut blocks = Vec::with_capacity(4);
-        for &w in ptrs.iter().take(4) {
-            let Some(b) = image::read(w, SURFACE_SPAN) else { return };
-            if u32_in(&b, 0xA0) == 0 {
-                return; // a wheel off the ground: no reading
-            }
-            blocks.push(b);
-        }
-        let t = self.window.map_or(0.0, |w| w.elapsed().as_secs_f32());
-        for (wheel, b) in blocks.iter().enumerate() {
-            for (k, slot) in self.fields[wheel].iter_mut().enumerate() {
-                let Some(f) = slot else { continue };
-                let v = u32_in(b, k * 4);
-                if self.readings > 0 && v != f.last {
-                    f.switches += 1;
-                }
-                f.last = v;
-                match f.values.iter_mut().find(|x| x.0 == v) {
-                    Some(x) => x.1 += 1,
-                    None => f.values.push((v, 1, t)),
-                }
-                if f.values.len() > SURFACE_MAX_VALUES || f.switches > SURFACE_MAX_SWITCHES {
-                    *slot = None;
-                }
-            }
-        }
-        self.readings += 1;
-        if self.window.is_some_and(|w| w.elapsed() >= Duration::from_secs(30)) {
-            self.report();
-            self.reset();
-        }
-    }
-
-    fn reset(&mut self) {
-        self.fields = vec![vec![Some(SurfaceField::default()); SURFACE_SPAN / 4]; 4];
-        self.readings = 0;
-        self.window = Some(Instant::now());
-    }
-
-    fn report(&self) {
-        if self.readings < 20 {
-            log::line(format!("surface: only {} readings with all four tyres down and moving in 30 s", self.readings));
-            return;
-        }
-        let show = |f: &SurfaceField| {
-            f.values.iter().map(|(v, n, at)| format!("{v:#x}@{at:.0}s({n})")).collect::<Vec<_>>().join(" ")
-        };
-        let mut lines = Vec::new();
-        for k in 0..SURFACE_SPAN / 4 {
-            // a field that changed on at least two wheels, a few values, a few switches
-            let wheels: Vec<(usize, &SurfaceField)> =
-                (0..4).filter_map(|w| self.fields[w][k].as_ref().filter(|f| f.values.len() >= 2).map(|f| (w, f))).collect();
-            if wheels.len() < 2 {
-                continue;
-            }
-            let per: Vec<String> = wheels.iter().map(|(w, f)| format!("{} {}x [{}]", ["FL", "FR", "RL", "RR"][*w], f.switches, show(f))).collect();
-            lines.push(format!("+{:#x}: {}", k * 4, per.join("; ")));
-        }
-        log::line(format!("surface: 30 s, {} readings: {} fields switched between a few values on two or more wheels", self.readings, lines.len()));
-        for l in lines.iter().take(60) {
-            log::line(format!("surface {l}"));
-        }
-    }
-}
-
 /// The check, from the input loop: once per car the map is tried and the result logged, then a 30 s summary.
 #[derive(Default)]
 pub struct Probe {
     car: usize,
-    since: Option<Instant>,
-    n: u32,
-    errors: u32,
-    last_error: String,
-    side_slip: Vec<(f32, f32)>,
-    fwd_slip: Vec<(f32, f32)>,
-    airborne: Vec<u32>,
-    driven: Vec<bool>,
-    radius: Vec<f32>,
-    rolling_vs_speed: (f64, u32),
-    gear_seen: Option<(u32, u32, f32)>,
     last_read: Option<Instant>,
-    /// Per wheel: the contact patch's forward speed / the car's speed, and the same against the yaw rate (sides).
-    patch: Vec<(f64, u32)>,
-    patch_series: Vec<Vec<f32>>,
-    yaw_series: Vec<f32>,
     /// The car map's gearbox has been given to the gearbox (once per car), or given up on for this car.
     gearbox_checked: bool,
     gearbox_given_up: bool,
-    /// Checks logged for this car: the first after 30 s, then every 5 minutes.
-    reports: u32,
     /// The front tyres locking and spinning (0.17.1).
     slip_watch: SlipWatch,
     /// The steering lock, from the front wheels (0.17.2).
     lock_meter: LockMeter,
     grip: GripMeter,
-    /// The fronts' last compressions and when (0.18.7), and the range seen (lowest, highest, fastest left-right).
+    /// The fronts' last compressions and when (0.18.7).
     susp_last: Option<(f32, f32, f32)>,
-    susp_range: (f32, f32, f32),
-    /// Tyre loads (0.19.2): readings with all four on the ground; the four against the car's weight, lowest and
-    /// highest; the front share, lowest and highest; readings it was used.
-    load_range: (u32, f32, f32, f32, f32, u32),
-    /// Readings dropped as jumps (0.18.9).
-    susp_jumps: u32,
     /// The ground materials logged for this car (0.24.2).
     grounds: Vec<u8>,
 }
@@ -1118,7 +841,7 @@ impl Probe {
             self.lock_meter = LockMeter::default();
         }
         if ent != self.car {
-            *self = Probe { car: ent, since: Some(Instant::now()), ..Default::default() };
+            *self = Probe { car: ent, ..Default::default() };
             MASS.store(super::handling::mass_of(ent).unwrap_or(0.0).to_bits(), Relaxed);
             match super::handling::drive_of(ent).map(|m| (m, super::handling::read_drive(m))) {
                 Ok((m, Some(d))) => log::line(format!(
@@ -1133,24 +856,13 @@ impl Probe {
                 Ok((m, None)) => log::line(format!("drive handling at {m:#x}: values unreadable")),
                 Err(e) => log::line(format!("drive handling: not found ({e}); the steering lock comes from the wheels")),
             }
-            // The game's tyre data (0.18.9): searched for from both front wheel objects and the car's handling
-            // modules, two pointers deep, on a thread of its own (it reads a few thousand blocks once per car).
             TYRE_PEAK.store(0, Relaxed);
-            if let Ok(ptrs) = wheel_ptrs(ent) {
-                let modules = super::handling::set_of_pub(ent);
-                let _ = std::thread::Builder::new().name("wheel-gearbox-tyres".into()).spawn(move || find_tyres(ptrs, modules));
-            }
             match suspension_data(ent) {
                 Some(v) => log::line(format!(
                     "suspension data: {}",
                     v.iter().enumerate().map(|(i, s)| format!("#{i} damping {:.2}/{:.2}, upper {:.3}, lower {:.3}", s[0], s[1], s[2], s[3])).collect::<Vec<_>>().join("; ")
                 )),
                 None => log::line("suspension data: not read from the c746f5ed module"),
-            }
-            if let Ok(lines) = super::handling::modules_report(ent) {
-                for l in lines {
-                    log::line(format!("handling module {l}"));
-                }
             }
             clear_feel();
             LOCK.store(0, Relaxed);
@@ -1270,7 +982,6 @@ impl Probe {
                     (Some(l), Some(r), Some((pl, pr, pt))) if grounded && l.is_finite() && r.is_finite() && t_now - pt > 0.002 && t_now - pt < 0.1 => {
                         let (vl, vr) = ((l - pl) / (t_now - pt), (r - pr) / (t_now - pt));
                         if vl.abs() > SUSP_MAX || vr.abs() > SUSP_MAX {
-                            self.susp_jumps += 1;
                             f32::NAN
                         } else {
                             vl - vr
@@ -1280,10 +991,6 @@ impl Probe {
                 };
                 if let (Some(l), Some(r)) = (w.first().map(|x| x.compress), w.get(1).map(|x| x.compress)) {
                     self.susp_last = (l.is_finite() && r.is_finite()).then_some((l, r, t_now));
-                    if l.is_finite() && r.is_finite() {
-                        let rg = &mut self.susp_range;
-                        *rg = (rg.0.min(l.min(r)), rg.1.max(l.max(r)), if bump.is_finite() { rg.2.max(bump.abs()) } else { rg.2 });
-                    }
                 }
                 FRONT_FEEL[2].store(bump.to_bits(), Relaxed);
                 let mass = current_mass();
@@ -1317,74 +1024,14 @@ impl Probe {
                     let v = if x.contact == 0 { 0.0 } else { x.fy };
                     FRONT_FY[i].store(if ok { v } else { f32::NAN }.to_bits(), Relaxed);
                 }
-                if w.len() >= 4 && w[..4].iter().all(|x| x.contact > 0 && x.load.is_finite()) {
-                    let total: f32 = w[..4].iter().map(|x| x.load).sum();
-                    let ratio = mass.map_or(f32::NAN, |m| total / (m * 9.81));
-                    let lr = &mut self.load_range;
-                    if lr.0 == 0 {
-                        *lr = (0, f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY, 0);
-                    }
-                    lr.0 += 1;
-                    lr.1 = lr.1.min(ratio);
-                    lr.2 = lr.2.max(ratio);
-                    if let Some(f) = factor {
-                        lr.3 = lr.3.min(f);
-                        lr.4 = lr.4.max(f);
-                        lr.5 += 1;
-                    }
-                }
                 if let Some(f) = front_of(&w) {
                     FRONT_FEEL[3].store(f.rear_slip.to_bits(), Relaxed);
                     FRONT[0].store(f.slip.to_bits() as usize, Relaxed);
                     FRONT[1].store(f.ground.to_bits() as usize, Relaxed);
                     FRONT[2].store(now_ms().max(1), Relaxed);
                 }
-                self.n += 1;
-                if self.side_slip.len() != w.len() {
-                    self.side_slip = vec![(f32::INFINITY, f32::NEG_INFINITY); w.len()];
-                    self.fwd_slip = vec![(f32::INFINITY, f32::NEG_INFINITY); w.len()];
-                    self.airborne = vec![0; w.len()];
-                }
-                for (i, x) in w.iter().enumerate() {
-                    self.side_slip[i] = (self.side_slip[i].0.min(x.side_slip), self.side_slip[i].1.max(x.side_slip));
-                    self.fwd_slip[i] = (self.fwd_slip[i].0.min(x.fwd_slip), self.fwd_slip[i].1.max(x.fwd_slip));
-                    if x.contact == 0 {
-                        self.airborne[i] += 1;
-                    }
-                }
-                self.driven = w.iter().map(|x| x.driven).collect();
-                self.radius = w.iter().map(|x| x.radius).collect();
-                // checks of the map: each wheel's contact patch moves with the car (wheelspin does not change that,
-                // 0.15.6 compared the spin and read 2.0 mid-drift), and in a turn the outer side's patches move faster
-                if speed.abs() > 5.0 {
-                    if self.patch.len() != w.len() {
-                        self.patch = vec![(0.0, 0); w.len()];
-                        self.patch_series = vec![Vec::new(); w.len()];
-                    }
-                    for (i, x) in w.iter().enumerate() {
-                        let r = x.fwd_speed / speed;
-                        if r.is_finite() {
-                            self.patch[i].0 += f64::from(r);
-                            self.patch[i].1 += 1;
-                            self.patch_series[i].push(r);
-                        }
-                    }
-                    self.yaw_series.push(f32::from_bits(tick::TELEM[3].load(Relaxed)));
-                    let r = w[w.len() - 1].spin * w[w.len() - 1].radius / speed;
-                    if r.is_finite() {
-                        self.rolling_vs_speed.0 += f64::from(r.abs());
-                        self.rolling_vs_speed.1 += 1;
-                    }
-                }
             }
-            Err(e) => {
-                self.errors += 1;
-                self.last_error = e;
-                clear_feel();
-            }
-        }
-        if let Ok(d) = drivetrain(ent) {
-            self.gear_seen = Some((d.gear, d.gears, d.rpm));
+            Err(_) => clear_feel(),
         }
         // the player's gearbox from the car map (0.16.1); if the game never updates it, the old finder takes over
         if !self.gearbox_given_up {
@@ -1411,82 +1058,6 @@ impl Probe {
                 }
             }
         }
-        let every = if self.reports == 0 { 30 } else { 300 };
-        if self.since.is_some_and(|t| t.elapsed() >= Duration::from_secs(every)) {
-            // in the order the game lists them (not yet known which is which)
-            let per: Vec<String> = (0..self.side_slip.len())
-                .map(|i| {
-                    format!(
-                        "w{i} side slip {:+.2}..{:+.2}, forward slip {:+.2}..{:+.2}, in the air {} readings",
-                        self.side_slip[i].0,
-                        self.side_slip[i].1,
-                        self.fwd_slip[i].0,
-                        self.fwd_slip[i].1,
-                        self.airborne[i]
-                    )
-                })
-                .collect();
-            let roll = if self.rolling_vs_speed.1 > 0 { format!("{:.2}", self.rolling_vs_speed.0 / f64::from(self.rolling_vs_speed.1)) } else { "-".into() };
-            let patch: Vec<String> = self
-                .patch
-                .iter()
-                .zip(&self.patch_series)
-                .enumerate()
-                .map(|(i, ((sum, n), series))| {
-                    let avg = if *n > 0 { sum / f64::from(*n) } else { f64::NAN };
-                    format!("w{i} {avg:.2} (against yaw {:+.2})", fieldmap::corr(series, &self.yaw_series))
-                })
-                .collect();
-            log::line(format!(
-                "car map: contact patch speed / car speed (1.00 = the map is right; one yaw sign per side): {}",
-                if patch.is_empty() { "no readings above 18 km/h".into() } else { patch.join(", ") }
-            ));
-            log::line(format!(
-                "car map: {} readings, {} failed{}; last wheel's spin x radius / car speed {roll} (above 1 with wheelspin); {}{}",
-                self.n,
-                self.errors,
-                if self.errors > 0 { format!(" (last: {})", self.last_error) } else { String::new() },
-                per.join("; "),
-                self.gear_seen.map_or(String::new(), |(g, n, r)| format!("; gear {g} of {n} at {r:.0} rpm"))
-            ));
-            let curve = self.grip.curve();
-            if !curve.is_empty() {
-                log::line(format!(
-                    "grip curve (the game's front-tyre force over load, by degrees of slip): {}; peak {}",
-                    curve.iter().map(|(d, g, n)| format!("{d}:{g:.2}({n})")).collect::<Vec<_>>().join(" "),
-                    self.grip.peak.map_or("not read yet (needs slip past it)".to_string(), |p| format!("{:.1} deg", p.to_degrees()))
-                ));
-            }
-            let (n, rlo, rhi, flo, fhi, used) = self.load_range;
-            if n > 0 {
-                log::line(format!(
-                    "tyre load (+0xBBC): the four add up to {rlo:.2}..{rhi:.2} of the car's weight over {n} readings (1.00 = the field is the load); front share {flo:.2}..{fhi:.2} (1 = half the car), used in {used} readings"
-                ));
-            }
-            let (lo, hi, fast) = self.susp_range;
-            log::line(format!(
-                "suspension: front compression {lo:.3}..{hi:.3} (+0x2c4), fastest left against right {fast:.2} m/s, {} jumps dropped{}",
-                self.susp_jumps,
-                if hi - lo < 0.005 { "; not moving: the road detail falls back to the body's movement" } else { "" }
-            ));
-            if !self.lock_meter.done {
-                let m = &self.lock_meter;
-                log::line(match m.seen {
-                    Some((lo, hi)) => format!(
-                        "steering lock: not measured yet; {} readings with the wheel held still past a quarter turn, front wheels' angle / steering {lo:+.2}..{hi:+.2} rad ({:.0}..{:.0} deg at full steering), {} of 15 usable",
-                        m.held,
-                        lo.to_degrees(),
-                        hi.to_degrees(),
-                        m.samples.len()
-                    ),
-                    None => "steering lock: not measured yet (hold the wheel still past a quarter turn below 90 km/h for a moment)".to_string(),
-                });
-            }
-            let (car, gearbox_checked, gearbox_given_up, reports) = (self.car, self.gearbox_checked, self.gearbox_given_up, self.reports + 1);
-            let slip_watch = std::mem::take(&mut self.slip_watch);
-            let lock_meter = std::mem::take(&mut self.lock_meter);
-            *self = Probe { car, gearbox_checked, gearbox_given_up, reports, slip_watch, lock_meter, since: Some(Instant::now()), ..Default::default() };
-        }
     }
 }
 
@@ -1498,113 +1069,6 @@ fn clear_feel() {
     FRONT_LOAD.store(f32::NAN.to_bits(), Relaxed);
     for a in FRONT_LOADS.iter().chain(&FRONT_FY).chain(&FRONT_GROUND) {
         a.store(f32::NAN.to_bits(), Relaxed);
-    }
-}
-
-/// "Map the wheel objects" (0.16.0): every field of each wheel object, every frame for 40 s, then what each follows.
-pub static WHEEL_MAP_DONE: AtomicBool = AtomicBool::new(false);
-static MAP_RUNNING: AtomicBool = AtomicBool::new(false);
-static MAP_STOP: AtomicBool = AtomicBool::new(false);
-/// Bytes read of each wheel object (DriveLab's last known field, the radius, is at +0x1290).
-const OBJ_LEN: usize = 0x1300;
-const MAP_SECONDS: u64 = 40;
-/// The suspension lead (0.18.2): the part Nova's hydraulics look up, and how much of it is read.
-const SUSP_SLOT: usize = 20;
-const SUSP_LEN: usize = 0x2000;
-
-pub fn stop_wheel_map() {
-    MAP_STOP.store(true, Relaxed);
-}
-
-pub fn start_wheel_map() {
-    if MAP_RUNNING.swap(true, Relaxed) {
-        return;
-    }
-    MAP_STOP.store(false, Relaxed);
-    let _ = std::thread::Builder::new().name("wheel-gearbox-wheel-map".into()).spawn(|| {
-        image::background_thread();
-        map_wheels();
-        overlay::status(None);
-        MAP_RUNNING.store(false, Relaxed);
-        WHEEL_MAP_DONE.store(true, Relaxed);
-    });
-}
-
-fn map_wheels() {
-    let mut frames: Vec<Vec<Vec<f32>>> = Vec::new();
-    let mut sig: Vec<fieldmap::Signals> = Vec::new();
-    // 0.18.2: the car's slot-20 part alongside (the Nova menu looks it up just before it gathers the suspension struts)
-    let mut susp: Option<(usize, usize)> = None;
-    let mut susp_frames: Vec<Vec<f32>> = Vec::new();
-    let mut car = 0usize;
-    let mut last_v: Option<(Instant, f32)> = None;
-    let mut accel = 0.0f32;
-    let start = Instant::now();
-    log::line("car map: mapping the wheel objects for 40 s (corners both ways, kerbs left and right, a launch, a hard stop)");
-    while !MAP_STOP.load(Relaxed) && start.elapsed() < Duration::from_secs(MAP_SECONDS) {
-        let left = MAP_SECONDS.saturating_sub(start.elapsed().as_secs());
-        overlay::status(Some(format!("WHEEL MAP: corners both ways, kerbs left and right, a launch, a hard stop ({left} s)")));
-        std::thread::sleep(Duration::from_millis(33));
-        let ent = tick::vehicle_object() as usize;
-        if ent == 0 {
-            continue;
-        }
-        if car != 0 && ent != car {
-            log::line("car map: another car; the wheel map keeps only the first car's frames");
-            break;
-        }
-        if car == 0 {
-            susp = u32_at(ent + 0x9c).and_then(|h| component(h, SUSP_SLOT).ok());
-            match susp {
-                Some((p, stride)) => log::line(format!("car map: slot {SUSP_SLOT} part at {p:#x}, stride {stride:#x}: mapped with the wheels")),
-                None => log::line(format!("car map: this car has no slot {SUSP_SLOT} part")),
-            }
-        }
-        car = ent;
-        let Ok(ptrs) = wheel_ptrs(ent) else { continue };
-        let rows: Option<Vec<Vec<f32>>> = ptrs
-            .iter()
-            .map(|p| image::read(*p, OBJ_LEN).map(|b| b.chunks_exact(4).map(|w| f32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect()))
-            .collect();
-        let Some(rows) = rows else { continue };
-        if frames.first().is_some_and(|f| f.len() != rows.len()) {
-            continue;
-        }
-        let f = |i: usize| f32::from_bits(tick::TELEM[i].load(Relaxed));
-        let v = tick::forward_speed();
-        if let Some((t, lv)) = last_v {
-            let dt = t.elapsed().as_secs_f32();
-            if dt > 0.005 {
-                accel += ((v - lv) / dt - accel) * 0.3;
-            }
-        }
-        last_v = Some((Instant::now(), v));
-        if let Some((p, stride)) = susp {
-            if let Some(b) = image::read(p, stride.min(SUSP_LEN)) {
-                susp_frames.push(b.chunks_exact(4).map(|w| f32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect());
-            } else {
-                susp = None;
-                susp_frames.clear();
-            }
-        }
-        frames.push(rows);
-        sig.push([v, f32::from_bits(tick::CTRL[0].load(Relaxed)), f(2), f(6), f(5), f(3), v * f(3), accel]);
-    }
-    log::line(format!("car map: wheel map: {} frames of {} wheels", frames.len(), frames.first().map_or(0, Vec::len)));
-    if frames.len() < 60 {
-        log::line("car map: too few frames to map (drive for the whole 40 s)");
-        return;
-    }
-    for line in fieldmap::wheel_sections(&frames, &sig, OBJ_LEN / 4) {
-        log::line(line);
-    }
-    for line in fieldmap::tyre_force_report(&frames, &sig, OBJ_LEN / 4, current_mass()) {
-        log::line(line);
-    }
-    if susp_frames.len() == sig.len() {
-        for line in fieldmap::part_report(&format!("slot {SUSP_SLOT}"), &susp_frames, &sig) {
-            log::line(line);
-        }
     }
 }
 
@@ -1741,32 +1205,6 @@ mod tests {
         assert!((0..40).all(|_| fast.add(0.5, 40.0, &at(0.5)).is_none()), "not at speed");
         let mut bike = LockMeter::default();
         assert!((0..40).all(|_| bike.add(0.5, 5.0, &at(0.5)[..2]).is_none()));
-    }
-
-    #[test]
-    fn tyre_data_is_only_what_reads_as_tyre_data() {
-        let mut b = vec![0u8; 0xA8];
-        let put = |b: &mut Vec<u8>, at: usize, v: f32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
-        for (base, angle) in [(0, 0.14), (0x20, 0.20)] {
-            for (i, v) in [angle, 0.10, 0.35, 0.40, 1.6, 1.2, 1.0, 1.0].iter().enumerate() {
-                put(&mut b, base + i * 4, *v);
-            }
-        }
-        put(&mut b, 0x70, 90.0);
-        put(&mut b, 0x74, 30.0);
-        let t = tyre_data(&b).expect("tyre data");
-        assert!((t.peak_slip_angle - 0.14).abs() < 1e-6 && (t.off_road_peak_slip_angle - 0.20).abs() < 1e-6);
-        let mut wrong = b.clone();
-        put(&mut wrong, 0x14, 2.0); // sliding force above the peak
-        assert_eq!(tyre_data(&wrong), None);
-        let mut wrong = b.clone();
-        put(&mut wrong, 0x8, 0.05); // adhesion limit below the peak
-        assert_eq!(tyre_data(&wrong), None);
-        assert_eq!(tyre_data(&[0u8; 0xA8]), None, "zeros are not tyres");
-        let mut deg = b.clone();
-        put(&mut deg, 0, 8.0);
-        put(&mut deg, 8, 20.0);
-        assert!((tyre_data(&deg).expect("degrees").peak_slip_angle - 8f32.to_radians()).abs() < 1e-5);
     }
 
     #[test]

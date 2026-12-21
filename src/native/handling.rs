@@ -99,36 +99,6 @@ pub fn read_drive(module: usize) -> Option<Drive> {
     [d.lock, d.front_bias, d.brake, d.handbrake, d.traction_loss].iter().all(|x| x.is_finite()).then_some(d)
 }
 
-/// Every module of the car with its key and first floats (0.18.1, for finding the grip fields): one line per module.
-pub fn modules_report(ent: usize) -> Result<Vec<String>, String> {
-    let set = set_of(ent)?;
-    let h = image::read(set + 0x20, 0x20).ok_or("module set unreadable")?;
-    let (count, groups_n, groups) = (u32_in(&h, 0) as usize, u32_in(&h, 0x10) as usize, u64_in(&h, 0x18) as usize);
-    if !(1..=256).contains(&count) || !(1..=64).contains(&groups_n) || !pointer_ok(groups) {
-        return Err("module set looks wrong".into());
-    }
-    let mut out = Vec::new();
-    for g in 0..groups_n {
-        let b = image::read(groups + g * 0x90, 0x90).ok_or("module table unreadable")?;
-        for i in 0..16 {
-            if (b[i] as i8) < 0 {
-                continue;
-            }
-            let key = u32_in(&b, 0x10 + i * 8);
-            let Ok(m) = module_in(set, key) else { continue };
-            let Some(w) = image::read(m + 8, 0x100) else { continue };
-            let floats: Vec<String> = (0..0x40)
-                .map(|k| f32::from_le_bytes([w[k * 4], w[k * 4 + 1], w[k * 4 + 2], w[k * 4 + 3]]))
-                .enumerate()
-                .filter(|(_, x)| x.is_finite() && *x != 0.0 && x.abs() < 1e5 && x.abs() > 1e-4)
-                .map(|(k, x)| format!("+{:#x} {x:.3}", 8 + k * 4))
-                .collect();
-            out.push(format!("{key:08x}: {}", floats.join(", ")));
-        }
-    }
-    Ok(out)
-}
-
 /// The car's mass, kg.
 pub fn mass_of(ent: usize) -> Option<f32> {
     let body = module_in(set_of(ent).ok()?, KEY_BODY).ok()?;
@@ -285,6 +255,122 @@ impl LockTuner {
                 log::line(format!("steering lock: back to stock {:.1} deg ({why}){}", a.stock.to_degrees(), if ok { "" } else { "; the write was refused" }));
             }
             _ => log::line(format!("steering lock: not restored ({why}): the game had already replaced it")),
+        }
+    }
+}
+
+const TRACTION: usize = 0x108;
+
+/// Low-speed traction loss per car (0.25.6): written as a value into the drive handling (+0x108). Nova's slider is a
+/// multiplier of the stock value with its limits (a stock value 0.01..20 trusted, 0..12 written); the Sultan's stock
+/// is 0, so a multiplier cannot move it and this writes the value itself, held to 0..12. Same rules as the lock:
+/// shared handling left alone, the stock value back when you leave or set it back, written again a few times a
+/// minute at most if the game rebuilds the handling.
+#[derive(Debug, Default)]
+pub struct TractionTuner {
+    /// car, module, stock, written, tenths asked
+    applied: Option<(usize, usize, f32, f32, u32)>,
+    refused: Option<(usize, u32)>,
+    last: Option<Instant>,
+    asked: Option<(usize, Option<u32>, Instant)>,
+    rebuilds: (usize, u32, Option<Instant>),
+}
+
+impl TractionTuner {
+    /// `ent` the car you are in (0 none), `tenths` its setting (None = stock). Twice a second.
+    pub fn tick(&mut self, ent: usize, tenths: Option<u32>) {
+        if self.last.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
+            return;
+        }
+        self.last = Some(Instant::now());
+        let settled = match self.asked {
+            Some((e, t, since)) if e == ent && t == tenths => since.elapsed() >= SETTLE,
+            Some((e, _, _)) if e == ent => {
+                self.asked = Some((ent, tenths, Instant::now()));
+                false
+            }
+            _ => {
+                self.asked = Some((ent, tenths, Instant::now()));
+                true
+            }
+        };
+        if !settled {
+            return;
+        }
+        if let Some(a) = self.applied {
+            if a.0 != ent || tenths.is_none() {
+                self.restore(if a.0 != ent { "you left the car" } else { "set back to stock" });
+            }
+        }
+        let Some(t) = tenths else { return };
+        if ent == 0 || self.refused == Some((ent, t)) {
+            return;
+        }
+        let module = match drive_of(ent) {
+            Ok(m) => m,
+            Err(e) => return self.refuse(ent, t, &format!("its drive handling was not found ({e})")),
+        };
+        let Some(now) = f32_at(module + TRACTION) else { return self.refuse(ent, t, "its traction loss could not be read") };
+        if let Some(a) = self.applied {
+            if a.1 == module && (now - a.3).abs() > 1e-4 {
+                // 0.26.1: the same handling, another value: something else writes this field (a trainer's handling
+                // menu: Nova's traction slider turned this mod's 3.0 into 3.45, x1.15, and the mod then took 3.45 for
+                // the stock and put it back on reset). It is left to that writer: not written again, not restored.
+                self.applied = None;
+                return self.refuse(
+                    ent,
+                    t,
+                    &format!("something else changed it ({:.2} -> {now:.2}: another mod's handling menu?); left to it, and the stock {:.2} is not put back", a.3, a.2),
+                );
+            }
+            if a.1 != module {
+                self.applied = None;
+                if self.rebuilds.0 != ent || self.rebuilds.2.map_or(true, |t| t.elapsed() > Duration::from_secs(60)) {
+                    self.rebuilds = (ent, 0, Some(Instant::now()));
+                }
+                self.rebuilds.1 += 1;
+                if self.rebuilds.1 > REBUILDS_PER_MINUTE {
+                    return self.refuse(ent, t, "the game keeps rebuilding the car's handling (or something else writes it); left to it (get out and back in to try again)");
+                }
+                log::line(format!("traction loss: the game rebuilt the car's handling (stock {now:.2} there now); writing it again"));
+            } else if a.4 == t {
+                return;
+            }
+        }
+        let stock = self.applied.map_or(now, |a| a.2);
+        if !(0.0..=20.0).contains(&stock) {
+            return self.refuse(ent, t, &format!("its stock value {stock:.2} is outside what is trusted"));
+        }
+        let target = (t as f32 / 10.0).clamp(0.0, 12.0);
+        if self.applied.is_none() {
+            match sharers(ent, module) {
+                Ok(0) => {}
+                Ok(n) => return self.refuse(ent, t, &format!("its handling is shared with {n} other car(s), so it is left alone")),
+                Err(e) => return self.refuse(ent, t, &format!("could not check whether its handling is shared ({e})")),
+            }
+        }
+        if !image::safe_write(module + TRACTION, &target.to_le_bytes()) {
+            return self.refuse(ent, t, "the write was refused");
+        }
+        log::line(format!("traction loss: {target:.1} in the handling (stock {stock:.2})"));
+        self.applied = Some((ent, module, stock, target, t));
+        self.refused = None;
+    }
+
+    fn refuse(&mut self, ent: usize, t: u32, why: &str) {
+        log::line(format!("traction loss: not changed: {why}"));
+        self.refused = Some((ent, t));
+    }
+
+    pub fn restore(&mut self, why: &str) {
+        let Some((_, module, stock, written, _)) = self.applied.take() else { return };
+        self.refused = None;
+        match f32_at(module + TRACTION) {
+            Some(v) if (v - written).abs() <= 1e-4 => {
+                let ok = image::safe_write(module + TRACTION, &stock.to_le_bytes());
+                log::line(format!("traction loss: back to stock {stock:.2} ({why}){}", if ok { "" } else { "; the write was refused" }));
+            }
+            _ => log::line(format!("traction loss: not restored ({why}): the game had already replaced it")),
         }
     }
 }

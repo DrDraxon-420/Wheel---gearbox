@@ -194,7 +194,10 @@ deg/s capped 0.1 Nm; collision ×1, acceleration 75 m/s², jerk log 3.3 to 5.3, 
   so holding a set speed is our own throttle. Speed limiter per road from DriveLab's table.
 - Auto drive: ikt / trainers have one; the game has one for its cinematic camera. Look for a way to start it without
   the cinematic camera.
-- truekeys actions build: parked (wheel-gearbox-actions, 0.23.0-actions).
+- truekeys actions: in main since 0.27.0. The wheel's Pad (mapper::build_pad) goes through crate::actions::from_pad
+  (truekeys.ini [groups] per pad input) into native::actions (row-read + pressed-bit redirects). XInput VPAD removed.
+  WATCH actions (VEH_ACCELERATE/BRAKE/MOVE_LR/HANDBRAKE, MOVE_LR/UD) are always published as pass-through slots: their
+  original row value > 0.2 = a real controller/keyboard (handover in input.rs).
 - FFB at speed (user's R3, Comet/Elegy highway): force arrives late then steep. Next: log the lag between steering and
   rack (cross-correlation, ms) per car/speed before changing the model.
 
@@ -214,3 +217,40 @@ deg/s capped 0.1 Nm; collision ×1, acceleration 75 m/s², jerk log 3.3 to 5.3, 
   autopilot (Dev Mode), no traffic, vehicle spawn, drift assist / traction control (controller triggers), less-lethal.
 - Cruise: distance keeping (lead_vehicle.py), tall gear (GearChooser), a speed-limit sign on the gauge.
 - Menu look: user's "interface blade" idea (dribbble 27431620): needs a screenshot.
+
+
+## Grip (0.25.2, from reading Nova's GTA6.dll)
+- Nova "Drift mode (low grip)": native 0x119635536CC86D8E (vehicle, on/off) = the game's reduce-grip switch; Nova
+  checks it took by bit 0x20 of the u32 at slot-12 part +0xFC. Also sets handling module edf48412 +0x64 to 0 / 0.5 /
+  1.0 by level (refused when the module is shared), and a yaw push while the handbrake is held (assist: not wanted).
+- Nova's handling lab: power, downforce (a force, not handling), low-speed traction loss, handbrake, mass, steering
+  lock, ride height, air drag, top speed. No overall tyre-grip slider.
+- Rain: per-wheel ground grip (+0xB00) drops about 0.95 -> 0.78 on tarmac; wheel +0x8 (0.12 -> 0.05 front, 0.38 ->
+  0.45 rear) also changed with it. Grip Watch should show which is the wetness input.
+- 0.25.3 grip watch (Sultan): part12 +0xFC bit 0x20 followed Nova's drift mode on/off (126.5, 132.2, 134.7, 143.1,
+  367.9 s); bit 0x4 flickers on its own (unknown). Nova "Drivetrain swap" = edf48412 +0x64 (0.48 -> 0.50 at 84 s);
+  "Handbrake force" = edf48412 +0xCC (0.44 -> 0.88 -> 0.66). Traction loss and top speed showed no handling change
+  (the Sultan's low-speed traction loss, drive +0x108, is 0, so a multiplier changes nothing; top speed is likely a
+  native). Modules 42673d59 and 0da11ed9 are shorter than 0x110: the watch's tail reads there are neighbouring memory.
+- Nova handling lab (read from its dll): one writer for all sliders, new = clamp(stock x mult, 0, 12) with stock
+  trusted only in 0.01..20, module refused when other cars share it. Traction loss = drive +0x108, handbrake +0xCC,
+  steering lock +0x08, mass = body b4e0f8b0 +0x08. Its "Top speed" is SET_VEHICLE_CHEAT_POWER_INCREASE (0xAD41E5E73182066B,
+  VISE rva 0x04A92630) with (mult - 1), mult 1..5, re-given when the game resets it. Drift tyres (0.25.5 log) leave
+  wheel +0xB00 alone.
+- JF PC Native Controls 1.3.0 (GPL-3.0-or-later; parts from Night6767's NativeKeyboardandMouse and truekeys
+  research), tested by its author on VODKA, LARP, larp-more-better, VIctory Bogdy. Findings for us:
+  * The title is the Xbox build: pads come through GameInput, not XInput. Import slot game+0x6793F10 = GameInput.dll
+    ordinal 1 (GameInputCreate); each launcher binds its own there, JF swaps in its own wrapper after the launcher
+    (image.rs). That is the one controller path common to every launcher: the place to see real pad use (handover)
+    or, later, to add the wheel as a pad on any launcher. Explains "the game never asked XInput" on vodka.
+  * Full mode: subscribes the control system (0xAB77B90) to the KB/M device (0x41C9310(0)), gives each mapping a
+    copy of its source set with KB/M stand-in sources (input update 0x2232FF0, KBM set-source 0xA75A50).
+  * PhoneOnly mode = truekeys method on function entries: VALUE 0x4DB8640, VALUE_BEFORE 0x501BD10, PRESSED 0x7CCB90
+    (jmp at entry). Our actions build redirects call sites instead: should coexist (to test).
+  * Vehicle menu by keys via INPUT_HUD_QUICK_SELECT_STICK_* + INPUT_HUD_QUICK_SELECT_QUICK_USE_RDOWN.
+  * Focus test identical to ours (foreground window's process == ours).
+- 0.27.5: actions step once per frame after the game's input update (truekeys INPUT_UPDATE 0x41CB8E0, its call at
+  0x223303A): "just pressed" = the one frame where now != last frame. Script-tick stepping lost or doubled taps.
+  Headlights = VEH_HEADLIGHT_NEXT (pad B tap). truekeys' [native] section gives many actions a key binding list on
+  the game's own keyboard device instead (VEH_HORN, VEH_EXIT, VEH_HANDBRAKE ...): if rows still don't fire an
+  action, that is the other path (crates/controls/src/lib.rs NATIVE, INPUT_ENTRY 0x41CBF80).

@@ -4,6 +4,8 @@
 //! The pure parts (profile, mapping, force model, menu, wizard) are plain Rust and unit-tested; `sdl` reads devices
 //! through a run-time loaded SDL3; `native` is the part inside the game (Windows only).
 
+pub mod actions;
+pub mod cabin_logic;
 pub mod cars;
 pub mod ffb;
 pub mod ffb3;

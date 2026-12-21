@@ -32,8 +32,14 @@ enum Kind {
     CarLock,
     /// This car's rim range (0.21.1).
     CarRange,
+    /// Extra engine power for this car (0.25.6).
+    CarPower,
+    /// Low-speed traction loss for this car (0.25.6).
+    CarTraction,
     /// A tuning guide entry: its help says what to change (0.21.1).
     Guide,
+    /// A car button (0.27.1): A binds the next wheel button pressed to this game action, Left clears it.
+    GameAction(u16),
 }
 
 /// What a menu row asks the device thread to do.
@@ -46,6 +52,8 @@ pub enum Action {
     SetupButtons,
     SetupShifter,
     SetupHotkeys,
+    /// Bind one car button to this game action (0.27.1).
+    BindAction(u16),
 }
 
 struct Item {
@@ -101,7 +109,7 @@ pub const GAUGE_STYLES: &[&str] = &["full", "compact", "speed only", "rev strip"
 /// The page the connected devices are listed on (below its items).
 const DEVICES_PAGE: usize = 6;
 
-fn pages() -> [(&'static str, Vec<Item>); 11] {
+fn pages() -> [(&'static str, Vec<Item>); 12] {
     [
         (
             "Force feedback",
@@ -163,24 +171,35 @@ fn pages() -> [(&'static str, Vec<Item>); 11] {
                 switch!("Direct inputs", "The wheel and pedals drive the car directly (F7). Off: through the pad.", direct_inputs),
                 switch!("Raw steering", "The game's own steering (its countersteer) is taken out: the car steers exactly as the wheel. Needs direct inputs.", raw_steering),
                 switch!("Brake via pad only", "The brake pedal goes through the pad's trigger instead of directly.", direct_brake_pad_only),
-                header("Rotation and range"),
-                num!("Wheel rotation", "Set this to the rotation in your wheel's software (Pit House, G HUB, Fanalab, Thrustmaster panel), lock to lock. 900 works well with the ranges below.", wheel_rotation, 180, 1440, 30, " deg"),
-                switch!("Steering range per vehicle", "Any car's full lock lands at the range below, so no per-car tuning is needed, with the soft lock past it (ikt's approach). Off: the whole rim is full lock.", steer_ranges),
+                header("Rotation and mode"),
+                num!("Wheel rotation", "Set this to the rotation in your wheel's software (Pit House, G HUB, Fanalab, Thrustmaster panel), lock to lock. 900 works well.", wheel_rotation, 180, 1440, 30, " deg"),
+                Item {
+                    label: "Steering mode",
+                    help: "Range per vehicle: every car's full lock lands at the same rim range (Car below), so each car's ratio is worked out from its own lock; nothing to set per car (ikt's approach). Fixed ratio: one steering ratio for every car (Ratio & this car page), so a car with more lock needs more rim, like real cars. Full rim: the whole rim is full lock. Settings that do not apply are dimmed.",
+                    kind: Kind::Choice {
+                        get: |s| if s.steer_one_to_one { 1 } else if s.steer_ranges { 0 } else { 2 },
+                        set: |s, v| {
+                            s.steer_one_to_one = v == 1;
+                            s.steer_ranges = v != 2;
+                        },
+                        options: &["Range per vehicle", "Fixed ratio", "Full rim"],
+                    },
+                },
+                switch!("Soft lock", "A wall of force where the steering ends: at the range, or with a fixed ratio at the car's lock.", soft_lock),
+                header("Range per vehicle"),
                 num!("Car", "Rim rotation for full steering in a car, lock to lock. Shorter is quicker: 540 to 720 works well (ikt: 720).", steer_range_car, 90, 1440, 30, " deg"),
                 num!("Bike", "The same on a bike (ikt: 180).", steer_range_bike, 90, 1440, 30, " deg"),
                 num!("Boat", "The same in a boat or anything without wheels (ikt: 360).", steer_range_boat, 90, 1440, 30, " deg"),
-                switch!("Soft lock", "A wall of force where the steering ends: at the range above, or with 1:1 at the car's lock.", soft_lock),
             ],
         ),
         (
             "Ratio & this car",
             vec![
-                header("1:1 steering (instead of ranges)"),
-                switch!("1:1 steering", "The rim turns the front wheels by a real steering ratio, so each car's range follows its own lock. Overrides the ranges.", steer_one_to_one),
-                num!("Steering ratio", "With 1:1: how many degrees you turn the rim per degree the front wheels turn.", steer_ratio, 4, 20, 1, ":1"),
+                header("Fixed ratio"),
+                num!("Steering ratio", "With Steering mode Fixed ratio: how many degrees you turn the rim per degree the front wheels turn, for every car.", steer_ratio, 4, 20, 1, ":1"),
                 Item {
                     label: "Sensitivity",
-                    help: "Without 1:1: scales the steering.",
+                    help: "Scales the steering input (100% = as the wheel).",
                     kind: Kind::Number {
                         get: |s| (s.steering_gain * 100.0).round() as u32,
                         set: |s, v| s.steering_gain = v as f32 / 100.0,
@@ -194,7 +213,7 @@ fn pages() -> [(&'static str, Vec<Item>); 11] {
                 Item { label: "This car", help: "", kind: Kind::CarHeader },
                 Item {
                     label: "Range in this car",
-                    help: "Rim rotation for full steering in this car only, lock to lock (with ranges per vehicle). Shorter is quicker. Left to the end: the Car range above.",
+                    help: "With Steering mode Range per vehicle: rim rotation for full steering in this car only, lock to lock. Shorter is quicker. Left to the end: the Car range.",
                     kind: Kind::CarRange,
                 },
                 Item {
@@ -203,8 +222,18 @@ fn pages() -> [(&'static str, Vec<Item>); 11] {
                     kind: Kind::CarLock,
                 },
                 Item {
+                    label: "Engine power in this car",
+                    help: "More engine power for this car only, through the game's own power native (the one Nova's top speed setting uses: its 1.5x is +50% here). On when you get in, stock again when you get out.",
+                    kind: Kind::CarPower,
+                },
+                Item {
+                    label: "Traction loss in this car",
+                    help: "The car's low-speed traction loss in its handling (how easily the rear breaks loose and spins up under power at low speed): 0 = none, 1 is a typical car, 3 to 5 power slides. Written as a value, not a multiplier (the Sultan's stock is 0, so Nova's multiplier did nothing there). A car whose handling other cars share is left alone. Stock again when you get out.",
+                    kind: Kind::CarTraction,
+                },
+                Item {
                     label: "Steering ratio in this car",
-                    help: "With 1:1: how many degrees you turn the rim per degree this car's front wheels turn, for this car only. Left to the end: the Steering ratio above.",
+                    help: "With Steering mode Fixed ratio: how many degrees you turn the rim per degree this car's front wheels turn, for this car only. Left to the end: the Steering ratio above.",
                     kind: Kind::CarRatio,
                 },
             ],
@@ -217,7 +246,7 @@ fn pages() -> [(&'static str, Vec<Item>); 11] {
                 action("Set up steering", "Turn the wheel fully left, then fully right.", Action::SetupSteering),
                 action("Set up pedals", "Throttle, brake, clutch, handbrake: press each fully and let go (Space skips one you do not have).", Action::SetupPedals),
                 action("Set up paddles", "Pull the shift-up paddle, then the shift-down paddle.", Action::SetupPaddles),
-                action("Set up rim buttons", "Press the rim buttons for A, B, X, Y, the shoulders, Start and View, the D-pad (Space skips).", Action::SetupButtons),
+                action("Set up rim buttons", "Press the rim buttons for A, Y, B, X (not the paddles), the shoulders, Start and View, then the D-pad's four directions if they are buttons (Space skips).", Action::SetupButtons),
                 action("Set up wheel hotkeys", "Wheel buttons for: the wheel on / off (hand over to a controller), the speed limit (off / limiter / cruise), limit +5 and -5 mph. Space skips one.", Action::SetupHotkeys),
                 action("Set up H-shifter", "Put the shifter in each gear when asked: 1st to 7th, then R (Space skips a gear you do not have). Then press a button to switch automatic / H-shifter / H with clutch, or skip.", Action::SetupShifter),
                 header("Directions"),
@@ -226,12 +255,22 @@ fn pages() -> [(&'static str, Vec<Item>); 11] {
                 invert("Invert brake", AxisRole::Brake),
                 invert("Invert clutch", AxisRole::Clutch),
                 invert("Invert handbrake", AxisRole::Handbrake),
-                switch!("Reverse force direction", "Flips which way the force feedback pushes, not the steering: for a wheel that pushes away from centre.", ffb_flip),
+                switch!("Reverse force direction", "Flips which way the force feedback pushes, not the steering. Set by itself after Set up steering (a gentle push each way with hands off); flip it here only if the wheel software changes the direction later and the wheel pushes away from centre.", ffb_flip),
             ],
         ),
         (
             "Devices",
             vec![header("Connected devices")],
+        ),
+        (
+            "Car buttons",
+            {
+                let mut v = vec![header("In a car. A: then the wheel button. Left: clear"),
+                    Item { label: "Ignition", help: "Yes: manual ignition with the assigned button; a running engine stays on when you exit. No: normal game ignition. Works in automatic and manual.",
+                        kind: Kind::Choice { get: |s| u32::from(s.manual_ignition), set: |s,v| s.manual_ignition = v != 0, options: &["No", "Yes"] } }];
+                v.extend(crate::actions::LIST.iter().map(|a| Item { label: a.label, help: a.help, kind: Kind::GameAction(a.id) }));
+                v
+            },
         ),
         (
             "Gearbox & cruise",
@@ -241,7 +280,7 @@ fn pages() -> [(&'static str, Vec<Item>); 11] {
                 switch!("Start in manual", "The gearbox starts in manual (F3, or both shift buttons together, switch).", start_manual),
                 Item {
                     label: "H-shifter",
-                    help: "With an H-shifter set up (Controls page) and manual on: the shifter picks the gear, no gear = neutral (the engine still revs). Clutch needed: a gear only goes in with the clutch down, else the car stays in neutral. Off: the paddles shift. The shift mode button switches this too.",
+                    help: "With manual H: a clutch press holds the old gear; release commits the final lever position. Neutral with the pedal up is immediate. Clutch needed: new gears require a completed clutch cycle; no clutch needed: pedal-free shifts still work. Off: paddles.",
                     kind: Kind::Choice { get: |s| s.h_shifter.min(2), set: |s, v| s.h_shifter = v, options: &["Off (paddles)", "No clutch needed", "Clutch needed"] },
                 },
                 Item {
@@ -341,8 +380,6 @@ fn pages() -> [(&'static str, Vec<Item>); 11] {
                 header("Insane"),
                 switch!("Insane reverse", "The brake pedal throws the car into reverse at any speed. On purpose.", insane_reverse),
                 header("Research (writes to the log only)"),
-                switch!("Map the wheel objects", "40 s of driving (corners both ways, kerbs left and right, a launch, a hard stop): logs what each field of the wheels follows, and searches for each tyre's load and the sideways force the game works out for it (the base of IKT's force feedback). Reads only; send the log.", map_wheels),
-                switch!("Log the road surface", "Watches the wheel data for the ground type. Drive about 10 s each on road, grass, dirt and sand (any speed, all four tyres on it, no jumps), and note the order and roughly when. A summary goes to the log every 30 s. Reads only; send the log. This finds what Surface can use instead of its plain buzz.", probe_surface),
             ],
         ),
     ]
@@ -366,6 +403,8 @@ pub struct Row {
     pub action: bool,
     /// The item this row shows on its page (for a click; `usize::MAX` for the device list).
     pub item: usize,
+    /// Does nothing with the current settings (0.25.1): drawn dimmed, skipped.
+    pub inactive: bool,
 }
 
 /// What the overlay draws for the open menu.
@@ -414,14 +453,41 @@ fn selectable(k: &Kind) -> bool {
     !matches!(k, Kind::Header | Kind::CarHeader)
 }
 
+/// Whether a setting does anything with the current steering mode (0.25.1): the others are dimmed and skipped.
+fn applies(label: &str, s: &Settings) -> bool {
+    let mode = if s.steer_one_to_one { 1 } else if s.steer_ranges { 0 } else { 2 };
+    match label {
+        "Car" | "Bike" | "Boat" | "Range in this car" => mode == 0,
+        "Steering ratio" | "Steering ratio in this car" => mode == 1,
+        "Soft lock" => mode != 2,
+        _ => true,
+    }
+}
+
 /// "This car" rows' limits.
 const CAR_FORCE: (u32, u32, u32) = (25, 200, 5);
 const CAR_RATIO: (u32, u32) = (4, 20);
 /// Steering lock in this car: 50..250% of stock in 10% steps (0 = stock), as in the Nova menu.
 const CAR_LOCK: (u32, u32, u32) = (50, 250, 10);
 const CAR_RANGE: (u32, u32, u32) = (180, 1440, 30);
+/// Extra power, percent: none to +400% (Nova's 1x to 5x).
+const CAR_POWER: (u32, u32, u32) = (0, 400, 10);
+/// Traction loss, tenths: 0.0 to 5.0.
+const CAR_TRACTION: (u32, u32, u32) = (0, 50, 1);
 
 impl Menu {
+    /// Back (0.27.13, Backspace or a controller's B): out of a page to the page list; from the page list, the menu
+    /// closes. Returns whether it closed.
+    pub fn back(&mut self) -> bool {
+        if self.sel.is_some() {
+            self.sel = None;
+            false
+        } else {
+            self.open = false;
+            true
+        }
+    }
+
     pub fn toggle(&mut self) {
         self.open = !self.open;
     }
@@ -453,7 +519,7 @@ impl Menu {
     pub fn click(&mut self, p: &mut Profile, item: usize, frac: Option<f32>) -> Outcome {
         let pages = pages();
         let Some(it) = pages[self.page].1.get(item) else { return Outcome::default() };
-        if !selectable(&it.kind) {
+        if !selectable(&it.kind) || !applies(it.label, &p.settings) {
             return Outcome::default();
         }
         let was = self.sel == Some(item);
@@ -467,9 +533,19 @@ impl Menu {
                 set(s, v);
                 Outcome { changed, action: None }
             }
+            (Kind::CarPower | Kind::CarTraction, Some(f)) if self.car != 0 => {
+                let (car, name) = (self.car, crate::cars::label(self.car));
+                let before = p.car(car);
+                let power = matches!(it.kind, Kind::CarPower);
+                let (lo, hi, step) = if power { CAR_POWER } else { CAR_TRACTION };
+                let raw = lo as f32 + (hi - lo) as f32 * f.clamp(0.0, 1.0);
+                let v = (lo + ((raw - lo as f32) / step as f32).round() as u32 * step).clamp(lo, hi);
+                p.set_car(car, &name, |c| if power { c.power = v } else { c.traction = Some(v) });
+                Outcome { changed: p.car(car) != before, action: None }
+            }
             (Kind::Switch { .. } | Kind::Invert(_), _) => self.nav(p, Nav::Select),
             (Kind::Choice { .. }, _) => self.nav(p, Nav::Right),
-            (Kind::Action(_), _) if was => self.nav(p, Nav::Select),
+            (Kind::Action(_) | Kind::GameAction(_), _) if was => self.nav(p, Nav::Select),
             _ => Outcome::default(),
         }
     }
@@ -478,7 +554,7 @@ impl Menu {
     pub fn nav(&mut self, p: &mut Profile, n: Nav) -> Outcome {
         let pages = pages();
         let items = &pages[self.page].1;
-        let order: Vec<usize> = (0..items.len()).filter(|&i| selectable(&items[i].kind)).collect();
+        let order: Vec<usize> = (0..items.len()).filter(|&i| selectable(&items[i].kind) && applies(items[i].label, &p.settings)).collect();
         let pos = self.sel.and_then(|s| order.iter().position(|&i| i == s));
         match n {
             // On the sidebar (0.24.1): up and down turn the pages, right or A goes into the page.
@@ -511,6 +587,40 @@ impl Menu {
             _ => {
                 let Some(i) = self.sel else { return Outcome::default() };
                 let dir: i64 = if n == Nav::Left { -1 } else { 1 };
+                if let Kind::GameAction(id) = items[i].kind {
+                    return match n {
+                        Nav::Select => Outcome { changed: false, action: Some(Action::BindAction(id)) },
+                        Nav::Left if crate::actions::button_of(p, id).is_some() => {
+                            crate::actions::unbind(p, id);
+                            Outcome { changed: true, action: None }
+                        }
+                        _ => Outcome::default(),
+                    };
+                }
+                if matches!(items[i].kind, Kind::CarPower | Kind::CarTraction) {
+                    let (car, name) = (self.car, crate::cars::label(self.car));
+                    if car == 0 {
+                        return Outcome::default();
+                    }
+                    let before = p.car(car);
+                    let power = matches!(items[i].kind, Kind::CarPower);
+                    p.set_car(car, &name, |c| {
+                        if power {
+                            let (lo, hi, step) = CAR_POWER;
+                            c.power = (i64::from(c.power) + dir * i64::from(step)).clamp(i64::from(lo), i64::from(hi)) as u32;
+                        } else {
+                            let (lo, hi, step) = CAR_TRACTION;
+                            // left from stock stays there; left from the lowest goes back to stock
+                            c.traction = match c.traction {
+                                None if dir < 0 => None,
+                                None => Some(lo),
+                                Some(v) if dir < 0 && v <= lo => None,
+                                Some(v) => Some((i64::from(v) + dir * i64::from(step)).clamp(i64::from(lo), i64::from(hi)) as u32),
+                            };
+                        }
+                    });
+                    return Outcome { changed: p.car(car) != before, action: None };
+                }
                 if matches!(items[i].kind, Kind::CarForce | Kind::CarRatio | Kind::CarLock | Kind::CarRange) {
                     let (car, name) = (self.car, crate::cars::label(self.car));
                     if car == 0 {
@@ -549,7 +659,7 @@ impl Menu {
                 }
                 let s = &mut p.settings;
                 match &items[i].kind {
-                    Kind::Header | Kind::CarHeader | Kind::CarForce | Kind::CarRatio | Kind::CarLock | Kind::CarRange | Kind::Guide => Outcome::default(),
+                    Kind::Header | Kind::CarHeader | Kind::CarForce | Kind::CarRatio | Kind::CarLock | Kind::CarRange | Kind::CarPower | Kind::CarTraction | Kind::Guide | Kind::GameAction(_) => Outcome::default(),
                     Kind::Number { get, set, min, max, step, .. } => {
                         let v = i64::from(get(s)) + dir * i64::from(*step);
                         let v = v.clamp(i64::from(*min), i64::from(*max)) as u32;
@@ -589,7 +699,7 @@ impl Menu {
             .iter()
             .enumerate()
             .map(|(i, item)| {
-                let mut row = Row { label: item.label.to_string(), value: String::new(), fill: None, switch: None, selected: self.sel == Some(i), header: false, info: false, action: false, item: i };
+                let mut row = Row { label: item.label.to_string(), value: String::new(), fill: None, switch: None, selected: self.sel == Some(i), header: false, info: false, action: false, item: i, inactive: !applies(item.label, s) };
                 match &item.kind {
                     Kind::Header => row.header = true,
                     Kind::Number { get, unit, zero, min, max, .. } => {
@@ -631,6 +741,13 @@ impl Menu {
                         row.label = if self.car == 0 { "This car (not in one)".to_string() } else { format!("This car: {}", crate::cars::label(self.car)) };
                     }
                     Kind::Guide => row.value = "?".to_string(),
+                    Kind::GameAction(id) => match crate::actions::button_of(p, *id) {
+                        Some(b) => row.value = crate::mapper::button_name(b),
+                        None => {
+                            row.value = "not set".to_string();
+                            row.info = true;
+                        }
+                    },
                     Kind::CarRange => {
                         let (lo, hi, _) = CAR_RANGE;
                         let v = if self.car == 0 { 0 } else { p.car(self.car).range };
@@ -641,7 +758,7 @@ impl Menu {
                             row.info = true;
                         }
                     }
-                    Kind::CarForce | Kind::CarRatio | Kind::CarLock if self.car == 0 => {
+                    Kind::CarForce | Kind::CarRatio | Kind::CarLock | Kind::CarPower | Kind::CarTraction if self.car == 0 => {
                         row.value = "in a car".to_string();
                         row.info = true;
                     }
@@ -657,6 +774,18 @@ impl Menu {
                         row.value = if v == 0 { "stock".to_string() } else { format!("{v}%") };
                         row.fill = Some(((if v == 0 { 100 } else { v }) - lo) as f32 / (hi - lo) as f32);
                     }
+                    Kind::CarPower => {
+                        let (lo, hi, _) = CAR_POWER;
+                        let v = p.car(self.car).power;
+                        row.value = if v == 0 { "stock".to_string() } else { format!("+{v}% (x{:.1})", 1.0 + v as f32 / 100.0) };
+                        row.fill = Some((v - lo) as f32 / (hi - lo) as f32);
+                    }
+                    Kind::CarTraction => {
+                        let (lo, hi, _) = CAR_TRACTION;
+                        let v = p.car(self.car).traction;
+                        row.value = v.map_or("stock".to_string(), |v| format!("{:.1}", v as f32 / 10.0));
+                        row.fill = v.map(|v| (v - lo) as f32 / (hi - lo) as f32);
+                    }
                     Kind::CarRatio => {
                         let v = p.car(self.car).steer_ratio;
                         let (lo, hi) = CAR_RATIO;
@@ -669,10 +798,10 @@ impl Menu {
             .collect();
         if self.page == DEVICES_PAGE {
             if self.devices.is_empty() {
-                rows.push(Row { label: "none".into(), value: String::new(), fill: None, switch: None, selected: false, header: false, info: true, action: false, item: usize::MAX });
+                rows.push(Row { label: "none".into(), value: String::new(), fill: None, switch: None, selected: false, header: false, info: true, action: false, item: usize::MAX, inactive: false });
             }
             for d in &self.devices {
-                rows.push(Row { label: d.clone(), value: "connected".into(), fill: None, switch: None, selected: false, header: false, info: true, action: false, item: usize::MAX });
+                rows.push(Row { label: d.clone(), value: "connected".into(), fill: None, switch: None, selected: false, header: false, info: true, action: false, item: usize::MAX, inactive: false });
             }
         }
         // Scroll so the selection shows, with a header kept above it when there is room.
@@ -720,13 +849,18 @@ impl Menu {
                     if each * 2.0 > s.wheel_rotation as f32 { "; more than your wheel turns, so lower the ratio or raise Wheel rotation" } else { "" }
                 )
             }
+            Some(i) if items[i].label == "Car" && self.lock_deg > 0.0 => {
+                let r = { let c = p.car(self.car).range; if c == 0 || self.car == 0 { s.steer_range_car } else { c } };
+                format!("{} This car ({:.0} deg of lock): {} deg works out to {:.1}:1.", items[i].help, self.lock_deg, r, r as f32 / 2.0 / self.lock_deg)
+            }
             Some(i) if matches!(items[i].kind, Kind::CarRange) && self.car != 0 => {
                 let r = { let c = p.car(self.car).range; if c == 0 { s.steer_range_car } else { c } };
                 format!(
-                    "{} Now: full lock at {} deg each way ({} lock to lock){}.",
+                    "{} Now: full lock at {} deg each way ({} lock to lock{}){}.",
                     items[i].help,
                     r / 2,
                     r,
+                    if self.lock_deg > 0.0 { format!(", {:.1}:1", r as f32 / 2.0 / self.lock_deg) } else { String::new() },
                     if r > s.wheel_rotation { "; more than your wheel turns, so lower it or raise Wheel rotation" } else { "" }
                 )
             }
@@ -809,6 +943,45 @@ mod tests {
         assert!(!m.view(&p).on_tabs, "right goes into the page");
         m.nav(&mut p, Nav::Up);
         assert!(m.view(&p).on_tabs, "up from the first row is the sidebar again");
+    }
+
+    #[test]
+    fn the_steering_mode_dims_what_does_not_apply() {
+        let mut p = Profile::default();
+        let mut m = Menu::default();
+        let row = |m: &mut Menu, p: &Profile, label: &str| m.view(p).rows.into_iter().find(|r| r.label == label).unwrap();
+        go_to(&mut m, &mut p, 0, "Steering mode");
+        assert_eq!(value(&mut m, &p, "Steering mode"), "Range per vehicle");
+        assert!(!row(&mut m, &p, "Car").inactive);
+        m.nav(&mut p, Nav::Right);
+        assert!(p.settings.steer_one_to_one);
+        assert!(row(&mut m, &p, "Car").inactive, "fixed ratio: the ranges do nothing");
+        // navigation skips the dimmed rows
+        m.nav(&mut p, Nav::Down);
+        m.nav(&mut p, Nav::Down);
+        assert!(m.view(&p).rows.iter().all(|r| !(r.selected && r.inactive)));
+        assert!(!m.click(&mut p, pages()[3].1.iter().position(|i| i.label == "Car").unwrap(), Some(1.0)).changed, "a dimmed row ignores clicks");
+        m.go_page(4);
+        assert!(!row(&mut m, &p, "Steering ratio").inactive);
+        assert!(row(&mut m, &p, "Range in this car").inactive);
+        m.nav(&mut p, Nav::Right);
+        p.settings.steer_one_to_one = false;
+        p.settings.steer_ranges = false;
+        m.go_page(3);
+        assert!(row(&mut m, &p, "Soft lock").inactive, "full rim: no soft lock");
+    }
+
+    #[test]
+    fn back_leaves_the_page_then_closes() {
+        let mut p = Profile::default();
+        let mut m = Menu::default();
+        m.open = true;
+        m.nav(&mut p, Nav::Right);
+        assert!(m.view(&p).rows.iter().any(|r| r.selected), "in a page");
+        assert!(!m.back(), "first back: out of the page");
+        assert!(m.open);
+        assert!(m.back(), "second back: closed");
+        assert!(!m.open);
     }
 
     #[test]
@@ -948,6 +1121,7 @@ mod tests {
         let mut p = Profile::default();
         let mut m = Menu::default();
         m.set_lock(40.0);
+        p.settings.steer_one_to_one = true;
         go_to(&mut m, &mut p, 2, "Steering ratio");
         let help = m.view(&p).help;
         assert!(help.contains("360 deg each way") && help.contains("720 lock to lock"), "{help}");
@@ -970,6 +1144,22 @@ mod tests {
         assert_eq!(p.strength_and_ratio(banshee), (1.05, 9));
         m.nav(&mut p, Nav::Left);
         assert!(p.cars.is_empty(), "back on the defaults: forgotten");
+        go_to(&mut m, &mut p, 2, "Traction loss in this car");
+        m.nav(&mut p, Nav::Left);
+        assert!(p.cars.is_empty(), "left from stock stays stock");
+        m.nav(&mut p, Nav::Right);
+        m.nav(&mut p, Nav::Right);
+        assert_eq!(p.car(banshee).traction, Some(1));
+        assert_eq!(value(&mut m, &p, "Traction loss in this car"), "0.1");
+        m.nav(&mut p, Nav::Left);
+        m.nav(&mut p, Nav::Left);
+        assert!(p.cars.is_empty(), "left past 0.0 is stock again");
+        go_to(&mut m, &mut p, 2, "Engine power in this car");
+        m.nav(&mut p, Nav::Right);
+        assert_eq!(value(&mut m, &p, "Engine power in this car"), "+10% (x1.1)");
+        m.nav(&mut p, Nav::Left);
+        assert!(p.cars.is_empty());
+        p.settings.steer_one_to_one = true; // the ratio rows apply with a fixed ratio
         go_to(&mut m, &mut p, 2, "Steering ratio in this car");
         assert_eq!(value(&mut m, &p, "Steering ratio in this car"), "as all cars (9:1)");
         m.nav(&mut p, Nav::Right);

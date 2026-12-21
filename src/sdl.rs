@@ -206,7 +206,9 @@ impl Sdl {
         };
         let wanted: HashSet<u32> = ids.iter().copied().collect();
         let only = &self.only;
-        let allowed = |guid: &str| only.as_ref().is_none_or(|set| set.contains(guid));
+        // 0.27.15: matched without the name checksum (SDL's guid bytes 2-3): a driver that renames the device
+        // ("G920 ..." -> "Logitech G920 ...") changes it, and the shifter stayed closed until it was set up again
+        let allowed = |guid: &str| only.as_ref().is_none_or(|set| set.contains(guid) || set.iter().any(|g| loose_guid(g) == loose_guid(guid)));
 
         self.open.retain(|o| {
             // SAFETY: `handle` was returned by SDL_OpenJoystick and has not been closed yet.
@@ -377,5 +379,24 @@ impl Drop for Sdl {
             // SAFETY: handle is still open; the library is still loaded (dropped after this field loop).
             unsafe { (self.f.close)(o.handle) };
         }
+    }
+}
+
+/// An SDL joystick guid without its name checksum (hex characters 4..8: bytes 2-3): the same device under a new
+/// driver name matches (0.27.15).
+pub fn loose_guid(guid: &str) -> String {
+    if guid.len() >= 8 && guid.is_ascii() {
+        format!("{}{}", &guid[..4], &guid[8..])
+    } else {
+        guid.to_string()
+    }
+}
+
+#[cfg(test)]
+mod loose_tests {
+    #[test]
+    fn a_renamed_g920_is_the_same_device() {
+        assert_eq!(super::loose_guid("030000b86d04000062c2000000000000"), super::loose_guid("030020ab6d04000062c2000000000000"));
+        assert_ne!(super::loose_guid("0300ee506e3400000500000000000000"), super::loose_guid("030020ab6d04000062c2000000000000"));
     }
 }

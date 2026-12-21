@@ -1,0 +1,22 @@
+Wheel + Gearbox 0.27.22 - verification
+====================================
+PASS (static): all original archive files present.
+PASS (static): 27 distinct native IDs; 26 existing pairs retained, keep-engine-on native hash/RVA matched to GTA VI native table; runtime native identity check required.
+PASS (static): Car buttons page has 15 rows (13 bindings, header and Ignition setting), exactly the existing menu capacity.
+PASS (static): FFB models, haptic, steering, camera, wheel handling, cruise core, and padwriter source files are byte-identical to 0.27.18.
+PASS (static): new input dispatch, script-tick cabin module and signed gear API are linked in the source.
+PENDING: cargo test --locked --lib, cargo build --locked --release.
+Reason: no Rust/Cargo executable installed in this environment.
+PENDING: in-game readback for ignition, radio override, and wheel gear export.
+PASS (static): all 22 observed game radio station hashes have a nonempty embedded label from the recovered reference table; duplicate and OFF IDs excluded.
+ADDED (not executed here): Rust unit tests for embedded labels, overrides, and neutral without clutch in either H mode.
+The same wg_effective_gear_v1 ABI is retained for Enhanced Motion 0.2.11+; verify integration in-game.
+Run BUILD-TEST.cmd on Windows, then follow README and SIMHUB-HANDOFF.md.
+PASS (static): two unique volume binding IDs/command bits, menu/edge/queue/dispatch linked; existing media RVA matches old Motion and Driving source.
+PASS (static): manual ignition reads engine state and writes the native keep-running flag only on the current verified driver vehicle; clear before shutdown, retain on exit; no after-exit restart.
+ADDED (not executed here): volume limits and invalid values, ignition persistence policy, extended cockpit edge tests.
+PENDING: actual game slider/volume change, radio off/on and volume after switching stations; auto/manual, ignition on -> exit -> re-enter, ignition off -> exit, disabling manual ignition.
+PASS (static): only H-state, input handoff, gearbox hook, menu help and version/docs changed versus 0.27.21. All files retained; other source files identical.
+ADDED (not executed here): exact 1 -> clutch -> N -> 2 -> release trace [1,1,1,1,2], both H modes; pedal-free neutral; release in N; reverse; blocked shifts; unavailable gear; native ratio transient/cap tests.
+PASS (static): one atomic H word; H telemetry and physical limits share one snapshot; exported value and overlay share SHOWN_GEAR; no H raw-ratio fallback; normal automatic/paddle steady_gear unchanged.
+PENDING: run Rust tests on Windows, then check in-game 1 -> 2 and 2 -> 3 on clutch release; SimHub sees one gear change; test genuine N without clutch, N on release, reverse, no-clutch mode, automatic and paddles.

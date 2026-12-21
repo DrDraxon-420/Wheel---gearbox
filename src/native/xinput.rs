@@ -1,10 +1,10 @@
-//! The wheel as a gamepad, and the gearbox's controller buttons, through Windows' XInput.
+//! A real controller's buttons for the gearbox and the menu, through Windows' XInput (0.27.0: the wheel is no longer
+//! a pad here; its buttons press the game's actions, see `actions`).
 //!
 //! The host program (jaxe) imports `XInputGetState` from `xinput1_4.dll`; this module points that one import at
 //! [`get_state`] (a pointer swap in the program's import table, nothing in Windows' DLL is touched). There every pad
-//! is joined into the first slot (jaxe joins them into its one player anyway), the wheel's pad is added, and the
-//! gearbox takes its shift and clutch buttons out (Manual 6's rules). Slots 1 to 3 then report no pad, so nothing is
-//! counted twice.
+//! is joined into the first slot (jaxe joins them into its one player anyway), and the gearbox takes its shift and
+//! clutch buttons out (Manual 6's rules). Slots 1 to 3 then report no pad, so nothing is counted twice.
 //!
 //! jaxe only reads XInput when no `SDL3.dll` sits beside `jaxe.exe` (with one it reads pads through SDL): [`calls`]
 //! tells whether this path is used at all.
@@ -29,8 +29,6 @@ static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static CALLS: AtomicU64 = AtomicU64::new(0);
 static PACKET: AtomicU32 = AtomicU32::new(1);
 static JOIN: AtomicBool = AtomicBool::new(true);
-/// The wheel's pad and when it was last set (ms); stale after 250 ms.
-static VPAD: Mutex<(Pad, u64)> = Mutex::new((Pad { buttons: 0, left_trigger: 0, right_trigger: 0, lx: 0, ly: 0, rx: 0, ry: 0 }, 0));
 static LAST: Mutex<Pad> = Mutex::new(Pad { buttons: 0, left_trigger: 0, right_trigger: 0, lx: 0, ly: 0, rx: 0, ry: 0 });
 
 /// The real controllers' buttons as last read (joined), and when (ms); for the menu and the menu's combo.
@@ -55,16 +53,6 @@ pub fn set_capture(on: bool) {
 /// How many times the game side asked for a pad through XInput.
 pub fn calls() -> u64 {
     CALLS.load(Relaxed)
-}
-
-/// The wheel's pad for the next reads (`None` lets go of it).
-pub fn set_virtual(pad: Option<Pad>) {
-    if let Ok(mut g) = VPAD.lock() {
-        *g = match pad {
-            Some(p) => (p, now_ms()),
-            None => (Pad::default(), 0),
-        };
-    }
 }
 
 pub fn set_join(join: bool) {
@@ -111,14 +99,7 @@ unsafe extern "system" fn get_state(slot: u32, state: *mut XINPUT_STATE) -> u32 
         REAL_BUTTONS.store(u32::from(pad.buttons), Relaxed);
         REAL_SEEN.store(now_ms(), Relaxed);
     }
-    // The real controller's buttons alone: only these can be controller shift buttons (a wheel has paddles, and its
-    // B is the game's B: map, pause menu).
     let real_buttons = u32::from(pad.buttons);
-    let wheel = VPAD.lock().ok().and_then(|g| (g.1 != 0 && now_ms().saturating_sub(g.1) < 250).then_some(g.0));
-    if let Some(w) = wheel {
-        any = true;
-        pad = pad.merge(w);
-    }
     if !any {
         return ERROR_DEVICE_NOT_CONNECTED;
     }

@@ -125,10 +125,14 @@ impl Effect {
         }
     }
 
-    /// The C effect. `flip` reverses the direction of a constant force (a wheel's axis sign varies by device).
+    /// The C effect. `flip` reverses a constant force (a wheel's axis sign varies by device). 0.25.7: by the sign of
+    /// its level, not its direction: some drivers (Simagic's) ignore the direction of a one-axis effect, so a flipped
+    /// direction changed nothing there and Reverse force direction did nothing. A negative level works on every
+    /// driver, and where the direction did work the two are the same force.
     pub fn to_raw(self, flip: bool) -> RawEffect {
-        let dir = Direction { kind: DIRECTION_CARTESIAN, dir: [if flip { -1 } else { 1 }, 0, 0] };
         let still = Direction { kind: DIRECTION_CARTESIAN, dir: [1, 0, 0] };
+        let dir = still;
+        let flip_level = |level: i16| if flip { level.saturating_neg() } else { level };
         match self {
             Effect::Constant { level } => RawEffect {
                 constant: Constant {
@@ -138,7 +142,7 @@ impl Effect {
                     delay: 0,
                     button: 0,
                     interval: 0,
-                    level,
+                    level: flip_level(level),
                     attack_length: 0,
                     attack_level: 0,
                     fade_length: 0,
@@ -333,7 +337,8 @@ mod tests {
             let c = Effect::Constant { level: 1234 }.to_raw(false);
             assert_eq!((c.constant.kind, c.constant.level, c.constant.direction.dir[0]), (1, 1234, 1));
             let flipped = Effect::Constant { level: 1234 }.to_raw(true);
-            assert_eq!(flipped.constant.direction.dir[0], -1);
+            assert_eq!((flipped.constant.direction.dir[0], flipped.constant.level), (1, -1234), "flipped by the level's sign");
+            assert_eq!(Effect::Constant { level: -32768 }.to_raw(true).constant.level, 32767);
             let s = Effect::Spring { coeff: 100, sat: 2000, center: -5 }.to_raw(false);
             assert_eq!((s.condition.kind, s.condition.right_coeff[0], s.condition.left_sat[0], s.condition.center[0]), (128, 100, 2000, -5));
             let d = Effect::Damper { coeff: 7, sat: 9 }.to_raw(false);

@@ -25,6 +25,78 @@ use crate::sdl::Sdl;
 pub const PROFILE_FILE: &str = "wheel-gearbox-profile.json";
 const PRIVATE_SDL: &str = "wheel-gearbox-SDL3.dll";
 
+/// Whether the game still has a visible window of its own (the overlay's aside). The game closes its window first when
+/// it exits; the process then ends and kills this thread before anything could stop the wheel's forces, and the wheel
+/// kept the last one (full lock). 0.27.6: no game window = forces off at once.
+fn game_has_window() -> bool {
+    game_window().is_some()
+}
+
+/// The game's closing, seen in its own window (0.27.11): the window check every 100 ms came too late (the process
+/// ended first). The game's window procedure is wrapped: on WM_CLOSE / WM_DESTROY / WM_ENDSESSION it asks the device
+/// thread to stop the forces and waits up to 150 ms for it.
+static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static FORCES_STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static OLD_PROC: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+unsafe extern "system" fn game_proc(hwnd: windows_sys::Win32::Foundation::HWND, msg: u32, wp: usize, lp: isize) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CallWindowProcW, WNDPROC};
+    if matches!(msg, 0x0010 | 0x0002 | 0x0016) && !CLOSING.swap(true, Relaxed) {
+        let t = Instant::now();
+        while !FORCES_STOPPED.load(Relaxed) && t.elapsed() < Duration::from_millis(150) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    // SAFETY: the window's own procedure, as it was before ours.
+    unsafe {
+        let old: WNDPROC = std::mem::transmute(OLD_PROC.load(Relaxed));
+        CallWindowProcW(old, hwnd, msg, wp, lp)
+    }
+}
+
+/// Wraps the game window's procedure once (see [`game_proc`]).
+fn watch_game_window() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_WNDPROC};
+    if OLD_PROC.load(Relaxed) != 0 {
+        return true;
+    }
+    let Some(hwnd) = game_window() else { return false };
+    // SAFETY: a window of this process; the old procedure is kept and called for every message.
+    let old = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, game_proc as *const () as usize as isize) };
+    if old == 0 {
+        return false;
+    }
+    OLD_PROC.store(old, Relaxed);
+    true
+}
+
+fn game_window() -> Option<windows_sys::Win32::Foundation::HWND> {
+    use windows_sys::core::BOOL;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, IsWindowVisible};
+    unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> BOOL {
+        // SAFETY: plain window queries; `found` is our bool.
+        unsafe {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid != GetCurrentProcessId() || IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let mut name = [0u16; 64];
+            let n = GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32).max(0) as usize;
+            if String::from_utf16_lossy(&name[..n]) == "wheel_gearbox_overlay" {
+                return 1;
+            }
+            *(found as *mut HWND) = hwnd;
+            0
+        }
+    }
+    let mut found: HWND = std::ptr::null_mut();
+    // SAFETY: the callback only reads windows and writes our handle.
+    unsafe { EnumWindows(Some(each), &mut found as *mut HWND as LPARAM) };
+    (!found.is_null()).then_some(found)
+}
+
 fn game_focused() -> bool {
     // SAFETY: plain window queries.
     unsafe {
@@ -35,6 +107,37 @@ fn game_focused() -> bool {
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, &mut pid);
         pid == GetCurrentProcessId()
+    }
+}
+
+/// Who has the foreground now (0.25.11): its window title and program, for the log when the game loses focus.
+fn foreground_owner() -> String {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+    // SAFETY: plain window and process queries into buffers of the sizes given.
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return "no window (the desktop, a lock or permission screen, or a window closing)".to_string();
+        }
+        let mut title = [0u16; 160];
+        let n = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32).max(0) as usize;
+        let title = String::from_utf16_lossy(&title[..n]);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        let mut exe = String::from("?");
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if !h.is_null() {
+            let mut buf = [0u16; 260];
+            let mut len = buf.len() as u32;
+            if QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0 {
+                let path = String::from_utf16_lossy(&buf[..len as usize]);
+                exe = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string();
+            }
+            CloseHandle(h);
+        }
+        format!("\"{title}\" from {exe} (process {pid})")
     }
 }
 
@@ -70,6 +173,7 @@ impl Keys {
 fn publish(profile: &Profile) {
     let s = &profile.settings;
     tick::DIRECT_ENABLED.store(s.direct_inputs, Relaxed);
+    super::cabin::IGNITION_ENABLED.store(s.manual_ignition && crate::actions::button_of(profile, crate::actions::IGNITION_ID).is_some(), Relaxed);
     tick::STEER_FLIP.store(s.direct_steer_flip, Relaxed);
     tick::BRAKE_PAD_ONLY.store(s.direct_brake_pad_only, Relaxed);
     tick::BRAKE_KEY.store(s.direct_brake_key, Relaxed);
@@ -166,6 +270,19 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
     // The wheel on or off (0.23.1: F8 or a wheel hotkey; off = a controller drives, the wheel goes limp), and which
     // wheel hotkeys were down last time.
     let mut wheel_on = true;
+    // The handover (0.27.0): a controller or the keyboard drives (their real action values, seen in the game's own
+    // rows): the wheel lets go (no steering, no pedals, no force) until they are idle and the wheel moves again.
+    // `Some(steer)`: handed over, the rim's position then.
+    let mut handed: Option<f32> = None;
+    // Car buttons that are controller presses (taps and holds), and when the keyboard last drove or walked.
+    let mut presets = crate::actions::Presets::default();
+    let mut native_prev: Vec<u16> = Vec::new();
+    let mut cabin_prev: Vec<u16> = Vec::new();
+    let mut kb_at = 0u64;
+    let mut pad_was_live: Option<bool> = None;
+    // The game's window: seen once, then gone = the game is exiting (forces off).
+    let (mut window_check, mut window_seen, mut game_closing, mut window_watched) = (Instant::now(), false, false, false);
+    let mut closing_at = Instant::now();
     let mut hot_prev: Vec<u8> = Vec::new();
     // Speed limiter and cruise (0.23.0, DriveLab's): the road table, the controller, and when each last ran.
     let mut roads: Option<super::roads::Roads> = None;
@@ -181,6 +298,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
     let cruise_clock = Instant::now();
     let mut lead_logged = false;
     let mut h_state = crate::hshifter::State::default();
+    let mut h_session: Option<[u64;2]> = None;
     let mut h_mode_prev = false;
     let mut manual_car = profile.settings.start_in_car_mode;
     let mut last_mode: Option<Mode> = None;
@@ -230,6 +348,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
     let mut setup_prev_space = false;
     let mut menu_prev_combo = false;
     let mut menu_prev_close = true;
+    let mut menu_prev_back = true;
     let mut save_due: Option<Instant> = None;
     // The car's steering lock (radians) from its handling data, per handling pointer.
     let mut car_lock: Option<f32> = None;
@@ -239,9 +358,9 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
     let mut force_flips = 0u32;
     let mut centre_time = 0.0f32;
     let mut wheel_jump_max = 0.0f32;
-    let mut wheels_started = false;
     let mut car_probe = super::carmap::Probe::default();
-    let mut surface_probe = super::carmap::SurfaceProbe::default();
+    let mut traction = handling::TractionTuner::default();
+    let mut power_asked: (u32, Instant) = (0, Instant::now());
     // Whether the force turns the rim the way it pushes (0.18.4): settles "Reverse force direction" from the wheel.
     let mut dir_check = crate::ffb::DirCheck::default();
 
@@ -249,6 +368,10 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
     let mut settings_logged = String::new();
     // The game paused (its pause flag, 0.17.1): forces fade out, and start again when it carries on.
     let mut was_paused = false;
+    let mut dir_test: Option<(Instant, Option<f32>, Option<f32>)> = None;
+    let mut dir_test_due = false;
+    let mut frozen_snap: ([u32; 4], Instant) = ([0; 4], Instant::now());
+    let mut pause_flag_seen = false;
     let mut pauses = 0u32;
     let mut handling_check = Instant::now();
     let mut wheel_beyond = 0.0f32;
@@ -265,15 +388,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
 
         // Only the profile's devices are read (others cost polling time for nothing).
         if loops % 64 == 1 {
-            let only: Option<std::collections::HashSet<String>> = if profile.is_empty() {
-                None
-            } else {
-                Some(
-                    profile.axes.values().map(|b| b.device.guid.clone())
-                        .chain(profile.buttons.iter().chain(&profile.buttons_foot).map(|b| b.device.guid.clone()))
-                        .collect(),
-                )
-            };
+            let only: Option<std::collections::HashSet<String>> = if profile.is_empty() { None } else { Some(profile.device_guids()) };
             if let Some(sdl) = sdl.as_mut() {
                 // a setup sees every device (a new pedal box is not in the profile yet)
                 sdl.restrict(if setup.is_some() { None } else { only });
@@ -308,7 +423,14 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         }
         if setup_done {
             if let Some(wiz) = setup.take() {
+                let steering_before = profile.axes.get(&AxisRole::Steering).map(|b| (b.device.clone(), b.axis, b.min, b.max));
                 profile = wiz.into_profile();
+                let steering_after = profile.axes.get(&AxisRole::Steering).map(|b| (b.device.clone(), b.axis, b.min, b.max));
+                if steering_after.is_some() && steering_after != steering_before {
+                    // the force direction is checked on the wheel once it is open again (hands off for 2 s)
+                    dir_test_due = true;
+                    overlay::message("hands off the wheel: checking which way the force pushes", 4.0);
+                }
                 publish(&profile);
                 save_due = Some(Instant::now());
                 overlay::status(None);
@@ -329,6 +451,20 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 log::line("a device disconnected; its axes are ignored after it comes back until they move (no phantom brake or handbrake)");
             }
             last_device_count = devices.len();
+            // a device of the profile back under a new driver name (same device, new guid checksum): its bindings
+            // move to it (0.27.15)
+            for want in profile.device_guids() {
+                if devices.iter().any(|d| d.key.guid == want) {
+                    continue;
+                }
+                if let Some(d) = devices.iter().find(|d| crate::sdl::loose_guid(&d.key.guid) == crate::sdl::loose_guid(&want)) {
+                    let (to, name) = (d.key.guid.clone(), d.name.clone());
+                    let n = profile.rekey(&want, &to);
+                    log::line(format!("devices: {name} came back under a new driver name; its {n} bindings moved to it"));
+                    publish(&profile);
+                    save_due = Some(Instant::now() + Duration::from_millis(800));
+                }
+            }
             let sig = describe(&devices);
             if sig != last_devices {
                 log::line(format!("devices: {}", if sig.is_empty() { "none".to_string() } else { sig.clone() }));
@@ -368,10 +504,9 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         if !xinput_checked && started.elapsed() > Duration::from_secs(20) {
             xinput_checked = true;
             if xinput::calls() == 0 {
-                log::line("the game side never asked XInput for a pad: jaxe reads pads through SDL3, so the wheel is not a pad (no walking with it, no controller shifting) and jaxe may read the wheel and pedals as pads of its own (a car that will not move). If you set JAXE_SDL_PATH yourself, remove it (reg delete HKCU\\Environment /v JAXE_SDL_PATH /f) so the mod can steer jaxe to XInput.");
-                super::overlay::message("jaxe reads pads through SDL: wheel walking off, see the log", 10.0);
+                log::line("the game side never asked XInput for a pad: the loader reads pads its own way, so a real controller's shift buttons (Manual 6's controller rules) are off; the wheel itself does not need XInput (its buttons press the game's actions). If the wheel's pedals or a rim button act as a pad of the loader's own (a car that will not move, a button that pauses), that loader reads the wheel as a pad.");
             } else {
-                log::line("pads go through XInput: wheel-as-pad and controller shifting are active");
+                log::line("pads go through XInput: controller shifting is active");
             }
         }
 
@@ -398,9 +533,10 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
             }
         }
         if edges[4] {
-            // Close the wheel's effects and open them again at once.
+            // Close the wheel's effects and open them again half a second later (0.25.7: a Simagic wheel refused
+            // to open again at once, every other restart, until the next try 5 s later).
             ffb = None;
-            ffb_next_try = Instant::now();
+            ffb_next_try = Instant::now() + Duration::from_millis(500);
             log::line("force feedback restarted by hand");
             overlay::message("force feedback restarted", 2.0);
         }
@@ -409,7 +545,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         let hot_down: Vec<u8> = profile
             .hotkeys
             .iter()
-            .filter(|h| devices.iter().find(|d| d.key == h.device).and_then(|d| d.buttons.get(usize::from(h.button)).copied()).unwrap_or(false))
+            .filter(|h| devices.iter().find(|d| d.key == h.device).is_some_and(|d| crate::mapper::button_down(d, h.button)))
             .map(|h| h.what)
             .collect();
         let hot_pressed: Vec<u8> = if menu.open || setup.is_some() { Vec::new() } else { hot_down.iter().copied().filter(|w| !hot_prev.contains(w)).collect() };
@@ -417,7 +553,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         if edges.get(6).copied().unwrap_or(false) || hot_pressed.contains(&crate::profile::hotkey::WHEEL) {
             wheel_on = !wheel_on;
             if let (false, Some(driver)) = (wheel_on, ffb.as_mut()) {
-                driver.silence(profile.settings.ffb_flip);
+                driver.silence(force_flip(&profile));
             }
             if !wheel_on {
                 ffb = None;
@@ -518,6 +654,17 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
             handling_check = Instant::now();
             car_lock = handling::lock_of(ent);
         }
+        // Engine power and traction loss for this car (0.25.6).
+        let this_car = if ent != 0 && super::carmap::current_model() != 0 { Some(profile.car(super::carmap::current_model())) } else { None };
+        // given once the setting holds still for 0.6 s (0.25.8: scrolling to +400% gave the car every step between)
+        let power_now = this_car.as_ref().map_or(0, |c| c.power);
+        if power_asked.0 != power_now {
+            power_asked = (power_now, Instant::now());
+        }
+        if power_now == 0 || power_asked.1.elapsed() >= Duration::from_millis(600) {
+            tick::POWER_WANT.store((power_now as f32 / 100.0).to_bits(), Relaxed);
+        }
+        traction.tick(ent, this_car.as_ref().and_then(|c| c.traction));
         let lock_pct = profile.car(super::carmap::current_model()).lock_pct;
         if lock_tuner.tick(ent, if ent != 0 && super::carmap::current_model() != 0 { lock_pct } else { 0 }) == handling::Change::Written {
             super::carmap::remeasure_lock();
@@ -532,7 +679,52 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         };
         overlay::LOCK_DEG.store(lock_rad.to_degrees().to_bits(), Relaxed);
 
-        let controls = read_controls(&profile, &devices).filter(|_| setup.is_none() && wheel_on).map(|mut c| {
+        // The handover: someone drives with a controller or the keyboard. With the game's controller pressed by the
+        // wheel, the game's own action values carry the wheel too: then a real controller is told by the pad writer's
+        // real input, the keyboard by its keys.
+        let pad_live = super::padwriter::live();
+        if pad_was_live != Some(pad_live) {
+            pad_was_live = Some(pad_live);
+            log::line(if pad_live {
+                "game controller: the game has a controller; the wheel presses it"
+            } else {
+                "game controller: the game has no controller right now; the wheel presses the game actions (walking, pedals, horn)"
+            });
+        }
+        if game_focused() && [0x57u16, 0x41, 0x53, 0x44].iter().any(|&k| key_down(k)) {
+            kb_at = tick::now_ms();
+        }
+        {
+            let raw = read_controls(&profile, &devices);
+            let real_at = if pad_live { super::padwriter::real_at().max(kb_at) } else { super::actions::real_drive_at() };
+            let real_ago = tick::now_ms().saturating_sub(real_at);
+            match handed {
+                None if wheel_on && mode == Mode::Car && setup.is_none() && !menu.open && real_ago < 250 => {
+                    handed = Some(raw.map_or(0.0, |c| c.steer));
+                    if let Some(driver) = ffb.as_mut() {
+                        driver.silence(force_flip(&profile));
+                    }
+                    ffb = None;
+                    overlay::message("controller drives: wheel resting", 2.0);
+                    log::line("handover: a controller or the keyboard drives; the wheel lets go (no steering, pedals or force)");
+                }
+                Some(at) => {
+                    let moved = raw.is_some_and(|c| (c.steer - at).abs() > 0.03 || c.throttle > 0.2 || c.brake > 0.2);
+                    if !wheel_on || mode != Mode::Car || (real_ago > 1500 && moved) {
+                        handed = None;
+                        ffb_next_try = Instant::now();
+                        if wheel_on && mode == Mode::Car {
+                            overlay::message("wheel drives", 1.5);
+                            log::line("handover: the wheel drives again (moved after the controller was idle 1.5 s)");
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        let wheel_live = wheel_on && handed.is_none();
+        super::camera::WHEEL_DRIVING.store(wheel_live && mode == Mode::Car && setup.is_none(), Relaxed);
+        let controls = read_controls(&profile, &devices).filter(|_| setup.is_none() && wheel_live).map(|mut c| {
             // 1:1 steering: the rim turns the front wheels by the steering ratio; past the car's lock the soft lock
             // holds the rim. Otherwise full rim = full lock, as before.
             let s = &profile.settings;
@@ -578,7 +770,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         cruise_cc.accel = profile.settings.cruise_accel.clamp(25, 600) as f32 / 100.0;
         cruise_cc.decel = profile.settings.cruise_decel.clamp(25, 600) as f32 / 100.0;
         // (still shaping the pedals with the menu open: the limiter must not let go while you change a setting)
-        if cruise_mode > 0 && mode == Mode::Car && profile.settings.direct_inputs && wheel_on {
+        if cruise_mode > 0 && mode == Mode::Car && profile.settings.direct_inputs && wheel_live {
             if !roads_tried {
                 roads_tried = true;
                 roads = super::roads::Roads::find(super::image::base());
@@ -663,36 +855,15 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         super::watchdog::DRIVING.store(mode == Mode::Car, Relaxed);
         // The car map (DriveLab's): the wheels, the gearbox and the front tyres for the force feedback, read only.
         car_probe.tick(if mode == Mode::Car { tick::vehicle_object() as usize } else { 0 }, tick::forward_speed());
-        // Log the road surface under each tyre (Experiments, 0.24.0).
-        if profile.settings.probe_surface && mode == Mode::Car {
-            surface_probe.tick(tick::vehicle_object() as usize, tick::forward_speed());
-        }
-        // Map the wheel objects (Experiments).
-        if profile.settings.map_wheels && !wheels_started {
-            wheels_started = true;
-            super::carmap::start_wheel_map();
-        }
-        if !profile.settings.map_wheels && wheels_started {
-            super::carmap::stop_wheel_map();
-        }
-        if super::carmap::WHEEL_MAP_DONE.swap(false, Relaxed) {
-            wheels_started = false;
-            profile.settings.map_wheels = false;
-            save_due = Some(Instant::now());
-            if menu.open {
-                overlay::set_menu(Some(menu.view(&profile)));
-            }
-        }
 
         // Reverse: stop and hold the brake (0.13.3: the "reverse on brake" switch is gone; off, it left manual cars
         // unable to back up).
         gearbox::set_auto_reverse(true);
 
         // The gearbox: throttle (to find the player's car), clutch pedal, paddles.
-        let paddle_bindings = |to: PadButton| {
-            profile.buttons.iter().filter(move |b| b.to == to).any(|b| {
-                devices.iter().find(|d| d.key == b.device).and_then(|d| d.buttons.get(usize::from(b.button)).copied()).unwrap_or(false)
-            })
+        // 0.27.14: the paddles are paddles (no longer the pad's B and X)
+        let paddle_held = |up: bool| {
+            profile.paddles.iter().filter(|b| b.up == up).any(|b| devices.iter().find(|d| d.key == b.device).is_some_and(|d| crate::mapper::button_down(d, b.button)))
         };
         let direct_paddles = profile.settings.paddles_direct && gearbox::is_installed() && mode == Mode::Car;
         if mode == Mode::Car {
@@ -708,7 +879,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
             gearbox::set_wheel_clutch(clutch_down);
             gearbox::set_wheel_brake(controls.map_or(0.0, |c| c.brake));
             if direct_paddles && !menu.open {
-                match paddles.update(paddle_bindings(PadButton::B), paddle_bindings(PadButton::X), tick::now_ms()) {
+                match paddles.update(paddle_held(true), paddle_held(false), tick::now_ms()) {
                     Some(Paddle::Up) => gearbox::shift(1),
                     Some(Paddle::Down) => gearbox::shift(-1),
                     Some(Paddle::Switch) => {
@@ -737,24 +908,40 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 log::line(format!("gearbox: shift mode {name}"));
             }
             h_mode_prev = mode_down;
-            let pos = crate::hshifter::position(profile.shifter.iter().filter(|b| held(b)).map(|b| b.gear));
-            let was_blocked = h_state.blocked;
-            if h_state.step(pos, gearbox::h_mode() == crate::hshifter::WITH_CLUTCH, gearbox::clutch_pressed()) && gearbox::h_mode() > 0 && gearbox::is_manual() {
-                if h_state.blocked && !was_blocked {
-                    overlay::message("clutch!", 1.0);
-                    log::line(format!("gearbox: H {} without the clutch: neutral until it is pressed", crate::hshifter::gear_name(pos.unwrap_or(0))));
-                } else if let Some(g) = h_state.engaged {
-                    log::line(format!("gearbox: H {}", crate::hshifter::gear_name(g)));
-                } else {
-                    log::line("gearbox: H neutral");
-                }
+            let h_mode=gearbox::h_mode();
+            let session=(h_mode>0 && gearbox::is_manual()).then(tick::vehicle_handle);
+            // Don't carry an outstanding clutch cycle or an old gear to another vehicle or out of H mode.
+            if session!=h_session {
+                h_state=crate::hshifter::State::default();
+                h_session=session;
             }
-            gearbox::set_h_gear(h_state.engaged);
+            if session.is_some() {
+                let pos=crate::hshifter::position(profile.shifter.iter().filter(|b| held(b)).map(|b| b.gear));
+                let was_blocked=h_state.blocked;
+                let was_clutch=h_state.clutch_cycle;
+                let changed=h_state.step(pos,h_mode==crate::hshifter::WITH_CLUTCH,gearbox::clutch_pressed());
+                gearbox::set_h_command(h_state.command_word());
+                if changed {
+                    if h_state.blocked && !was_blocked {
+                        overlay::message("clutch!",1.0);
+                        log::line(format!("gearbox: H {} without the clutch: neutral until a clutch cycle completes",crate::hshifter::gear_name(pos.unwrap_or(0))));
+                    } else if let Some(g)=h_state.engaged {
+                        log::line(format!("gearbox: H {}{}",crate::hshifter::gear_name(g),if was_clutch {" committed on clutch release"} else {""}));
+                    } else {
+                        log::line(if was_clutch {"gearbox: H neutral committed on clutch release"} else {"gearbox: H neutral"});
+                    }
+                }
+            } else {
+                gearbox::set_h_command(h_state.command_word());
+            }
         } else {
             gearbox::set_wheel_throttle(0.0);
             gearbox::set_wheel_clutch(false);
             gearbox::set_wheel_brake(0.0);
             clutch_down = false;
+            h_state=crate::hshifter::State::default();
+            h_session=None;
+            gearbox::set_h_command(h_state.command_word());
             paddles = Paddles::default();
         }
 
@@ -762,6 +949,27 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         // when they shift directly.
         // (nothing reaches the game from the wheel while a setup binds it)
         let wheel_pad = build_pad(&profile, &devices, mode, tick::DIRECT_ACTIVE.load(Relaxed), false).filter(|_| setup.is_none() && wheel_on).map(|mut p| {
+            // H-shifter in R (0.27.15): the pedals on the controller swap too (the throttle is the game's reverse, its
+            // left trigger; the brake its right). The direct throttle was already backward, but the throttle pedal also
+            // pressed the right trigger, "accelerate", which the game took as braking while rolling back: the fronts
+            // locked.
+            if mode == Mode::Car && gearbox::h_reverse() == Some(true) {
+                std::mem::swap(&mut p.left_trigger, &mut p.right_trigger);
+            }
+            // the paddles when they do not shift (on foot, in menus, or "Paddles shift directly" off): the pad's B and X,
+            // as they always were
+            if !direct_paddles {
+                if paddle_held(true) {
+                    p.set(PadButton::B);
+                }
+                if paddle_held(false) {
+                    p.set(PadButton::X);
+                }
+            }
+            // handed over to a controller (0.27.11): the rim's buttons still work, the pedals and sticks rest
+            if handed.is_some() {
+                p = crate::pad::Pad { buttons: p.buttons, ..crate::pad::Pad::default() };
+            }
             // the pad's pedal triggers follow the limiter or cruise too (they stay on the pad for Manual 6)
             if let Some((t, b)) = cruise_pedals {
                 p.right_trigger = crate::pad::trigger(t);
@@ -825,14 +1033,19 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 nav = Some(Nav::Select);
             }
             menu_prev_select = select;
-            // A controller's B, or Start or Back, close it (not while View + Start, the combo, is still held from
-            // opening it). The wheel's B is a shift paddle: not a close.
-            let close = real & PadButton::B.bit() != 0 || (!combo && (bit(PadButton::Start) || bit(PadButton::Back)));
+            // Start or Back close it (not while View + Start, the combo, is still held from opening it). Backspace or a
+            // controller's B or the rim's B go back (0.27.13): out of a page, then closed.
+            let close = !combo && (bit(PadButton::Start) || bit(PadButton::Back));
             if close && !menu_prev_close {
                 menu.open = false;
                 overlay::set_menu(None);
             }
             menu_prev_close = close;
+            let back = real & PadButton::B.bit() != 0 || bit(PadButton::B) || k(0x08);
+            if back && !menu_prev_back && menu.open && menu.back() {
+                overlay::set_menu(None);
+            }
+            menu_prev_back = back;
             // Mouse clicks on the menu (0.24.1) act like presses.
             let mut outs = Vec::new();
             for c in overlay::take_clicks() {
@@ -868,6 +1081,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                         Action::SetupButtons => Wizard::buttons(existing),
                         Action::SetupShifter => Wizard::shifter(existing),
                         Action::SetupHotkeys => Wizard::hotkeys(existing),
+                        Action::BindAction(id) => Wizard::action(existing, id),
                     });
                     log::line(format!("setup: {a:?} started"));
                     menu.open = false;
@@ -879,28 +1093,109 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
             }
         } else {
             menu_prev_close = true;
+            menu_prev_back = true;
             let _ = overlay::take_clicks();
         }
 
+        // The wheel's controller state, pressed as the game's own actions (0.27.0; no XInput pad any more).
+        // Consume physical edges even when the menu is open or the player is on foot.
+        // A button held while exiting setup must not unexpectedly start/stop the engine.
+        let cabin_held = crate::actions::held(&profile, &devices);
+        let cabin_edges = crate::actions::native_presses(&cabin_held, &mut cabin_prev) & crate::actions::CABIN_MASK;
+        let cabin_active = !menu.open && setup.is_none() && wheel_on && mode == Mode::Car && game_focused();
+        super::cabin::set_input_active(cabin_active);
+        if cabin_active && cabin_edges != 0 {
+            let brake = crate::mapper::read_axis(&profile, &devices, AxisRole::Brake).unwrap_or(0.0);
+            let clutch = crate::mapper::read_axis(&profile, &devices, AxisRole::Clutch).unwrap_or(0.0);
+            super::cabin::enqueue(cabin_edges, brake, clutch);
+        }
+        // Only direct/pad drive input is gated; buttons and accessory actions remain available.
         match wheel_pad {
             Some(mut pad) => {
-                if direct_paddles {
-                    pad.buttons &= !(PadButton::B.bit() | PadButton::X.bit());
+                if mode == Mode::Car && super::cabin::blocks_drive() {
+                    let reverse = gearbox::h_reverse() == Some(true);
+                    if reverse { pad.left_trigger = 0; } else { pad.right_trigger = 0; }
+                    // At rest either trigger may start/reverse a vehicle. Physical pedal state above is unchanged.
+                    if tick::forward_speed().abs() < 0.8 { pad.left_trigger = 0; pad.right_trigger = 0; }
+                }
+                // the clutch pedal as LB is the gearbox's in a manual car (Manual 6's rule), never the game's LB
+                if mode == Mode::Car && gearbox::is_installed() && gearbox::is_manual() {
+                    pad.buttons &= !PadButton::LeftShoulder.bit();
                 }
                 if menu.open {
                     pad.buttons = 0;
                 }
-                xinput::set_virtual(Some(pad));
+                // walking with a controller or the keyboard: the wheel's stick lets go
+                let walk_at = if pad_live { super::padwriter::real_at().max(kb_at) } else { super::actions::real_walk_at() };
+                if mode == Mode::Foot && tick::now_ms().saturating_sub(walk_at) < 1500 {
+                    pad.lx = 0;
+                    pad.ly = 0;
+                }
+                // car buttons: in a car the rim button is its car control, not its pad button; on foot it is the pad's
+                let held = if menu.open || mode != Mode::Car { Vec::new() } else { crate::actions::held(&profile, &devices) };
+                if mode == Mode::Car {
+                    pad.buttons &= !crate::actions::car_mask(&profile, &devices);
+                    pad.buttons |= presets.bits(&held, Instant::now());
+                } else {
+                    presets.bits(&[], Instant::now());
+                }
+                let natives = crate::actions::native_presses(&held, &mut native_prev) & !crate::actions::CABIN_MASK;
+                if natives != 0 {
+                    tick::car_function(natives);
+                }
+                let rows = crate::actions::rows_of(&held);
+                if pad_live {
+                    // the game's controller takes it all as a controller's; the horn stays a game action
+                    super::padwriter::set(Some(&pad));
+                    super::actions::set_wanted(&crate::actions::with_held(Vec::new(), &rows));
+                } else {
+                    super::padwriter::set(None);
+                    super::actions::set_wanted(&crate::actions::with_held(crate::actions::from_pad(&pad, mode), &rows));
+                }
             }
-            None => xinput::set_virtual(None),
+            None => {
+                super::padwriter::set(None);
+                super::actions::set_wanted(&[]);
+            }
         }
 
         // Force feedback.
         super::watchdog::stage(3);
+        // The game closing: its window goes first, then the process ends without a word to this thread. Stop the
+        // forces the moment the window is gone (after it was there once), and open none again.
+        if (CLOSING.load(Relaxed) && !game_closing) || window_check.elapsed() >= Duration::from_millis(100) {
+            window_check = Instant::now();
+            let has = game_has_window();
+            window_seen |= has;
+            if has && !window_watched {
+                window_watched = watch_game_window();
+                if window_watched {
+                    log::line("the game's window is watched: forces stop the moment it closes");
+                }
+            }
+            // a close that did not happen (the game asked "quit?" and stayed): forces back after 3 s
+            if game_closing && has && closing_at.elapsed() > Duration::from_secs(3) {
+                game_closing = false;
+                CLOSING.store(false, Relaxed);
+                FORCES_STOPPED.store(false, Relaxed);
+                ffb_next_try = Instant::now();
+                log::line("the game's window is still there: forces back on");
+            }
+            if (window_seen && !has || CLOSING.load(Relaxed)) && !game_closing {
+                closing_at = Instant::now();
+                game_closing = true;
+                if let Some(driver) = ffb.as_mut() {
+                    driver.silence(force_flip(&profile));
+                }
+                ffb = None;
+                FORCES_STOPPED.store(true, Relaxed);
+                log::line("the game's window closed: forces stopped (the game is exiting)");
+            }
+        }
         let ffb_device = profile.axes.get(&AxisRole::Steering).map(|b| &b.device).filter(|k| devices.iter().any(|d| &d.key == *k)).cloned();
-        if profile.settings.ffb && wheel_on && ffb.is_none() && Instant::now() >= ffb_next_try {
+        if profile.settings.ffb && wheel_live && !game_closing && ffb.is_none() && Instant::now() >= ffb_next_try {
             if let (Some(key), Some(sdl)) = (&ffb_device, sdl.as_mut()) {
-                match FfbDriver::open(sdl, key, profile.settings.ffb_flip) {
+                match FfbDriver::open(sdl, key, force_flip(&profile)) {
                     Ok((driver, text)) => {
                         log::line(text);
                         ffb = Some(driver);
@@ -913,7 +1208,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                         if ffb_tries == 1 || ffb_tries % 12 == 0 {
                             log::line(format!("force feedback unavailable: {e} (is the wheel's software running with force feedback on: Pit House, G HUB, Fanalab...?)"));
                         }
-                        ffb_next_try = Instant::now() + Duration::from_secs(5);
+                        ffb_next_try = Instant::now() + Duration::from_secs(if ffb_tries == 1 { 1 } else { 5 });
                     }
                 }
             }
@@ -932,13 +1227,38 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 if focus.0.elapsed() >= Duration::from_millis(200) {
                     let now_focus = game_focused();
                     wake |= now_focus && !focus.1;
+                    if now_focus != focus.1 {
+                        // 0.25.10: say why the force stopped (a log ended with the wheel gone slack and no reason)
+                        log::line(if now_focus {
+                            "game window back in front".to_string()
+                        } else {
+                            format!("game window not in front (forces stay on); in front now: {}", foreground_owner())
+                        });
+                    }
                     focus = (Instant::now(), now_focus);
                 }
                 let fresh = tick::telemetry().is_some_and(|(_, age)| age < crate::ffb::STALE_AFTER);
                 wake |= fresh && !telemetry_fresh;
-                let paused = super::carmap::paused();
+                // 0.25.12: forces stop when the car's own motion stops updating (the game really paused, a menu,
+                // a loading screen), not on the pause flag or window focus alone: vodka set both while the game kept
+                // running (no menu, no other window on screen) and the wheel went slack mid-drive. Moving and every
+                // reading bit-for-bit the same for 0.4 s = frozen; a parked car (all near 0) is not counted.
+                let snap: [u32; 4] = std::array::from_fn(|i| tick::TELEM[i].load(Relaxed));
+                if snap != frozen_snap.0 {
+                    frozen_snap = (snap, Instant::now());
+                }
+                let moving_snap = f32::from_bits(snap[0]).abs() + f32::from_bits(snap[1]).abs() > 0.3;
+                let paused = fresh && moving_snap && frozen_snap.1.elapsed() >= Duration::from_millis(400);
+                let flag = super::carmap::paused();
+                if flag != pause_flag_seen {
+                    log::line(if flag { "the game's pause flag is on (forces stay on while the car keeps moving)" } else { "the game's pause flag is off" });
+                    pause_flag_seen = flag;
+                }
                 if paused && !was_paused {
                     pauses += 1;
+                    log::line("the car's motion stopped updating (game paused or a menu): forces fade out until it moves again");
+                } else if was_paused && !paused {
+                    log::line("the car's motion is updating again: forces back");
                 }
                 wake |= was_paused && !paused;
                 was_paused = paused;
@@ -953,7 +1273,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 let now_i = Instant::now();
                 let dt = now_i.saturating_duration_since(ffb_last_step).as_secs_f32();
                 ffb_last_step = now_i;
-                let motion = if focus.1 && !paused {
+                let motion = if !paused {
                     tick::telemetry().map(|(mut t, age)| {
                         // The front tyres straight from the car map, read here on the device thread every 8 ms
                         // (0.18.6). Through the game's script tick they came 20 to 28 times a second, up to 130 ms
@@ -1015,7 +1335,50 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 } else {
                     ffb_model.step(dt, motion, wheel, &tuning)
                 };
-                if profile.settings.ffb && focus.1 {
+                // The force direction, settled after a steering setup (0.25.13): a gentle push one way, then the
+                // other, with hands off; the rim's movement says whether the force pushes the way the model means.
+                // Reverse force direction is set from it (still there for wheel software that flips it later).
+                if dir_test_due && dir_test.is_none() {
+                    dir_test_due = false;
+                    dir_test = Some((now_i + Duration::from_secs(2), None, None));
+                    log::line("force direction: checking in 2 s (hands off the wheel)");
+                }
+                let mut forces = forces;
+                if let Some(t) = dir_test.as_mut() {
+                    const PUSH: f32 = 0.12;
+                    if now_i < t.0 {
+                        forces = crate::ffb::Forces::default();
+                    } else {
+                        let el = now_i.saturating_duration_since(t.0);
+                        if el < Duration::from_millis(300) {
+                            t.1.get_or_insert(wheel.input);
+                            forces = crate::ffb::Forces { constant: PUSH, ..Default::default() };
+                        } else if el < Duration::from_millis(600) {
+                            t.2.get_or_insert(wheel.input);
+                            forces = crate::ffb::Forces { constant: -PUSH, ..Default::default() };
+                        } else {
+                            let (a, b, c) = (t.1.unwrap_or(f32::NAN), t.2.unwrap_or(f32::NAN), wheel.input);
+                            let (d1, d2) = (b - a, c - b);
+                            const MOVED: f32 = 0.004;
+                            if d1 > MOVED && d2 < -MOVED {
+                                log::line(format!("force direction: checked on the wheel, the force pushes the right way (moved {d1:+.3} then {d2:+.3}); Reverse force direction {}", if profile.settings.ffb_flip { "ON" } else { "off" }));
+                                overlay::message("force direction checked: right way", 4.0);
+                            } else if d1 < -MOVED && d2 > MOVED {
+                                profile.settings.ffb_flip = !profile.settings.ffb_flip;
+                                save_due = Some(Instant::now());
+                                publish(&profile);
+                                log::line(format!("force direction: checked on the wheel, the force pushed the wrong way (moved {d1:+.3} then {d2:+.3}); Reverse force direction set {}", if profile.settings.ffb_flip { "ON" } else { "off" }));
+                                overlay::message("force direction checked: reversed it for this wheel", 4.0);
+                            } else {
+                                log::line(format!("force direction: not checked (the rim did not follow the test push: {d1:+.3} then {d2:+.3}; hands on it, or a weak force); Reverse force direction left {}", if profile.settings.ffb_flip { "ON" } else { "off" }));
+                                overlay::message("force direction: not checked (hands on the wheel?); left as it was", 4.0);
+                            }
+                            dir_test = None;
+                            forces = crate::ffb::Forces::default();
+                        }
+                    }
+                }
+                if profile.settings.ffb {
                     dir_check.push(forces.constant, wheel.input);
                 }
                 if let Some((_, age)) = motion {
@@ -1039,7 +1402,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 }
                 let center = profile.axes.get(&AxisRole::Steering).and_then(|b| b.center).unwrap_or(0);
                 super::watchdog::stage(4);
-                driver.apply(&forces, center, profile.settings.ffb_flip, now_i);
+                driver.apply(&forces, center, force_flip(&profile), now_i);
             }
         }
 
@@ -1062,6 +1425,15 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         perf.2 += busy;
         perf.3 = perf.3.max(busy);
         if perf.0.elapsed() >= Duration::from_secs(30) {
+            if let Some(r) = super::actions::report() {
+                log::line(r);
+            }
+            log::line(format!("game controller: the game's pad update ran {} times", super::padwriter::runs()));
+            let (calls, held, followed) =
+                (super::camera::CALLS.swap(0, Relaxed), super::camera::HELD.swap(0, Relaxed), super::camera::FOLLOWED.swap(0, Relaxed));
+            if calls > 0 {
+                log::line(format!("car camera: the game's auto-center ran {calls} times while the wheel drove, {held} of them held (not following); the mod let {followed} follow"));
+            }
             let secs = perf.0.elapsed().as_secs_f64();
             let ticks = tick::TICK_COUNT.swap(0, Relaxed);
             let tick_sum = tick::TICK_US_SUM.swap(0, Relaxed);
@@ -1290,4 +1662,14 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
             unsafe { timeEndPeriod(1) };
         }
     }
+}
+
+/// Which way the constant force goes on the device (0.25.7). The model's force is in the steering's frame (positive
+/// pushes toward positive steering); a steering axis set up backwards (left read at the high end, as a wheel set up
+/// turned the other way gives) turns that around on the rim, so it is turned back here and Reverse force direction
+/// stays a property of the wheel only. Before, setting the steering up again the other way round made the force push
+/// away from centre and lock the wheel to one side.
+fn force_flip(profile: &Profile) -> bool {
+    let backwards = profile.axes.get(&AxisRole::Steering).is_some_and(|b| (b.min > b.max) != b.invert);
+    profile.settings.ffb_flip != backwards
 }

@@ -1,5 +1,332 @@
 # Changelog
 
+## 0.27.23 – car camera follow (from DrDraxon's 0.27.19)
+
+- **The car camera follows the car again.** The game calls its camera auto-center with flag 0 even when it wants the
+  camera to follow, so the old `flag & 0xFF != 0` check never took over and jaxe's hook on the same call kept the
+  camera where the mouse left it. While the wheel drives and the mouse has rested 1.5 s, the call now goes to the
+  game's own function; otherwise jaxe's hook runs as before. One line in `src/native/camera.rs`. Tested in game.
+
+## 0.27.22 – H-shifter commit on clutch release
+
+- Hold the previously committed H gear while a physical clutch press is held, with torque disconnected. Commit only the final lever position on release (both H modes); no intermediate neutral or raw ratio in HUD/SimHub. Clutch-required mode still rejects a pedal-free gear engagement; pedal-free neutral remains immediate.
+- Atomically publish H gear and clutch-cycle latch; use one snapshot for the H limits and displayed/exported logical gear. Keep an already-open clutch open through a gearbox update if a release arrives mid-update. Existing native physical gear range caps unchanged.
+- Same read-only signed gear export and SimHub encoding. Preserve automatic, paddle shift, radio, ignition settings and FFB.
+- Added regression tests for exact 1→2 sequence, R/N, blocked gear, gear unavailable, raw-ratio changes and native caps. Windows build/in-game validation pending.
+
+## 0.27.21 – radio volume and ignition persistence
+
+- Added separate learnable Radio volume down/up buttons; 10% steps using the existing guarded game media preference from Enhanced Driving and Enhanced Motion. Fresh readback, range checks and supported-image/writable-page checks. No system or master audio write.
+- Added native keep-engine-running-on-exit (`SET_VEHICLE_KEEP_ENGINE_ON_WHEN_ABANDONED`, hash `0x17C5DC7CEAB64580`, RVA `0x04A93B50`; identity verified at runtime, data source https://gta6.gg/natives/0x17C5DC7CEAB64580/). Manual ignition sets persistence only for the confirmed running vehicle, clears before stopping, does not remove on exit, and restores stock flag when manual ignition is disabled in a vehicle previously managed by this mod. No forced restart of an unattended vehicle.
+- Existing bindings, radio names, H neutral, gear export, FFB and SimHub protocol unchanged.
+- Static validation only; Windows build and in-game validation pending.
+
+## 0.27.20 – radio names and neutral contract
+
+- Embedded all 22 recovered station labels from the previous observed radio enumeration; no separate INI required. Existing user-configured name overrides still work.
+- Explicit regression tests for releasing any H-shift gear or reverse into N without clutch, in both H modes; held clutch alone does not force N when a gear is engaged. Existing behavior preserved.
+- Documented precise existing Enhanced Motion/SimHub encoding (N = UINT32_MAX, R = 0, forward unchanged). Signed wheel export remains compatible. No new SimHub protocol or decoder.
+- Windows compilation and in-game validation pending.
+
+## 0.27.19 – cockpit integration
+
+- Radio on/off and previous/next station: queued direct radio commands, checked native fallback, confirmed readback and optional verified name table.
+- Optional manual ignition (Yes/No, default No) and dedicated button, in automatic and manual. Physical brake/clutch interlock, verified stationary speed, engine readback, wheel drive interlock.
+- Logical H Neutral published immediately; read-only signed `wg_effective_gear_v1` DLL export for a separate telemetry bridge.
+- Existing lights, windows, FFB, camera and motion code unchanged beyond the scoped command/ignition integration.
+- Windows build and in-game tests are pending; see README and SIMHUB-HANDOFF.md.
+
+## 0.27.18
+
+- **The car camera follow works next to jaxe.** jaxe already hooks the game's camera auto-center call, so 0.27.16
+  refused to hook it ("another mod there?"). Now the mod hooks it on top: while the wheel drives and the mouse
+  rests, the game's own follow runs; every other call goes on to jaxe's hook as before.
+
+## 0.27.17
+
+- **Moving the mouse while driving no longer drops the frame rate.** The pedals still went to the game's controller
+  as triggers in direct mode (a leftover from when Manual 6 found the car by them; the gearbox reads the car itself
+  now), so the game saw a controller in use and, with the mouse moving, switched between controller and keyboard
+  every frame, reloading its button prompts each time. The pedals now only go into the car directly.
+- (from 0.27.16) the car camera follows the car while the wheel drives and the mouse rests.
+
+## 0.27.16
+
+- **The car camera follows the car again.** Since the wheel stopped being a pretend controller (0.27.0) the game
+  took the player for keyboard and mouse, and in that mode its car camera stays where it was left. While the wheel
+  drives and the mouse has not moved for 1.5 s, the game's own auto-center now runs as it does on a controller
+  (truekeys' find of the call). Move the mouse and the camera stays where you put it until it rests again.
+- (from 0.27.15) H-shifter reverse: the pedals swap on the controller too (no front-wheel lock); renamed devices.
+
+## 0.27.15
+
+- **H-shifter reverse no longer locks the front wheels.** In R the throttle was backward in the direct inputs but
+  still pressed the controller's "accelerate" trigger, which the game took as braking while rolling back. In R the
+  pedals now swap on the controller too.
+- **A device under a new driver name is still yours.** A driver update can rename a device ("G920 ..." became
+  "Logitech G920 ..."), which changes its ID; the shifter stayed closed until it was set up again. Devices now match
+  without the name part, and the bindings move over by themselves (the log says so).
+
+## 0.27.14
+
+- **The paddles are paddles; the rim's B and X are B and X.** The paddles used to be set up as the pad's B and X,
+  which left a rim's own B and X buttons with nothing to do. Now the paddles have bindings of their own (they shift;
+  on foot and in menus they still act as B and X), and **Set up rim buttons** asks for the rim's B and X too, so in a
+  car B does the lights and X the door as on a controller. Profiles move over by themselves: your paddles stay
+  paddles. Run Set up rim buttons once to give B and X their rim buttons.
+- The rim's B goes back in the menu too.
+
+## 0.27.13
+
+- **Backspace goes back in the menu** (a controller's B too): out of a page to the page list, and from the page
+  list the menu closes. Start or Back still close it at once.
+
+## 0.27.12
+
+- The game's controller counts as there until its pad update has been quiet 1.5 s (it flipped between the
+  controller and the game actions every few seconds; the game skips its pad update now and then).
+- Car buttons bound in older versions to entries that are gone are dropped from the profile.
+
+## 0.27.11
+
+- **Car buttons keep working when a controller takes over.** A handover rested the rim's buttons too, so the
+  lights, windows and high beam went dead until the wheel took back. Now only steering, pedals and force rest.
+- **No false handovers from a controller's buttons.** With the game's controller pressed, any button on a real pad
+  (the menu, the map) counted as driving; now only its triggers and left stick do, and never while the mod's menu
+  is open.
+- **Forces stop when the game closes, even when it closes fast.** The mod watches the game's own window messages
+  (close, destroy, end of session) and stops the forces before the game goes on closing (at most 150 ms). A close
+  the game cancels (a "quit?" it stays from) brings the forces back after 3 s.
+- Radio next / previous station removed: the game never reads those actions from a mod (0 reads in the log).
+
+## 0.27.10
+
+- **Car buttons, after testing:** headlights and indicators are the controller's taps again (they worked, and the
+  game keeps its own state that way); front windows are the game's window native (the controller's X was the door);
+  new **Radio: next station** and **previous station** press the game's radio actions without the menu; the radio /
+  car menu hold stays. High beam is the game's native. Door / window and the native headlights / indicators of
+  0.27.9 are gone.
+
+## 0.27.9
+
+- **Car buttons are the game's own vehicle functions:** headlights, high beam, indicator left and right, front
+  windows. Each press toggles them through the game's natives (VISE's table and notes for this build), whatever the
+  controller or loader; the log says what each press did. Horn stays the game's horn action; radio / car menu is a
+  hold of the controller's D-pad left. Door / window by X is gone (the windows have their own button now).
+- (from 0.27.8) H-shifter reverse drives, quick shifter teaching, soft lock at most 4 Nm.
+
+## 0.27.8
+
+- **H-shifter reverse drives.** With the shifter in R the throttle pedal now backs the car up (and the brake
+  brakes); before, the throttle asked the game for forward and it flipped between 1st and R. In a forward gear the
+  brake never reverses the car.
+- **Teaching the shifter quickly works.** A gear you already moved into during the pause after its prompt counts
+  now; before it was never seen and the step ran out.
+- **Soft lock at most 4 Nm.** It used the base's full force (8 Nm on an RS50 pushed the rim back off the lock).
+- The log names the car's gear slots when it finds the car (to see whether the game has a neutral of its own, for
+  telemetry tools that show the game's gear: in H neutral they still show the last gear).
+
+## 0.27.7
+
+- **The wheel presses the game's own controller.** The game takes most car functions only from its controller, so
+  the wheel's buttons, D-pad, pedals and sticks now go into the game's controller inside the game (truekeys' pad
+  writer): B the lights, the D-pad the radio and indicators, X the door, A the handbrake, as on a pad. No XInput,
+  whatever the loader. When the game has no controller (VODKA's keyboard mode may not), the wheel falls back to the
+  game actions (walking, pedals, horn); the log says which.
+- **Car buttons slimmed:** horn, headlights, indicator left and right, radio / car menu, door / window. They press
+  the controller for you in a car (a tap, or the radio's hold), so a rim button can do them without being B or the
+  D-pad. Engine, camera, phone, map and the second page are gone.
+- Handover with the game's controller pressed: a real controller is told by its own input, the keyboard by W A S D.
+
+## 0.27.6
+
+- **The wheel lets go when the game exits.** The game closes its window first and then ends the process without
+  warning, so the last force stayed on the wheel (full lock). Forces now stop the moment the game's window is gone.
+- Car buttons: the 0.27.5 log shows the game resolves every action but never reads headlights, indicators, camera,
+  wheel menu, engine or shoot through the value rows (and the horn is read but does not sound): those go through
+  another path in the game. Next build picks that path.
+
+## 0.27.5
+
+- **Car buttons fire now (taps above all).** The game counts a press as "just pressed" for the one frame where an
+  action's value differs from the frame before, so the wheel's values must step exactly once a frame, right after
+  the game's input update (truekeys' finding). They stepped on the script tick instead: a tap could count twice
+  (headlights on and straight off) or be missed. The step now hangs on the game's input update.
+- **Headlights is the game's VEH_HEADLIGHT_NEXT** (a controller's B tap in a car, per truekeys); in a car the rim's
+  B does it too. The other headlight action is on More car buttons. A Headlights button set in 0.27.1 to 0.27.4 is
+  on the other one: set it again.
+- The log says, for each car button press, whether the game's controls have it and how often the game read it
+  while held.
+
+## 0.27.4
+
+- **Set up rim buttons asks for the D-pad too** (up, right, down, left). On rims whose D-pad is four buttons (Moza
+  ES: 5 to 8) it did nothing before: not in the game's menus, not in the mod's menu. A rim with a hat skips them
+  (Space).
+
+## 0.27.3
+
+- **The rim's D-pad can be a car button or hotkey** (indicator on D-pad left, and so on). The menu shows it as
+  "D-pad left". In a car that direction does the car control instead of the D-pad's.
+- **Switches that rest "on" bind now.** A car button or hotkey takes the first rim button that changes either
+  way, so a radio or pit limiter switch that reports on at rest is caught when you press it.
+- **More car buttons page:** handbrake on a button, shoot, aim, headlight mode, radio next and previous track, the
+  exterior toggle, roof, change seat, duck, cinematic camera, pause menu.
+- In a car the rim's A is the handbrake and RB shoots, as on a controller.
+
+## 0.27.2
+
+- **Car buttons page.** The car's own controls, each on a rim button of your choice: engine, get out, horn,
+  headlights, indicators, change camera, look behind, radio (next, previous, on / off), the wheel menu, phone and map.
+  Pick a row, press A, then press the rim button; Left clears it. Set only the ones you want, nothing to skip
+  through. In a car the button does its car control instead of its pad button; on foot it is its pad button again
+  (the horn button still jumps on foot). It leaves a wheel hotkey on the same button, those work everywhere.
+- **jaxe's pads are left alone.** The mod no longer points jaxe away from its own SDL pad input (it did that so the
+  wheel could be a pad, which it no longer is): PlayStation pads work alongside the wheel again. XInput is read only
+  for a real controller's shift buttons in the manual gearbox.
+
+## 0.27.0
+
+- **The wheel is no longer a pretend controller.** Its buttons, hat, pedals and walking press the game's own
+  actions (FiveNine's truekeys method and table): each button does what the same controller button does, so existing
+  setups keep working, but nothing goes through XInput any more. It works the same on vodka, larp and jaxe, and next
+  to a real controller or keyboard-and-mouse mods (JF PC Native). Walking is the game's analog move.
+- **Controller or keyboard takes over by itself.** Drive with a controller or the keyboard and the wheel rests: no
+  steering, no pedals, no force. Leave them alone for 1.5 s and turn the wheel or press a pedal: the wheel drives
+  again. On foot the wheel's walking steps aside while you walk with them. The wheel on/off hotkey still works.
+- The XInput hook stays only for a real controller's shift buttons and the menu's View + Start.
+
+## 0.26.1
+
+- **Traction loss in this car steps aside for other mods.** When the value the mod wrote changes in the same
+  handling, something else writes the field (a trainer's handling menu): the mod now leaves it to that writer and
+  does not put its stock back. Before, it took the other mod's value for the new stock: Nova's traction slider at
+  x1.15 turned the mod's 3.0 into 3.45, and resetting then wrote 3.45 into a Sultan whose stock is 0. A new handling
+  (the game rebuilt it) is still written again as before.
+
+## 0.26.0
+
+- **Force direction set by itself.** After Set up steering (or Set up everything), with hands off for 2 s, the wheel
+  gets a gentle push one way and then the other (0.3 s each, 12%); the rim's movement says whether the force pushes
+  the way it should, and Reverse force direction is set from it and saved. The log and the screen say what it found;
+  if the rim did not follow (hands on it), nothing changes. The switch stays, for wheel software that flips the
+  direction later.
+- **Stripped what is done** (findings kept in NOTES.md):
+  - Experiments: Map the wheel objects (and the field mapper), Log the road surface (the surface probe), Watch grip
+    switches (the grip watch). Insane reverse stays.
+  - Drift tyres in this car (no felt difference; Traction loss in this car does the job). Profiles with it load as
+    before, the setting is dropped.
+  - The car-entry log dump (about 25 handling-module lines each time you get in) and the search for the game's tyre
+    data blocks (never found one; the grip peak comes from the game's own tyre forces).
+  - The 30 s car-map report (contact patch, slip ranges, tyre load and suspension ranges): data for building the
+    map, not for tuning. The ground, grip-peak and steering-lock lines stay.
+- Pad emulation stays until the game-actions build replaces it (rim buttons and walking would have nothing in its
+  place).
+
+## 0.25.12
+
+- **The safety cut-out follows the car, not the window.** Forces used to stop whenever the game window lost focus or
+  the game's pause flag came on. On vodka both tripped while the game kept running (no menu, no other window on
+  screen) and the wheel went slack mid-drive, with every other mod off. Now forces fade only when the car's own
+  motion stops updating: moving, and every motion reading bit-for-bit the same for 0.4 s (a real pause, a menu, a
+  loading screen; a stale reading still fades as before). Driving with the game behind another window works, as in
+  most games. The pause flag and focus changes are still logged, marked as not stopping anything.
+
+## 0.25.11
+
+- When the game window loses focus, the log names what took it: the window's title and program ("in front now:
+  "..." from X.exe"). A Simagic on vodka logged "game paused" then "window not in front" with no menu or window
+  showing; this says which program does it.
+
+## 0.25.10
+
+- **The gauge shows N in neutral.** Reverse and neutral were both kept as 0 for the overlay, so neutral (and an
+  H-shifter gear the car does not have) showed R. Now R is reverse only and N is neutral.
+- **The log says when forces stop for the game's sake:** "game paused" / "game resumed" and "game window not in
+  front" / "back in front". The mod fades the force out in both cases by design, but did it silently: a log where
+  the force dropped "after about 35 s" ended with the car frozen (the same motion reading twice) and no reason.
+- The "never asked XInput" note no longer assumes jaxe: other loaders (vodka) read pads through SDL3 too and can
+  see the wheel as a pad of their own, a rim button then acting as the pad's Start (the pause menu).
+
+## 0.25.9
+
+- **H-shifter boxes stay open.** Only the devices the profile reads are polled, and that list left out the
+  H-shifter's buttons and the wheel hotkeys. A shifter box with nothing else set up on it (a Thrustmaster T500 RS
+  Gear Shift next to a Simagic wheel) was closed right after its setup, so in H-shifter mode the car sat in neutral
+  and would not move under full throttle. A profile with only a shifter or hotkeys also counts as set up now.
+
+## 0.25.8
+
+- Engine power in this car is given once the setting holds still for 0.6 s (scrolling from +50% to +400% gave the
+  car all 35 steps in between, a log line each). Back to stock still acts at once.
+- 0.25.7 checked on the Gudsen R3: Reverse force direction by the force's sign drives the same as before (no
+  runaway, centre as before); traction loss 1.5 then 5.0 and power +50% to +400% written and held on the Sultan.
+
+## 0.25.7
+
+- **Reverse force direction works on Simagic wheels.** It flipped the constant force's direction, which Simagic's
+  driver ignores on a one-axis wheel, so the switch did nothing there and a wheel that pushed the wrong way locked
+  to one side with no way out. It now flips the force's sign, which every driver follows (the same force where the
+  direction already worked, so Moza, Gudsen, Logitech etc. keep their setting).
+- **The force follows the steering setup.** A steering axis set up backwards (left read at the high end) turned
+  the force around on the rim, so setting the wheel up again the other way round made it push away from centre.
+  The force is now turned with it; Reverse force direction stays a property of the wheel only.
+- Restart force feedback waits half a second before opening the wheel again (a Simagic refused an immediate
+  reopen every other time), and a failed open is tried again after 1 s instead of 5.
+
+## 0.25.6
+
+- **Engine power in this car** (Ratio & this car): stock to +400%, through the game's own power native
+  (SET_VEHICLE_CHEAT_POWER_INCREASE, the one Nova's top speed setting calls: its 1.5x is +50% here). Given when you
+  get in and once a second after (the game puts its own back now and then), stock again on the car you leave.
+- **Traction loss in this car**: the drive handling's low-speed traction loss (+0x108), written as a value from 0.0
+  to 5.0 (stock leaves it alone). Read from Nova: its slider multiplies the stock value and skips a stock value
+  below 0.01, and the Sultan's stock is 0, so on the Sultan Nova's 1.75x never wrote anything. Shared handling left
+  alone, stock back when you leave, written again if the game rebuilds the handling (three times a minute at most).
+- 0.25.5's log: drift tyres leave the ground grip alone (1.000 tarmac, 0.683 rough, on and off).
+
+## 0.25.5
+
+- Watch grip switches: the front-left ground grip (wheel +0xB00/+0xB04) is never muted now. It is logged as
+  "ground grip FL" whenever it moves by 0.01 or the reduced-grip bit flips, with the bit's state on the same line.
+  In 0.25.3 it was muted after 3 seconds (drying rain moved it a little every tick), so what drift tyres do to it
+  was never seen.
+
+## 0.25.4
+
+- **Drift tyres in this car** (Ratio & this car page). The game's own reduced-grip switch for one car: on when you
+  get in, off when you get out, kept per car. Found by reading Nova's drift mode (it calls the game's reduce-grip
+  native, then checks bit 0x20 of the word at +0xFC of the car's slot-12 part) and confirmed with Watch grip
+  switches: the bit followed Nova's switch on and off and nothing else changed with it. One write on entry, one on
+  exit; only a bit this mod set is cleared; if the game clears it (a respawn or repair) it is set again, three
+  times a minute at most. The force feedback follows the lower grip by itself.
+- Watch grip switches also showed what Nova's other switches write: **Drivetrain swap** is the drive handling's
+  front drive bias (edf48412 +0x64: 0 rear, 0.5 all, 1 front wheel drive) and **Handbrake force** its +0xCC.
+
+## 0.25.3
+
+- **Watch grip switches now watches every handling module** of the car you are in, so another menu's traction loss,
+  power or top speed change shows as the exact field and value it writes. Fixed: its first reading could come before
+  the car map was ready, so the starting values showed as "not read".
+
+## 0.25.2
+
+- **Experiments: Watch grip switches** (read only, off at start). Logs every change, four times a second, in the
+  car's slot-12 part (where the game's reduced-grip flag sits: bit 0x20 of +0xFC, the bit Nova's drift mode checks),
+  the `edf48412` handling module (Nova's drift level writes +0x64) and the front-left tyre's grip and wet fields. A
+  field that keeps changing is muted after 12 changes, so switches stand out. For working out a per-car "drift
+  tyres" or "wet grip" setting: flip the other menu's switch and change the weather while it runs.
+
+## 0.25.1
+
+- **Steering mode (Steering page)**: one choice instead of two switches. Range per vehicle: every car's full lock
+  lands at the same rim range, so each car's ratio is worked out from its own lock (nothing to set per car). Fixed
+  ratio (was 1:1): one ratio for every car. Full rim: the whole rim is full lock. Same settings underneath, so
+  profiles carry over as they were.
+- **Settings that do nothing in the current mode are dimmed**, marked "(not used)", and skipped by the keys and the
+  mouse: the ranges with a fixed ratio, the ratios with ranges, the soft lock with full rim.
+- The Car range's help shows the ratio it works out to in the car you are in (e.g. 720 deg on a 68 deg lock: 5.3:1).
+
 ## 0.25.0
 
 - **Menu: no page ever scrolls.** The long pages are split so every page fits on one screen: Force feedback, FFB

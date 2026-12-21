@@ -1,10 +1,26 @@
-# Wheel + Gearbox 0.25.0
+# Wheel + Gearbox 0.27.23
 
-Sim wheel support force feedback from the car's own tyres, a manual
+Sim wheel support for GTA VI on jaxe (Xbox Series build 1.0.2.1): force feedback from the car's own tyres, a manual
 gearbox (jackonick's Manual 6, built in) with paddles and a clutch pedal, 1:1 steering, and a gear / rpm / speed gauge.
 Works with a wheel and pedals, or with a controller alone.
 
 One DLL in jaxe's `mods` folder: no script extender, no patched jaxe.
+
+## Cockpit controls (0.27.22)
+
+F5 → **Car buttons**: assign **Radio on / off**, **Radio previous station**, **Radio next station**, **Radio volume down**, **Radio volume up** and **Ignition button** just like the existing car buttons. Existing bindings remain in the profile. Fast station detents are queued; a station message is shown only when the game's readback confirms a change. The old Radio / car menu entry is still available.
+
+**Radio volume:** uses the existing Enhanced Driving / Motion game media preference (0–10, 10% per press). Reads the actual current setting before each change and displays the percentage only after the value is read back. This is the in-game media slider (can affect other media as well as radio), not master or Windows volume. Exact supported image and writable page required; if unavailable no write is attempted. Works in both gearbox modes and independent of pending radio station changes.
+
+**Ignition** defaults to **No** (stock game behavior). Set it to **Yes** and bind Ignition button to use manual ignition. A running engine is preserved when entering a vehicle. While manual ignition is active, a confirmed running engine sets the native `SET_VEHICLE_KEEP_ENGINE_ON_WHEN_ABANDONED` flag so it stays running on exit; stopping the engine clears the flag before shutdown. Disabling manual ignition clears the mod-owned flag in the current vehicle and when re-entering a previously flagged vehicle. The flag is not reset when a player leaves a running car and this mod does not restart unattended cars. Exact native identity checked at runtime. Start only while stationary with brake ≥20%, or clutch ≥65% when in manual; stationary shutdown needs no pedal. Wheel throttle/reverse and cruise requests are blocked when the verified engine state is off. Brake and accessory buttons remain available. Direct game natives are checked against the supported image; missing bindings are logged. This route does not suppress arbitrary input from another controller or another mod. Real engine persistence and audible volume still require in-game validation.
+
+**Radio names:** the 22 exact station hashes from the previous in-game enumeration are now bundled inside the DLL, using the recovered station-label database (`src/radio-stations.ini`). No external file is required. Optional user mappings in `mods/wheel_gearbox/radio-names.ini`, `enhanced-radio-names.ini` in the same folder, or `mods/EnhancedMotion/enhanced-radio-names.ini` override built-in names. Unknown stations still display “Station NN”; actual hashes remain in the log.
+
+**H-shifter clutch release (0.27.22):** the previous committed gear stays selected while the clutch is held and the lever moves through neutral or other gates. Torque remains disconnected. At the existing configured clutch release/bite threshold, the final shifter position is committed in one step. Example: 1 -> press clutch -> move through N -> select 2 -> release clutch = 1, 1, 1, 1, 2.
+
+**Neutral:** with the pedal released, no held shifter button commits N immediately, including in clutch-required mode. If the clutch is held and the lever stays in N, N is committed at clutch release. In clutch-required mode a new gear otherwise requires a complete clutch cycle; in no-clutch-required mode a shift without the pedal still works. The HUD and `wg_effective_gear_v1` publish the same committed logical H gear on a verified gearbox update, never the transient internal ratio. An unavailable gear is N. The game's existing physical gear caps remain in place; a logical selection may differ from the physical ratio while the game restricts the available range. Existing Enhanced Motion encoding (UINT32_MAX N, 0 R) is unchanged. See SIMHUB-HANDOFF.md.
+
+**Build:** run BUILD-TEST.cmd on Windows (Rust/Cargo installed). This checks the unit tests and calls make-release.ps1. The updated package contains source, not a precompiled DLL. In-game verification is still required.
 
 ## Quick start
 
@@ -32,6 +48,13 @@ manual; hold View and press Start for the menu.
   drive that model.
 - **Raw steering.** The game's own steering help is taken out: the car steers exactly as the wheel, no
   countersteering by itself.
+- **The wheel presses the game's own controller.** Rim buttons, the D-pad, pedals and walking go into the game's
+  controller inside the game (truekeys' pad writer), not through XInput, so every function works as on a pad and the
+  loader does not matter; with no controller in the game they press the game's actions instead. Pick up a controller or press W and the wheel rests (no steering, no
+  force); leave the controller for 1.5 s and turn the wheel or press a pedal, and it drives again. The **Car buttons** page
+  puts horn, headlights, high beam, indicators, front windows and the radio /
+  car menu on rim buttons of your choice. Pick one, press A, press the rim button; Left clears it. In a car
+  that button does its car control; on foot it is its pad button again (A still jumps).
 - **Manual gearbox.** Paddles shift directly (no weapon wheel), the clutch pedal goes straight to the gearbox, and
   the mod knows your car's gearbox from the car itself, so parked cars nearby never confuse it.
 - **Speed limiter and cruise** (DriveLab's, Gearbox & cruise: Speed limit). The limit of the road you are on, the
@@ -41,8 +64,7 @@ manual; hold View and press Start for the menu.
   them. Works with the wheel's pedals (direct inputs). It does not see red lights or people: be ready to brake.
 - **H-shifter.** Controls page, "Set up H-shifter": put the shifter in each gear when asked (1st to 7th, then R;
   Space skips a gear you do not have), then press a button for the shift mode, or skip. In manual the shifter picks
-  the gear; no gear is neutral, where the engine still revs and the car rolls. "H-shifter" on the Gearbox page: no
-  clutch needed, or clutch needed (a gear only goes in with the clutch down; without it the car stays in neutral).
+  the gear. While the clutch is held the last committed gear is retained; the final position is committed at clutch release. With the pedal up, no gear is neutral, where the engine still revs and the car rolls. "H-shifter" on the Gearbox page: no clutch needed (pedal-free shifts also work), or clutch needed (a new gear needs a completed clutch cycle).
   The shift mode button cycles automatic, H-shifter, H-shifter with clutch. A gear the car does not have (7th in a
   6-speed) is neutral.
 - **Steering range per vehicle** (ikt's soft-lock approach): a car turns to full lock over 630 degrees of rim (any car, whatever its lock), a bike over 180,
@@ -68,9 +90,9 @@ scrolls. You can tune while driving; changes save by themselves. The bar at the 
 - **FFB tuning**: after ikt's FFB v3 settings: understeer fade, frame smoothing, wheel-load bands, damping cap and
   friction speeds.
 - **Parked feel**: tyre scrub when parked or crawling.
-- **Steering**: direct inputs, raw steering, brake via pad, wheel rotation, steering range per vehicle (car, bike,
-  boat), soft lock.
-- **Ratio & this car**: 1:1 steering and ratio, sensitivity, and this car's own range, lock and ratio.
+- **Steering**: direct inputs, raw steering, brake via pad, wheel rotation, steering mode (range per vehicle, fixed
+  ratio or full rim), soft lock, the ranges (car, bike, boat). Settings the mode does not use are dimmed.
+- **Ratio & this car**: the fixed ratio, sensitivity, and this car's own range, lock and ratio.
 - **Controls**: set up everything or one part (steering, pedals, paddles, rim buttons, wheel hotkeys, H-shifter),
   invert an axis, reverse force direction.
 - **Devices**: what is connected.
@@ -88,7 +110,7 @@ see the **Tuning guide** page.
 
 | Key | What |
 | --- | --- |
-| F5 | menu (controller: View + Start) |
+| F5 | menu (controller: View + Start); Backspace or a controller's B goes back |
 | F3 | manual / automatic gearbox |
 | F2 | gauge on / off |
 | F7 | direct inputs on / off |
@@ -103,7 +125,6 @@ see the **Tuning guide** page.
 - **"SDL3.dll missing" on screen:** put jaxe's `SDL3.dll` in `bin\mods\wheel_gearbox\` (not loose in `mods`).
 - **A device unplugs and comes back:** its axes are ignored until they move, so a pedal box can't leave a phantom
   brake on.
-- **PlayStation pads** need jaxe's own SDL input and don't work alongside the wheel; Xbox pads do.
 
 ## Reporting a problem
 
@@ -123,6 +144,9 @@ button, `wheel-setup ffb` plays test forces (it needs `SDL3.dll` beside it).
 - **jackonick**: Manual 6, the manual gearbox this mod has built in.
 - **VIctory**: the hooks the gearbox started from.
 - **jaxe-coop**: the way the mod calls the game's natives.
+- **FiveNine's truekeys** (GPL-3.0, github.com/FiveNine/truekeys): the method of pressing the game's own actions,
+  its hooked addresses and action ids, the table of which actions each controller input drives, and the pad writer
+  (pressing the game's own controller).
 - **MrEikka and the jaxe contributors**: jaxe itself.
 - **ikt**: the force feedback model. Our force feedback is a fresh GTA VI implementation of the FFB v3 formula and
   research from his Manual Transmission mod for GTA V, based on his published notes, his settings' descriptions and

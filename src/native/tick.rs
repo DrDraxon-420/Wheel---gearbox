@@ -55,6 +55,13 @@ pub static SENT_STEER: AtomicU32 = AtomicU32::new(0);
 
 
 pub static INSANE_REVERSE: AtomicBool = AtomicBool::new(false);
+/// Extra engine power wanted for the car you drive (0.25.6): f32 bits, 0 = stock, 0.5 = 1.5x.
+pub static POWER_WANT: AtomicU32 = AtomicU32::new(0);
+/// The car the power was given to, the value, and when it was last given (the game puts its own back now and then,
+/// so it is given again once a second, the way Nova does).
+static POWER_ON: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+static POWER_LAST: AtomicU32 = AtomicU32::new(0);
+static POWER_AT: AtomicU64 = AtomicU64::new(0);
 /// How far the game's steering angle is from what we send while the car slides (the assist at work): sum of the
 /// gaps (f32 bits, x1000 as integer) and the number of samples since the last report.
 pub static GAP_SUM: AtomicU64 = AtomicU64::new(0);
@@ -206,13 +213,21 @@ fn entity(r: [u64; 4]) -> [u64; 2] {
 /// # Safety
 /// On a game script thread, inside the game's update.
 unsafe fn tick(now: u64) {
+    // SAFETY: the caller's promise (a game thread); does nothing unless the action hooks are in.
+    unsafe { super::actions::step() };
     let n = TICKS.fetch_add(1, Relaxed);
     if n % 6 == 0 {
         // SAFETY: the caller's promise.
         unsafe { detect() };
     }
     let veh = [VEH[0].load(Relaxed), VEH[1].load(Relaxed)];
-    if VEHICLE.load(Relaxed) != 2 || veh == [0, 0] {
+    let driving = VEHICLE.load(Relaxed) == 2 && veh != [0, 0];
+    // SAFETY: the caller's promise.
+    unsafe { power(now, if driving { veh } else { [0, 0] }) };
+    // SAFETY: the caller's promise (a game thread).
+    unsafe { car_functions(if driving { veh } else { [0, 0] }) };
+    unsafe { super::cabin::update(if driving { veh } else { [0, 0] }, now) };
+    if !driving {
         DIRECT_ACTIVE.store(false, Relaxed);
         return;
     }
@@ -221,6 +236,108 @@ unsafe fn tick(now: u64) {
         direct(now, veh);
         motion(now, veh);
     }
+}
+
+/// Extra engine power for the car you drive (0.25.6), through the game's own native (Nova's top speed setting):
+/// given on getting in and once a second after, stock again on the car you leave if it is still there.
+/// Car buttons that are the game's own vehicle natives (0.27.10: the front windows and the high beam), asked
+/// for by the device thread with [`car_function`] and run here, on the game's script thread. Each toggles what this
+/// mod last set on this car (the game has no reading of it here); a new car starts with everything off.
+pub mod car {
+    pub const WINDOWS: u32 = 4;
+    pub const HIGH_BEAM: u32 = 16;
+}
+static CAR_ASK: AtomicU32 = AtomicU32::new(0);
+static CAR_STATE: AtomicU32 = AtomicU32::new(0);
+static CAR_OF: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+/// The device thread: toggle these car functions (bits of [`car`]) in the player's car.
+pub fn car_function(bits: u32) {
+    CAR_ASK.fetch_or(bits, Relaxed);
+}
+
+unsafe fn car_functions(veh: [u64; 2]) {
+    let ask = CAR_ASK.swap(0, Relaxed);
+    if veh == [0, 0] {
+        return;
+    }
+    if [CAR_OF[0].load(Relaxed), CAR_OF[1].load(Relaxed)] != veh {
+        CAR_OF[0].store(veh[0], Relaxed);
+        CAR_OF[1].store(veh[1], Relaxed);
+        CAR_STATE.store(0, Relaxed);
+    }
+    if ask == 0 {
+        return;
+    }
+    let mut state = CAR_STATE.load(Relaxed);
+    let call = |n: Native, extra: &[u64]| {
+        let mut args = vec![veh[0], veh[1]];
+        args.extend_from_slice(extra);
+        // SAFETY: the player's vehicle (2 cells) and the arguments VISE documents for this build.
+        unsafe { natives::call(n, &args) }.is_some()
+    };
+    let mut done = Vec::new();
+    if ask & car::WINDOWS != 0 {
+        let down = state & car::WINDOWS == 0;
+        let n = if down { Native::ROLL_DOWN_WINDOW } else { Native::ROLL_UP_WINDOW };
+        // the two front windows
+        if call(n, &[0]) && call(n, &[1]) {
+            state ^= car::WINDOWS;
+            done.push(format!("front windows {}", if down { "down" } else { "up" }));
+        }
+    }
+    if ask & car::HIGH_BEAM != 0 {
+        let on = state & car::HIGH_BEAM == 0;
+        if call(Native::SET_VEHICLE_FULLBEAM, &[u64::from(on)]) {
+            state ^= car::HIGH_BEAM;
+            done.push(format!("high beam {}", if on { "on" } else { "off" }));
+        }
+    }
+    CAR_STATE.store(state, Relaxed);
+    if !done.is_empty() {
+        log::line(format!("car: {}", done.join(", ")));
+    } else {
+        log::line("car: a car button's native is missing in this game (see 'game natives' at the start)");
+    }
+}
+
+unsafe fn power(now: u64, veh: [u64; 2]) {
+    if !natives::has(Native::SET_VEHICLE_CHEAT_POWER_INCREASE) {
+        return;
+    }
+    let want = f32::from_bits(POWER_WANT.load(Relaxed));
+    let want = if want.is_finite() { want.clamp(0.0, 4.0) } else { 0.0 };
+    let on = [POWER_ON[0].load(Relaxed), POWER_ON[1].load(Relaxed)];
+    if on != [0, 0] && (on != veh || want <= 0.0) {
+        // SAFETY: entity = 2 cells (jaxe-coop's calls), float bits.
+        unsafe {
+            let there = natives::call(Native::DOES_ENTITY_EXIST, &[on[0], on[1]]).is_some_and(|r| r[0] as u8 != 0);
+            if there {
+                natives::call(Native::SET_VEHICLE_CHEAT_POWER_INCREASE, &[on[0], on[1], u64::from(0f32.to_bits())]);
+            }
+        }
+        log::line(if on != veh { "engine power: stock again (you left the car)" } else { "engine power: stock again" });
+        POWER_ON[0].store(0, Relaxed);
+        POWER_ON[1].store(0, Relaxed);
+    }
+    if veh == [0, 0] || want <= 0.0 {
+        return;
+    }
+    let same = on == veh && f32::from_bits(POWER_LAST.load(Relaxed)) == want;
+    if same && now.saturating_sub(POWER_AT.load(Relaxed)) < 1000 {
+        return;
+    }
+    // SAFETY: as above.
+    if unsafe { natives::call(Native::SET_VEHICLE_CHEAT_POWER_INCREASE, &[veh[0], veh[1], u64::from(want.to_bits())]) }.is_none() {
+        return;
+    }
+    if !same {
+        log::line(format!("engine power: +{:.0}% (x{:.1}) through the game's power native", want * 100.0, 1.0 + want));
+    }
+    POWER_ON[0].store(veh[0], Relaxed);
+    POWER_ON[1].store(veh[1], Relaxed);
+    POWER_LAST.store(want.to_bits(), Relaxed);
+    POWER_AT.store(now, Relaxed);
 }
 
 /// Who drives what: the player's vehicle, and whether the player sits in the driver's seat.
@@ -278,6 +395,7 @@ unsafe fn direct(now: u64, veh: [u64; 2]) {
         brake_key: BRAKE_KEY.load(Relaxed),
         speed: f32::from_bits(TELEM[0].load(Relaxed)),
         reverse,
+        h: super::gearbox::h_reverse(),
     };
     let wanted = direct_write(&Controls { steer: c(0), throttle: c(1), brake: c(2), handbrake: c(3) }, STEER_FLIP.load(Relaxed), brake);
     // The wheel's steering as the game takes it (left positive), centre included: raw steering carries it through
@@ -294,6 +412,12 @@ unsafe fn direct(now: u64, veh: [u64; 2]) {
         if c(2) > 0.0 {
             wanted.brake = Some(c(2));
         }
+    }
+    if super::cabin::blocks_drive() {
+        // With the manual ignition off, never let a wheel or cruise request turn into throttle/reverse.
+        // Braking stays available through the actual brake control.
+        wanted.throttle = Some(0.0);
+        wanted.brake = Some(c(2).max(0.0));
     }
     if super::steer::carrying(now) {
         wanted.steer = None;

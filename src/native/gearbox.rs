@@ -55,7 +55,7 @@
 //! vehicle: nothing on foot) and [`set_reading_sink`] (readings for a gauge).
 //! `VICTORY_MANUAL_LOG=1` logs the gearboxes twice a second.
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering::{Acquire,Relaxed,Release}};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -139,10 +139,11 @@ static PLAYER: AtomicU64 = AtomicU64::new(0);
 static PLAYER_SEEN: AtomicU64 = AtomicU64::new(0);
 /// The gear manual mode holds (gearbox index), -1 for none yet.
 static HELD: AtomicI32 = AtomicI32::new(-1);
-/// For the display: the player's engaged gear as a driver counts it (0
-/// reverse, 1 first, ...), the revs as a share of the top (f32 bits), rpm,
+/// For the display: the signed logical gear (-1 reverse, 0 neutral, 1 first, ...), the revs as a share of the top (f32 bits), rpm,
 /// and when a downshift was last refused (ms).
-static SHOWN_GEAR: AtomicI32 = AtomicI32::new(-1);
+static SHOWN_GEAR: AtomicI32 = AtomicI32::new(i32::MIN);
+static SHOWN_VEH: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+static SHOWN_AT: AtomicU64 = AtomicU64::new(0);
 static SHOWN_REVS: AtomicU32 = AtomicU32::new(0);
 static SHOWN_RPM: AtomicU32 = AtomicU32::new(0);
 static REFUSED_AT: AtomicU64 = AtomicU64::new(0);
@@ -536,8 +537,8 @@ fn limits(b: &Box_, gear: i32) -> (i32, i32) {
 
 thread_local! {
     /// Updates under way on this thread: the return address, the gearbox,
-    /// and its limits before we wrote them.
-    static UNDER_WAY: std::cell::RefCell<Vec<(u64, u64, i32, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// its original limits, and whether the H-clutch must stay open for this update.
+    static UNDER_WAY: std::cell::RefCell<Vec<(u64, u64, i32, i32, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// # Safety
@@ -678,31 +679,52 @@ unsafe fn update_entered_body(regs: *mut Regs) {
         if PLAYER.swap(gb, Relaxed) != gb {
             HELD.store(-1, Relaxed);
             PENDING.store(0, Relaxed);
-            log::line(format!("gearbox: your car found ({} gears)", b.gears - b.first));
+            log::line(format!(
+                "gearbox: your car found ({} gears; the game's gear slots: {} in all, reverse at {}, first at {}, engaged {})",
+                b.gears - b.first,
+                b.gears,
+                b.reverse,
+                b.first,
+                b.engaged
+            ));
         }
         PLAYER_SEEN.store(now, Relaxed);
     }
     if *LOG {
         log_line(gb, &b, [throttle, idle, redline, revs_now], triggers, player);
     }
+    // Use one H command snapshot for both the telemetry publication and the actual transmission limits.
+    // The device thread commits a gear and the clutch-release latch together; no transient neutral or
+    // old physical ratio can leak into the logical gear during the shift.
+    let h_manual = h_active();
+    let h_word = H_COMMAND.load(Acquire);
+    let h = crate::hshifter::command_gear(h_word);
+    let h_target = if player && h_manual && b.sane() && h != H_NEUTRAL { h_limits(&b,h) } else { None };
     if player && b.sane() {
         let share = if redline > 0.0 { (revs_now / redline).clamp(0.0, 1.5) } else { 0.0 };
         SHOWN_REVS.store(share.to_bits(), Relaxed);
         SHOWN_RPM.store((revs_now * 9.549_297).max(0.0) as u32, Relaxed);
         // The layer's gauge ([`set_reading_sink`]): in manual and automatic alike, only while the player sits
         // in a vehicle.
-        let h_neutral = h_active() && (H_GEAR.load(Relaxed) == H_NEUTRAL || H_BEYOND.load(Relaxed));
-        let raw_gear = if h_neutral {
-            0
-        } else if b.reverse >= 0 && b.engaged == b.reverse {
-            -1
-        } else if b.engaged < b.first {
-            0
-        } else {
-            b.engaged - b.first + 1
-        };
-        let shown_gear = steady_gear(raw_gear, now);
-        SHOWN_GEAR.store(shown_gear.max(0), Relaxed);
+        let raw_gear = crate::hshifter::effective_gear(false,b.engaged,b.reverse,b.first);
+        if veh != [SHOWN_VEH[0].load(Relaxed),SHOWN_VEH[1].load(Relaxed)] {
+            DISPLAY_GEAR.store(i32::MIN, Relaxed);
+            DISPLAY_PENDING.store(i32::MIN, Relaxed);
+        }
+        let shown_gear = if h_manual {
+            // H-mode reports the verified, committed logical gear. Unlike automatic/paddles, the
+            // engine's raw ratio is not the selected H gear and must not drive the display/SimHub.
+            // The game's pre-existing native caps still govern the real physical ratio.
+            let gear = crate::hshifter::reported_h_gear(h_word,h_target.is_some());
+            DISPLAY_GEAR.store(gear, Relaxed);
+            DISPLAY_PENDING.store(gear, Relaxed);
+            gear
+        } else { steady_gear(raw_gear, now) };
+        // 0.25.9: kept as is (-1 reverse, 0 neutral); `.max(0)` made reverse 0 and the overlay showed neutral as R
+        SHOWN_GEAR.store(shown_gear, Relaxed);
+        SHOWN_VEH[0].store(veh[0], Relaxed);
+        SHOWN_VEH[1].store(veh[1], Relaxed);
+        SHOWN_AT.store(now, Relaxed);
         if in_vehicle() != Some(false) {
             if let Some(sink) = SINK.get() {
                 sink(Reading {
@@ -734,11 +756,11 @@ unsafe fn update_entered_body(regs: *mut Regs) {
         let share = revs_now * r / now_ratio / redline;
         (share.is_finite() && r > 0.0).then_some(share)
     };
-    if h_active() {
-        // The H-shifter: its gear held, both limits on it (reverse included); neutral or a gear the car lacks keeps
-        // the last gear's limits with the clutch open (see clutch_in), so the engine revs freely.
-        let h = H_GEAR.load(Relaxed);
-        let limits = if h == H_NEUTRAL { None } else { h_limits(&b, h) };
+    if h_manual {
+        // The committed H gear holds both limits (reverse included). While a clutch cycle is held,
+        // the previous committed gear stays selected. N or an unavailable gear keeps the old ratio
+        // with no torque to the wheels. Only the release commits the final lever position.
+        let limits = h_target;
         let beyond = h != H_NEUTRAL && limits.is_none();
         if H_BEYOND.swap(beyond, Relaxed) != beyond && beyond {
             log::line(format!("gearbox: this car has no {} (neutral)", if h == -1 { "reverse".to_string() } else { format!("gear {h}") }));
@@ -755,7 +777,10 @@ unsafe fn update_entered_body(regs: *mut Regs) {
             }
         };
         PENDING.store(0, Relaxed);
-        UNDER_WAY.with(|u| u.borrow_mut().push((regs.ret, gb, b.highest, b.lowest)));
+        // A release can arrive while the game's gearbox update is running. Keep this particular
+        // update's clutch open if its input snapshot was open; the next update sees the new gear.
+        let keep_open = crate::hshifter::command_clutch(h_word) || limits.is_none() || clutch_pressed();
+        UNDER_WAY.with(|u| u.borrow_mut().push((regs.ret, gb, b.highest, b.lowest, keep_open)));
         // SAFETY: the player's gearbox during its update; restored on return.
         unsafe {
             wr(gb, HIGHEST, highest);
@@ -808,7 +833,7 @@ unsafe fn update_entered_body(regs: *mut Regs) {
             capped - b.first + 1
         ));
     }
-    UNDER_WAY.with(|u| u.borrow_mut().push((regs.ret, gb, b.highest, b.lowest)));
+    UNDER_WAY.with(|u| u.borrow_mut().push((regs.ret, gb, b.highest, b.lowest, false)));
     // SAFETY: the player's gearbox during its update; restored on return.
     unsafe {
         wr(gb, HIGHEST, highest);
@@ -818,7 +843,7 @@ unsafe fn update_entered_body(regs: *mut Regs) {
 }
 
 unsafe extern "C" fn update_returned(_rax: u64, slot: *mut u64) {
-    let Some((ret, gb, highest, lowest)) = UNDER_WAY.with(|u| u.borrow_mut().pop()) else {
+    let Some((ret, gb, highest, lowest, keep_open)) = UNDER_WAY.with(|u| u.borrow_mut().pop()) else {
         // Every taken return was pushed: cannot happen.
         std::process::abort();
     };
@@ -829,7 +854,7 @@ unsafe extern "C" fn update_returned(_rax: u64, slot: *mut u64) {
         wr(gb, LOWEST, lowest);
         // The clutch held: no torque to the wheels for the rest of this step (the drivetrain after the
         // update reads the drive state); the game's own state goes back at the next update's entry.
-        if clutch_in() && PLAYER.load(Relaxed) == gb {
+        if (keep_open || clutch_in()) && PLAYER.load(Relaxed) == gb {
             let own: i32 = rd(gb, DRIVE_STATE);
             if (0..=4).contains(&own) {
                 if let Ok(mut saved) = DRIVE_SAVED.lock() {
@@ -958,9 +983,11 @@ static INSTALLED: AtomicBool = AtomicBool::new(false);
 /// The clutch is in: the controller's clutch button, or the wheel's pedal in manual; and the H-shifter in neutral
 /// (or in a gear the car does not have): no drive to the wheels, the engine free to rev.
 fn clutch_in() -> bool {
+    let h_word=H_COMMAND.load(Acquire);
     CLUTCH.load(Relaxed)
         || (WHEEL_CLUTCH.load(Relaxed) && MANUAL.load(Relaxed) && driving())
-        || (h_active() && driving() && (H_GEAR.load(Relaxed) == H_NEUTRAL || H_BEYOND.load(Relaxed)))
+        || (h_active() && driving() && (crate::hshifter::command_clutch(h_word) ||
+            crate::hshifter::command_gear(h_word)==H_NEUTRAL || H_BEYOND.load(Relaxed)))
 }
 
 /// The clutch pedal or button, as pressed (for the H-shifter's clutch rule).
@@ -970,9 +997,9 @@ pub fn clutch_pressed() -> bool {
 
 /// The H-shifter (0.22.0): 0 off, 1 no clutch needed, 2 clutch needed (set only with gears set up).
 static H_MODE: AtomicU32 = AtomicU32::new(0);
-/// The gear the shifter has in: 1.., -1 reverse, or neutral.
-static H_GEAR: AtomicI32 = AtomicI32::new(H_NEUTRAL);
-const H_NEUTRAL: i32 = i32::MIN;
+/// Single atomic input command: signed committed H gear (-1 R, 0 N, 1..7), and clutch cycle latch.
+static H_COMMAND: AtomicU32 = AtomicU32::new(0);
+const H_NEUTRAL: i32 = 0;
 /// The shifter is in a gear this car does not have (7th in a 6-speed, R without one): neutral.
 static H_BEYOND: AtomicBool = AtomicBool::new(false);
 
@@ -987,9 +1014,14 @@ pub fn h_mode() -> u32 {
     H_MODE.load(Relaxed)
 }
 
-/// Where the shifter has a gear in (None: neutral).
-pub fn set_h_gear(gear: Option<i8>) {
-    H_GEAR.store(gear.map_or(H_NEUTRAL, i32::from), Relaxed);
+/// Input thread publishes the new logical gear together with the clutch-cycle latch.
+pub fn set_h_command(word: u32) {
+    H_COMMAND.store(word, Release);
+}
+
+/// With the H-shifter picking the gear: whether it is in R (forward gears and neutral: false); `None` otherwise.
+pub fn h_reverse() -> Option<bool> {
+    (h_active() && driving()).then(|| crate::hshifter::command_gear(H_COMMAND.load(Acquire)) == -1)
 }
 
 /// Manual with the H-shifter picking the gear.
@@ -1015,6 +1047,12 @@ fn h_limits(b: &Box_, h: i32) -> Option<(i32, i32)> {
 /// first and reverse while it decides, and the gauge flickered with it).
 fn steady_gear(raw: i32, now: u64) -> i32 {
     let shown = DISPLAY_GEAR.load(Relaxed);
+    if shown == i32::MIN {
+        DISPLAY_GEAR.store(raw, Relaxed);
+        DISPLAY_PENDING.store(raw, Relaxed);
+        DISPLAY_SINCE.store(now, Relaxed);
+        return raw;
+    }
     if raw == shown {
         DISPLAY_PENDING.store(raw, Relaxed);
         return shown;
@@ -1089,10 +1127,30 @@ pub struct Shown {
     pub clutch: bool,
 }
 
+/// Effective logical gear for Motion/SimHub integration. This is intentionally a read-only DLL export:
+/// -1 = reverse, 0 = neutral, 1..16 = forward, i32::MIN = no verified/fresh player gear.
+/// Consumers must not convert 0 to reverse or replace it with a previous raw gear.
+pub fn effective_gear() -> i32 {
+    let veh = super::tick::vehicle_handle();
+    let at = SHOWN_AT.load(Relaxed);
+    if veh == [0,0] || veh != [SHOWN_VEH[0].load(Relaxed),SHOWN_VEH[1].load(Relaxed)]
+        || at == 0 || ms().saturating_sub(at) >= 300 || !driving() {
+        return i32::MIN;
+    }
+    // H, auto and paddles all use the same verified frame value as the overlay; do not mix
+    // a newer input snapshot with older physical gear data between updates.
+    SHOWN_GEAR.load(Relaxed)
+}
+#[no_mangle]
+pub extern "system" fn wg_effective_gear_v1() -> i32 {
+    effective_gear()
+}
+
 pub fn reading() -> Shown {
     let refused_at = REFUSED_AT.load(Relaxed);
+    let gear = effective_gear();
     Shown {
-        gear: SHOWN_GEAR.load(Relaxed),
+        gear,
         rpm: SHOWN_RPM.load(Relaxed),
         revs: f32::from_bits(SHOWN_REVS.load(Relaxed)),
         manual: MANUAL.load(Relaxed),
@@ -1156,6 +1214,35 @@ mod tests {
         // no reverse in the box: neutral
         let no_r = Box_ { reverse: -1, ..b };
         assert_eq!(h_limits(&no_r, -1), None);
+    }
+
+    #[test]
+    fn h_report_does_not_follow_the_internal_ratio_during_one_to_two() {
+        let mut state=crate::hshifter::State::default();
+        state.step(Some(1),true,true);
+        state.step(Some(1),true,false);
+        // The game can keep first, or visit other internal slots, as its shift completes.
+        // Verify the exact availability/report functions used by the game hook.
+        let mut trace=Vec::new();
+        for (pos,clutch,physical) in [(Some(1),true,1),(None,true,0),(Some(2),true,1),(Some(2),false,1),(Some(2),false,2)] {
+            state.step(pos,true,clutch);
+            let b=Box_ { engaged:physical,..gearbox() };
+            let word=state.command_word();
+            let selected=crate::hshifter::command_gear(word);
+            let target=h_limits(&b,selected);
+            trace.push(crate::hshifter::reported_h_gear(word,target.is_some()));
+            assert_eq!(target,Some((selected,selected)));
+        }
+        assert_eq!(trace,[1,1,1,2,2]);
+    }
+
+    #[test]
+    fn h_report_is_neutral_for_unavailable_gear_but_keeps_existing_physical_caps() {
+        let b=gearbox();
+        assert_eq!(crate::hshifter::reported_h_gear(7,h_limits(&b,7).is_some()),0);
+        let capped=Box_ { highest:1,..b };
+        assert_eq!(h_limits(&capped,2),Some((1,1)));
+        assert_eq!(crate::hshifter::reported_h_gear(2,h_limits(&capped,2).is_some()),2);
     }
 
     fn fresh() -> PadSide {

@@ -248,6 +248,47 @@ pub unsafe fn prepare_entry(entry: usize, prologue: &[u8], before: Before) -> Re
     Ok(Prepared { at: entry, bytes: jump })
 }
 
+/// Like [`prepare_entry`] for a call site, but the call goes to `replacement` itself (not a before-thunk): the 5
+/// bytes at `site` must be `opcode rel32` (0xE8 call, 0xE9 tail jump) to `original`. The stub runs `prefix` first
+/// (e.g. `mov r9, rdi` to hand on a register the caller holds), then jumps to `replacement` (0.23.0, the actions
+/// build; truekeys redirects the same sites this way). [`commit`] writes it. Refuses if the bytes differ, e.g. when
+/// another mod already redirected the site.
+///
+/// # Safety
+/// `site` is mapped title code; `replacement` has the hooked function's calling convention (plus what `prefix`
+/// adds) and never unwinds.
+pub unsafe fn prepare_redirect(site: usize, opcode: u8, original: usize, prefix: &[u8], replacement: usize) -> Result<Prepared> {
+    // SAFETY: the caller's mapped code.
+    let found = unsafe { std::slice::from_raw_parts(site as *const u8, 5) };
+    let rel = i32::from_le_bytes([found[1], found[2], found[3], found[4]]);
+    let target = (site as i64 + 5 + i64::from(rel)) as usize;
+    if found[0] != opcode || target != original {
+        bail!("bytes at {site:#x} are {found:02x?}, not a {} to {original:#x} (another mod there?)", if opcode == 0xE8 { "call" } else { "jump" });
+    }
+    let mut code = prefix.to_vec();
+    code.extend([0xFF, 0x25, 0, 0, 0, 0]); // jmp [rip]
+    code.extend((replacement as u64).to_le_bytes());
+    let stub = place(site, &code)?;
+    let mut bytes = vec![opcode];
+    bytes.extend(rel32(site + 5, stub)?);
+    Ok(Prepared { at: site, bytes })
+}
+
+/// Where the `call rel32` at `site` goes now, if it is one (another mod may have pointed it at its own code).
+///
+/// # Safety
+/// `site` is mapped title code.
+pub unsafe fn call_target(site: usize) -> Option<usize> {
+    // SAFETY: the caller's mapped code.
+    let found = unsafe { std::slice::from_raw_parts(site as *const u8, 5) };
+    let rel = i32::from_le_bytes([found[1], found[2], found[3], found[4]]);
+    (found[0] == 0xE8).then(|| (site as i64 + 5 + i64::from(rel)) as usize)
+}
+
+/// `mov r9, rdi` and `mov r9, rsi`: [`prepare_redirect`] prefixes.
+pub const MOV_R9_RDI: [u8; 3] = [0x49, 0x89, 0xF9];
+pub const MOV_R9_RSI: [u8; 3] = [0x49, 0x89, 0xF1];
+
 /// The CONTEXT flag for the instruction pointer and stack (CONTEXT_AMD64 | CONTEXT_CONTROL).
 const CONTEXT_CONTROL_AMD64: u32 = 0x0010_0001;
 

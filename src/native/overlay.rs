@@ -260,16 +260,18 @@ fn gauge() -> Option<Gauge> {
     let g = gearbox::reading();
     let kmh = KMH.load(Relaxed);
     Some(Gauge {
-        gear: if !g.driving {
+        gear: if !g.driving || g.gear == i32::MIN {
             "-".into()
-        } else if g.gear == 0 {
+        } else if g.gear < 0 {
             "R".into()
+        } else if g.gear == 0 {
+            "N".into()
         } else {
             g.gear.to_string()
         },
         manual: g.manual,
         clutch: g.clutch,
-        known: g.driving,
+        known: g.driving && g.gear != i32::MIN,
         rpm: g.rpm,
         revs: g.revs,
         refused: g.refused,
@@ -770,8 +772,8 @@ fn mouse_at(x: i32, y: i32, down: bool) {
 }
 
 /// Each page's own accent in the Blade theme (0.24.4), in sidebar order: violet, blue, sky, cyan, teal, green, lime,
-/// amber, orange, pink, magenta. Other themes keep their one accent.
-const PAGE_ACCENTS: [COLORREF; 11] = [
+/// yellow, amber, orange, pink, magenta. Other themes keep their one accent.
+const PAGE_ACCENTS: [COLORREF; 13] = [
     rgb(124, 92, 255),
     rgb(86, 120, 255),
     rgb(64, 160, 255),
@@ -779,10 +781,12 @@ const PAGE_ACCENTS: [COLORREF; 11] = [
     rgb(32, 200, 170),
     rgb(70, 206, 110),
     rgb(160, 210, 60),
+    rgb(230, 214, 50),
     rgb(255, 184, 48),
     rgb(255, 130, 60),
     rgb(255, 84, 150),
     rgb(214, 80, 230),
+    rgb(150, 110, 255),
 ];
 
 fn page_accent(page: usize) -> COLORREF {
@@ -888,6 +892,14 @@ unsafe fn paint_menu(dc: HDC, w: i32, h: i32, v: &View) {
                 fill(dc, rect(rl, y - sc(1), rr, y - sc(1) + sc(1).max(1)), mix(t.panel, t.track, 0.6));
             }
             prev_plain = true;
+            if item.inactive {
+                // does nothing in the current mode: dimmed, no click, and only its label and value shown
+                let faint = mix(t.dim, t.panel, 0.45);
+                draw(dc, &item.label, rect(rl, r.top, left + (right - left) * 11 / 20, r.bottom), sc(18), 400, faint, ONE | DT_LEFT | DT_END_ELLIPSIS);
+                draw(dc, &format!("{}  (not used)", item.value), rect(left + (right - left) / 2, r.top, rr, r.bottom), sc(14), 500, faint, ONE | DT_RIGHT);
+                y += row;
+                continue;
+            }
             if item.item != usize::MAX && !item.info {
                 hits.push((r, Hit::Row(item.item)));
             }

@@ -16,9 +16,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     TranslateMessage, HC_ACTION, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
-/// Left, Up, Right, Down, Enter.
-const KEYS: [u32; 5] = [0x25, 0x26, 0x27, 0x28, 0x0D];
-static DOWN: [AtomicBool; 5] = [const { AtomicBool::new(false) }; 5];
+/// Left, Up, Right, Down, Enter, Backspace (0.27.13: back).
+const KEYS: [u32; 6] = [0x25, 0x26, 0x27, 0x28, 0x0D, 0x08];
+static DOWN: [AtomicBool; 6] = [const { AtomicBool::new(false) }; 6];
 /// The menu is open: swallow its keys.
 static CAPTURE: AtomicBool = AtomicBool::new(false);
 static INSTALLED: AtomicBool = AtomicBool::new(false);

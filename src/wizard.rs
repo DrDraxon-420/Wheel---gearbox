@@ -31,6 +31,10 @@ enum Kind {
     Gear(i8),
     /// A wheel hotkey (0.23.1): the first button that comes on.
     Hotkey(u8),
+    /// A car button (0.27.1): the first button that comes on presses this game action.
+    Bind(u16),
+    /// A shift paddle (0.27.14): true the shift-up paddle.
+    Paddle(bool),
 }
 
 struct Run {
@@ -67,8 +71,8 @@ impl Run {
                 self.base_axes.insert(id.clone(), v);
                 self.seen.insert(id, (v, v));
             }
-            for (i, &b) in d.buttons.iter().enumerate() {
-                self.base_buttons.insert((d.key.clone(), i as u8), b);
+            for (i, b) in crate::mapper::buttons_of(d) {
+                self.base_buttons.insert((d.key.clone(), i), b);
             }
         }
     }
@@ -109,9 +113,23 @@ impl Run {
 
     fn pressed_button_except(&self, devices: &[DeviceSnapshot], taken: &[ButtonId]) -> Option<ButtonId> {
         for d in devices {
-            for (i, &b) in d.buttons.iter().enumerate() {
-                let id = (d.key.clone(), i as u8);
+            for (i, b) in crate::mapper::buttons_of(d) {
+                let id = (d.key.clone(), i);
                 if b && !self.base_buttons.get(&id).copied().unwrap_or(false) && !taken.contains(&id) {
+                    return Some(id);
+                }
+            }
+        }
+        None
+    }
+
+    /// A button (or hat direction) whose state changed either way since the step began (0.27.3): a rim switch that
+    /// rests "on" (a latching radio or pit limiter switch) only shows up when it goes off.
+    fn changed_button(&self, devices: &[DeviceSnapshot]) -> Option<ButtonId> {
+        for d in devices {
+            for (i, b) in crate::mapper::buttons_of(d) {
+                let id = (d.key.clone(), i);
+                if self.base_buttons.get(&id).is_some_and(|&was| was != b) {
                     return Some(id);
                 }
             }
@@ -121,6 +139,9 @@ impl Run {
 }
 
 pub struct Wizard {
+    /// Buttons already down when the first H-shifter step began (0.27.8): a later gear may be a button that is
+    /// already held (the shifter moved on during the pause after the prompt), but never one of these.
+    rest: Vec<ButtonId>,
     steps: Vec<Kind>,
     idx: usize,
     run: Option<Run>,
@@ -147,8 +168,8 @@ impl Wizard {
             steps.push(Kind::Sweep(AxisRole::WalkY, "DOWN", "UP"));
         }
         steps.extend([
-            Kind::Button(PadButton::B, "RIGHT paddle (shift up)"),
-            Kind::Button(PadButton::X, "LEFT paddle (shift down)"),
+            Kind::Paddle(true),
+            Kind::Paddle(false),
             Kind::Button(PadButton::A, "button you want as A"),
             Kind::Button(PadButton::Y, "button you want as Y"),
             Kind::Button(PadButton::LeftShoulder, "button you want as LB"),
@@ -156,7 +177,7 @@ impl Wizard {
             Kind::Button(PadButton::Start, "Start / menu button"),
             Kind::Button(PadButton::Back, "Back / view button"),
         ]);
-        Wizard { steps, idx: 0, run: None, profile: existing.unwrap_or_default(), settle: DEFAULT_SETTLE }
+        Wizard { steps, idx: 0, run: None, profile: existing.unwrap_or_default(), settle: DEFAULT_SETTLE, rest: Vec::new() }
     }
 
     /// Maps just these controls (axes). The rim-stick and look roles use sweeps, pedals use presses.
@@ -169,16 +190,16 @@ impl Wizard {
                 _ => Kind::Pedal(r),
             })
             .collect();
-        Wizard { steps, idx: 0, run: None, profile: existing.unwrap_or_default(), settle: DEFAULT_SETTLE }
+        Wizard { steps, idx: 0, run: None, profile: existing.unwrap_or_default(), settle: DEFAULT_SETTLE, rest: Vec::new() }
     }
 
-    /// The two shift paddles (pad B = shift up, pad X = shift down in manual 6).
+    /// The two shift paddles (0.27.14: paddles of their own, no longer the pad's B and X).
     pub fn paddles(existing: Option<Profile>) -> Self {
         let steps = vec![
-            Kind::Button(PadButton::B, "RIGHT paddle (shift up)"),
-            Kind::Button(PadButton::X, "LEFT paddle (shift down)"),
+            Kind::Paddle(true),
+            Kind::Paddle(false),
         ];
-        Wizard { steps, idx: 0, run: None, profile: existing.unwrap_or_default(), settle: DEFAULT_SETTLE }
+        Wizard { steps, idx: 0, run: None, profile: existing.unwrap_or_default(), settle: DEFAULT_SETTLE, rest: Vec::new() }
     }
 
     /// The other rim buttons.
@@ -186,12 +207,20 @@ impl Wizard {
         let steps = vec![
             Kind::Button(PadButton::A, "button you want as A"),
             Kind::Button(PadButton::Y, "button you want as Y"),
+            // 0.27.14: the rim's own B and X (the paddles are paddles now)
+            Kind::Button(PadButton::B, "button you want as B (not a paddle)"),
+            Kind::Button(PadButton::X, "button you want as X (not a paddle)"),
             Kind::Button(PadButton::LeftShoulder, "button you want as LB"),
             Kind::Button(PadButton::RightShoulder, "button you want as RB"),
             Kind::Button(PadButton::Start, "Start / menu button"),
             Kind::Button(PadButton::Back, "Back / view button"),
+            // 0.27.4: rims whose D-pad is four buttons (Moza ES: 5 to 8); a hat works without these (Space skips)
+            Kind::Button(PadButton::DpadUp, "D-pad UP (Space skips if your D-pad already moves the menu)"),
+            Kind::Button(PadButton::DpadRight, "D-pad RIGHT"),
+            Kind::Button(PadButton::DpadDown, "D-pad DOWN"),
+            Kind::Button(PadButton::DpadLeft, "D-pad LEFT"),
         ];
-        Wizard { steps, idx: 0, run: None, profile: existing.unwrap_or_default(), settle: DEFAULT_SETTLE }
+        Wizard { steps, idx: 0, run: None, profile: existing.unwrap_or_default(), settle: DEFAULT_SETTLE, rest: Vec::new() }
     }
 
     /// The H-shifter (0.22.0): 1st to 7th and R, then the shift-mode button. Space skips a gear you do not have.
@@ -201,14 +230,21 @@ impl Wizard {
         profile.shifter.clear();
         let mut steps: Vec<Kind> = hshifter::TEACH_ORDER.iter().map(|&g| Kind::Gear(g)).collect();
         steps.push(Kind::Gear(hshifter::MODE_BUTTON));
-        Wizard { steps, idx: 0, run: None, profile, settle: DEFAULT_SETTLE }
+        Wizard { steps, idx: 0, run: None, profile, settle: DEFAULT_SETTLE, rest: Vec::new() }
+    }
+
+    /// One car button (0.27.1): the next wheel button pressed goes to this game action.
+    pub fn action(existing: Option<Profile>, id: u16) -> Self {
+        let mut w = Self::hotkeys(existing);
+        w.steps = vec![Kind::Bind(id)];
+        w
     }
 
     /// The wheel hotkeys (0.23.1): wheel on / off, speed limit mode, limit up and down. Space skips one; a skipped
     /// one keeps its old button.
     pub fn hotkeys(existing: Option<Profile>) -> Self {
         let steps = hotkey::ALL.iter().map(|&w| Kind::Hotkey(w)).collect();
-        Wizard { steps, idx: 0, run: None, profile: existing.unwrap_or_default(), settle: DEFAULT_SETTLE }
+        Wizard { steps, idx: 0, run: None, profile: existing.unwrap_or_default(), settle: DEFAULT_SETTLE, rest: Vec::new() }
     }
 
     /// Seconds between a prompt and the start of measuring (more when the user has to close a menu first).
@@ -219,7 +255,7 @@ impl Wizard {
 
     #[cfg(test)]
     fn with_steps(steps: Vec<Kind>) -> Self {
-        Wizard { steps, idx: 0, run: None, profile: Profile::default(), settle: DEFAULT_SETTLE }
+        Wizard { steps, idx: 0, run: None, profile: Profile::default(), settle: DEFAULT_SETTLE, rest: Vec::new() }
     }
 
     pub fn finished(&self) -> bool {
@@ -245,6 +281,8 @@ impl Wizard {
             Kind::Button(p, _) => format!("PAD {}", p.label()),
             Kind::Gear(g) => format!("SHIFTER {}", hshifter::gear_name(*g).to_uppercase()),
             Kind::Hotkey(w) => hotkey::name(*w).to_uppercase(),
+            Kind::Bind(id) => crate::actions::by_id(*id).map_or("ACTION".to_string(), |a| a.label.to_uppercase()),
+            Kind::Paddle(up) => if *up { "SHIFT-UP PADDLE".into() } else { "SHIFT-DOWN PADDLE".into() },
         }
     }
 
@@ -267,6 +305,8 @@ impl Wizard {
             }
             Kind::Gear(g) => format!("SHIFTER: put it in {} (or skip a gear you do not have)", hshifter::gear_name(*g)),
             Kind::Hotkey(w) => format!("{}: press the wheel button for it (or skip)", hotkey::name(*w).to_uppercase()),
+            Kind::Bind(_) => format!("{}: press the wheel button for it (or skip)", Self::label(kind)),
+            Kind::Paddle(up) => format!("{}: pull the {} paddle (or skip)", Self::label(kind), if *up { "RIGHT" } else { "LEFT" }),
         }
     }
 
@@ -301,6 +341,9 @@ impl Wizard {
                 return out;
             }
             run.begin(now, devices);
+            if matches!(kind, Kind::Gear(_)) && self.profile.shifter.is_empty() && self.rest.is_empty() {
+                self.rest = run.base_buttons.iter().filter(|(_, &down)| down).map(|(id, _)| id.clone()).collect();
+            }
         }
         run.observe(devices);
         let started = run.started.unwrap_or(now);
@@ -310,6 +353,7 @@ impl Wizard {
                 if let Some((key, button)) = run.pressed_button(devices) {
                     out.push(format!("  ok: {} button {} -> {}", device_name(devices, &key), button, pad.label()));
                     self.profile.buttons.retain(|b| b.to != pad);
+                    self.profile.paddles.retain(|p| !(p.device == key && p.button == button));
                     self.profile.buttons.push(ButtonBinding { device: key, button, to: pad });
                     self.finish_step();
                     return out;
@@ -321,12 +365,43 @@ impl Wizard {
                 }
             }
             Kind::Hotkey(what) => {
-                if let Some((key, button)) = run.pressed_button(devices) {
-                    out.push(format!("  ok: {} button {} -> {}", device_name(devices, &key), button, hotkey::name(what)));
+                if let Some((key, button)) = run.changed_button(devices) {
+                    out.push(format!("  ok: {} {} -> {}", device_name(devices, &key), crate::mapper::button_name(button), hotkey::name(what)));
                     // one button, one function: it leaves any other hotkey and the pad buttons
                     self.profile.hotkeys.retain(|h| h.what != what && !(h.device == key && h.button == button));
                     self.profile.buttons.retain(|b| !(b.device == key && b.button == button));
+                    self.profile.action_buttons.retain(|b| !(b.device == key && b.button == button));
                     self.profile.hotkeys.push(HotkeyButton { device: key, button, what });
+                    self.finish_step();
+                    return out;
+                }
+                if now - started >= BUTTON_WINDOW {
+                    out.push(format!("  nothing came on, skipped {}", Self::label(&kind)));
+                    self.finish_step();
+                    return out;
+                }
+            }
+            Kind::Paddle(up) => {
+                if let Some((key, button)) = run.pressed_button(devices) {
+                    out.push(format!("  ok: {} {} -> {}", device_name(devices, &key), crate::mapper::button_name(button), Self::label(&kind)));
+                    // a paddle is only a paddle: off any pad button, the other paddle and the car buttons
+                    self.profile.paddles.retain(|p| p.up != up && !(p.device == key && p.button == button));
+                    self.profile.buttons.retain(|b| !(b.device == key && b.button == button));
+                    self.profile.action_buttons.retain(|b| !(b.device == key && b.button == button));
+                    self.profile.paddles.push(crate::profile::PaddleButton { device: key, button, up });
+                    self.finish_step();
+                    return out;
+                }
+                if now - started >= BUTTON_WINDOW {
+                    out.push(format!("  nothing pressed, skipped {}", Self::label(&kind)));
+                    self.finish_step();
+                    return out;
+                }
+            }
+            Kind::Bind(id) => {
+                if let Some((key, button)) = run.changed_button(devices) {
+                    out.push(format!("  ok: {} {} -> {}", device_name(devices, &key), crate::mapper::button_name(button), Self::label(&kind)));
+                    crate::actions::bind(&mut self.profile, crate::profile::ActionButton { device: key, button, action: id });
                     self.finish_step();
                     return out;
                 }
@@ -339,7 +414,19 @@ impl Wizard {
             Kind::Gear(gear) => {
                 // the first button that comes on and is not another gear's (the shifter still sits in the last one)
                 let taken: Vec<(DeviceKey, u8)> = self.profile.shifter.iter().map(|b| (b.device.clone(), b.button)).collect();
-                if let Some((key, button)) = run.pressed_button_except(devices, &taken) {
+                // 0.27.8: after the first gear, a gear button already held counts too (shifting on quickly during the
+                // pause after the prompt left it held from the start, and the step never saw it come on)
+                let held = (gear != hshifter::MODE_BUTTON && !taken.is_empty())
+                    .then(|| {
+                        devices.iter().find_map(|d| {
+                            crate::mapper::buttons_of(d).into_iter().find_map(|(i, down)| {
+                                let id = (d.key.clone(), i);
+                                (down && i < crate::mapper::HAT_BUTTONS && !taken.contains(&id) && !self.rest.contains(&id)).then_some(id)
+                            })
+                        })
+                    })
+                    .flatten();
+                if let Some((key, button)) = run.pressed_button_except(devices, &taken).or(held) {
                     out.push(format!("  ok: {} button {} -> {}", device_name(devices, &key), button, hshifter::gear_name(gear)));
                     self.profile.shifter.push(GearButton { device: key, button, gear });
                     self.finish_step();
@@ -526,8 +613,10 @@ mod tests {
         assert_eq!((hb.device.guid.as_str(), hb.axis, hb.min, hb.max), ("desk", 0, -32768, 32767));
 
         let button = |to: PadButton| p.buttons.iter().find(|b| b.to == to).map(|b| (b.device.guid.as_str(), b.button));
-        assert_eq!(button(PadButton::B), Some(("wheel", 6)));
-        assert_eq!(button(PadButton::X), Some(("wheel", 7)));
+        let paddle = |up: bool| p.paddles.iter().find(|b| b.up == up).map(|b| (b.device.guid.as_str(), b.button));
+        assert_eq!(paddle(true), Some(("wheel", 6)));
+        assert_eq!(paddle(false), Some(("wheel", 7)));
+        assert_eq!(button(PadButton::B), None, "the paddles are no longer B and X");
         assert_eq!(button(PadButton::A), None, "timed out");
         assert_eq!(button(PadButton::Y), Some(("wheel", 2)));
     }
@@ -584,12 +673,37 @@ mod tests {
     }
 
     #[test]
-    fn paddles_bind_b_and_x() {
-        let mut w = Wizard::paddles(None);
+    fn paddles_are_paddles() {
+        let mut existing = Profile::default();
+        // a rim button on 13 as B from before: the paddle taught on 13 takes it
+        existing.buttons.push(ButtonBinding { device: key("wheel"), button: 13, to: PadButton::B });
+        let mut w = Wizard::paddles(Some(existing));
         drive(&mut w, |idx, dt| rig(0, 32767, 32767, 0, -32768, (dt > 1.5).then_some(if idx == 0 { 13 } else { 12 })));
         let p = w.into_profile();
-        let find = |to: PadButton| p.buttons.iter().find(|b| b.to == to).map(|b| b.button);
-        assert_eq!((find(PadButton::B), find(PadButton::X)), (Some(13), Some(12)));
+        let find = |up: bool| p.paddles.iter().find(|b| b.up == up).map(|b| b.button);
+        assert_eq!((find(true), find(false)), (Some(13), Some(12)));
+        assert!(p.buttons.is_empty(), "a paddle is no pad button");
+    }
+
+    #[test]
+    fn a_quick_hand_is_not_lost() {
+        // onepunchdoge's report: shifting to the next gear during the pause after the prompt left that gear's button
+        // down from the start of its step, and it never registered
+        let mut w = Wizard::shifter(None);
+        let mut t = 0.0;
+        while w.progress().0 < 3 && t < 60.0 {
+            let idx = w.progress().0;
+            let mut buttons = vec![false; 32];
+            // the hand is always already in the gear asked for, the moment it is asked (1st only after a moment)
+            if idx > 0 || w.run.as_ref().and_then(|r| r.started).is_some_and(|st| t - st > 0.3) {
+                buttons[12 + idx] = true;
+            }
+            w.feed(t, &[snap("w", vec![0; 6], buttons)]);
+            t += 0.02;
+        }
+        let p = w.profile();
+        let find = |g: i8| p.shifter.iter().find(|b| b.gear == g).map(|b| b.button);
+        assert_eq!((find(1), find(2), find(3)), (Some(12), Some(13), Some(14)));
     }
 
     #[test]

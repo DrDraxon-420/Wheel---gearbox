@@ -26,6 +26,8 @@ use crate::ffb::{smoothstep, Forces, Telemetry, Wheel};
 use std::time::Duration;
 
 /// The game reading is too old to drive the wheel.
+/// The soft lock's wall at its firmest, Nm (0.27.8): the base's full force when it is weaker.
+const WALL_NM: f32 = 4.0;
 const STALE_AFTER: Duration = crate::ffb::STALE_AFTER;
 /// Distance from the centre of mass to the front axle, metres (the same stand-in the older model uses).
 const FRONT_AXLE_M: f32 = 1.3;
@@ -251,7 +253,9 @@ impl ModelV3 {
         self.clock += dt;
         let full = t.wheelbase_nm.max(0.5);
         // the soft lock, as in the older model: the wheel's own end stop, even standing still
-        let wall = if wheel.beyond != 0.0 { -(wheel.beyond / 0.06).clamp(-1.0, 1.0) } else { 0.0 };
+        // 0.27.8: the wall in newtons-metres, not the base's full force: a full 8 Nm pushed the rim back off the lock
+        // (onepunchdoge, RS50); WALL_NM is firm on any base and the most a 4 Nm base gives
+        let wall = if wheel.beyond != 0.0 { -(wheel.beyond / 0.06).clamp(-1.0, 1.0) * (WALL_NM / full).min(1.0) } else { 0.0 };
 
         // the rim's speed, degrees a second (lightly smoothed: the wheel is read every 8 ms)
         if let Some(prev) = self.rim_last {
@@ -267,7 +271,7 @@ impl ModelV3 {
         let Some((tel, _)) = fresh else {
             // no car, paused or stale: everything from the car fades out; the soft lock stays
             let k = 3.0 * dt;
-            let c = self.out.constant + ((wall * t.strength) - self.out.constant).clamp(-k.max(if wall != 0.0 { 1.0 } else { 0.0 }), k);
+            let c = self.out.constant + (wall - self.out.constant).clamp(-k.max(if wall != 0.0 { 1.0 } else { 0.0 }), k);
             self.out = Forces { constant: c, vibration: (self.out.vibration - k).max(0.0), ..Forces::default() };
             self.last_values = None;
             self.load_ready = false;

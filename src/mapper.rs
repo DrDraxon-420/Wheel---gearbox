@@ -58,6 +58,11 @@ pub struct DirectBrake {
     /// The car's forward speed, m/s (negative rolling backward).
     pub speed: f32,
     pub reverse: Reverse,
+    /// The H-shifter has the gear (0.27.8): `Some(true)` in R, `Some(false)` in a forward gear or neutral. Then the
+    /// shifter, not the pedals, says which way the car goes: in R the throttle drives backward (a negative throttle,
+    /// the game's reverse) and the brake brakes; forward the brake never reverses. Before, the throttle in R asked the
+    /// game for forward and it flipped between 1st and R.
+    pub h: Option<bool>,
 }
 
 /// How the car gets into reverse.
@@ -88,6 +93,11 @@ pub fn direct_write(c: &Controls, flip: bool, brake: DirectBrake) -> DirectWrite
     if brake.pad_only {
         return DirectWrite { steer, throttle: gas.filter(|_| c.throttle >= c.brake), brake: None, handbrake };
     }
+    match brake.h {
+        Some(true) => return DirectWrite { steer, throttle: gas.map(|g| -g), brake: brk, handbrake },
+        Some(false) => return DirectWrite { steer, throttle: gas, brake: brk, handbrake },
+        None => {}
+    }
     let v = brake.speed;
     match brake.reverse {
         Reverse::Insane => {}
@@ -115,7 +125,7 @@ pub fn direct_write(c: &Controls, flip: bool, brake: DirectBrake) -> DirectWrite
     DirectWrite { steer, throttle, brake: brake_key, handbrake }
 }
 
-fn read_axis(profile: &Profile, devices: &[DeviceSnapshot], role: AxisRole) -> Option<f32> {
+pub(crate) fn read_axis(profile: &Profile, devices: &[DeviceSnapshot], role: AxisRole) -> Option<f32> {
     let b = profile.axes.get(&role)?;
     let d = find(devices, &b.device)?;
     let raw = *d.axes.get(usize::from(b.axis))?;
@@ -147,6 +157,47 @@ fn find<'a>(devices: &'a [DeviceSnapshot], key: &DeviceKey) -> Option<&'a Device
 }
 
 /// SDL hat bits: up 1, right 2, down 4, left 8.
+/// Hat directions as buttons (0.27.3): button `HAT_BUTTONS + 4 * hat + dir`, dir 0 up, 1 right, 2 down, 3 left, so a
+/// D-pad direction on the rim can be a car button or a hotkey like any button.
+pub const HAT_BUTTONS: u8 = 240;
+
+/// A device's buttons and its hats' directions, as (button, down).
+pub fn buttons_of(d: &DeviceSnapshot) -> Vec<(u8, bool)> {
+    let mut v: Vec<(u8, bool)> = d.buttons.iter().take(usize::from(HAT_BUTTONS)).enumerate().map(|(i, &b)| (i as u8, b)).collect();
+    for (h, &hat) in d.hats.iter().take(4).enumerate() {
+        for dir in 0..4u8 {
+            v.push((HAT_BUTTONS + 4 * h as u8 + dir, hat & (1 << dir) != 0));
+        }
+    }
+    v
+}
+
+/// Whether button `n` (a hat direction from [`HAT_BUTTONS`] up) is down.
+pub fn button_down(d: &DeviceSnapshot, n: u8) -> bool {
+    if n >= HAT_BUTTONS {
+        let k = n - HAT_BUTTONS;
+        d.hats.get(usize::from(k / 4)).is_some_and(|&h| h & (1 << (k % 4)) != 0)
+    } else {
+        d.buttons.get(usize::from(n)).copied().unwrap_or(false)
+    }
+}
+
+/// "button 12", or "D-pad left" for a hat direction (a second hat: "hat 2 left").
+pub fn button_name(n: u8) -> String {
+    if n >= HAT_BUTTONS {
+        let k = n - HAT_BUTTONS;
+        let dir = ["up", "right", "down", "left"][usize::from(k % 4)];
+        if k / 4 == 0 { format!("D-pad {dir}") } else { format!("hat {} {dir}", k / 4 + 1) }
+    } else {
+        format!("button {n}")
+    }
+}
+
+/// The D-pad bit a hat direction button gives (through `hat_to_dpad`), if it is one.
+pub fn hat_dpad_bit(n: u8) -> Option<u16> {
+    (n >= HAT_BUTTONS).then(|| [PadButton::DpadUp, PadButton::DpadRight, PadButton::DpadDown, PadButton::DpadLeft][usize::from((n - HAT_BUTTONS) % 4)].bit())
+}
+
 fn hat_to_dpad(hat: u8, pad: &mut Pad) {
     if hat & 1 != 0 {
         pad.set(PadButton::DpadUp);
@@ -246,7 +297,7 @@ pub fn build_pad(profile: &Profile, devices: &[DeviceSnapshot], mode: Mode, dire
     let buttons = if mode == Mode::Foot && !profile.buttons_foot.is_empty() { &profile.buttons_foot } else { &profile.buttons };
     for b in buttons {
         if let Some(d) = find(devices, &b.device) {
-            if d.buttons.get(usize::from(b.button)).copied().unwrap_or(false) {
+            if button_down(d, b.button) {
                 pad.set(b.to);
             }
         }
@@ -428,14 +479,17 @@ mod tests {
     }
 
     #[test]
-    fn direct_mode_keeps_steering_and_handbrake_off_the_pad_but_not_the_pedal_triggers() {
-        let p = rig();
+    fn direct_mode_keeps_steering_handbrake_and_pedals_off_the_pad() {
+        let mut p = rig();
         let d = devices(10000, -32768, 16384, 32767);
         let pad = build_pad(&p, &d, Mode::Car, true, true).unwrap();
         assert_eq!(pad.lx, 0, "steering goes direct only");
         assert_eq!(pad.buttons & PadButton::A.bit(), 0, "handbrake goes direct too");
-        assert_eq!(pad.right_trigger, 255, "Manual 6 finds the car by the right trigger");
-        assert!((i32::from(pad.left_trigger) - 128).abs() <= 1);
+        // 0.27.17: the pedals too (with them the game saw a controller and flipped to the mouse and back each frame)
+        assert_eq!((pad.right_trigger, pad.left_trigger), (0, 0), "the pedals go direct only");
+        p.settings.direct_pad_triggers = true;
+        let pad = build_pad(&p, &d, Mode::Car, true, true).unwrap();
+        assert_eq!(pad.right_trigger, 255, "still there for whoever turns it on");
         assert!(pad.buttons & PadButton::B.bit() != 0, "buttons still reach the pad");
         // on foot the pad path is used regardless
         let foot = build_pad(&p, &d, Mode::Foot, true, true).unwrap();
@@ -546,6 +600,18 @@ mod tests {
         // rolling backward with the brake held: keeps backing up
         let w = direct_write(&only_brake, false, DirectBrake { speed: -3.0, ..DirectBrake::default() });
         assert_eq!(w.throttle, Some(-0.9));
+    }
+
+    #[test]
+    fn the_h_shifter_says_which_way() {
+        let c = Controls { steer: 0.0, throttle: 0.6, brake: 0.0, handbrake: 0.0 };
+        let r = DirectBrake { h: Some(true), ..DirectBrake::default() };
+        assert_eq!(direct_write(&c, false, r).throttle, Some(-0.6), "in R the throttle backs up");
+        let b = Controls { brake: 0.8, throttle: 0.0, ..c };
+        let f = DirectBrake { h: Some(false), ..DirectBrake::default() };
+        let w = direct_write(&b, false, f);
+        assert_eq!((w.throttle, w.brake), (None, Some(0.8)), "in a forward gear at a standstill the brake only brakes");
+        assert_eq!(direct_write(&b, false, r).brake, Some(0.8), "in R the brake brakes");
     }
 
     #[test]
