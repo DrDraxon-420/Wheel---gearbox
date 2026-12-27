@@ -1,4 +1,4 @@
-//! Nearby vehicles with position, heading, velocity and box, from the game's entity tables, read only (0.23.2;
+//! Nearby vehicles with position, heading, velocity and box, from the game's entity tables, read only (
 //! DriveLab 0.6.3's `Traffic` and `VehicleReader.descriptor`, MIT). For cruise control's distance keeping.
 
 use std::collections::HashMap;

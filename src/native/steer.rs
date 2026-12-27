@@ -7,14 +7,14 @@
 //! differs by about 0.2 while sliding (it countersteers on its own). Whichever came last won, so the car steered
 //! partly by itself.
 //!
-//! This hook sits at that function's start. The game adds its input sources together (0.10.0: the wheel's value
+//! This hook sits at that function's start. The game adds its input sources together (the wheel's value
 //! here plus the mod's own write steered twice as far), and the mod's own write lasts only the frame it lands in
 //! (0.11.3's log: the car's steering read exactly 0 for 40-140 ms in slides, frames the mod's tick missed, while
 //! this hook zeroed the game's share). So since 0.11.4 the wheel steers through the game's own write alone: while
 //! the wheel's value is current, every steering write the game makes for the player's car carries the wheel's value,
 //! centre included, and the mod writes no steering of its own. One source, written every frame by the game itself.
 //!
-//! 0.11.5: the game writes steering twice a frame from two places in its code, and adds both (0.11.4's log: +0.45
+//! The game writes steering twice a frame from two places in its code, and adds both (0.11.4's log: +0.45
 //! sent, +1.00 read; +0.10 sent, +0.20 read). So the wheel rides in one of them only: the hook learns the writers by
 //! their return address, the busiest one carries the wheel (once a frame, frames told apart by the rhythm of the writes since 0.13), and every other write is zeroed. Until it has learned, the mod writes steering itself as in 0.11.3.
 
@@ -147,7 +147,7 @@ pub unsafe extern "C" fn before(regs: *mut Regs) {
     }
 }
 
-/// A panic in the steering hook (0.17.4): it stands aside for the rest of the run.
+/// A panic in the steering hook: it stands aside for the rest of the run.
 static HOOK_DEAD: AtomicBool = AtomicBool::new(false);
 
 /// # Safety
@@ -172,7 +172,7 @@ unsafe fn before_body(regs: *mut Regs) {
         return;
     }
     let now = tick::now_ms();
-    // A new frame by the rhythm of the writes, not a fixed time (0.13: a 4 ms gate let both writes of a frame carry
+    // A new frame by the rhythm of the writes, not a fixed time (a 4 ms gate let both writes of a frame carry
     // the wheel when a hitch spread them apart: the car steered twice as far for a moment). The game writes twice a
     // frame, close together; frames are further apart. A write after a gap clearly longer than the gap before it
     // starts a frame (a lone write a frame, gaps alike, starts one too); at any frame rate, through hitches.

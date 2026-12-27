@@ -27,7 +27,7 @@ pub fn safe_read(at: usize, buf: &mut [u8]) -> bool {
     ok != 0 && got == buf.len()
 }
 
-/// Writes `bytes` at `at`, or says it could not (0.18.0: the drive handling's steering lock): Windows' own copy, so
+/// Writes `bytes` at `at`, or says it could not (the drive handling's steering lock): Windows' own copy, so
 /// memory freed or made read-only meanwhile is an error, never a crash.
 pub fn safe_write(at: usize, bytes: &[u8]) -> bool {
     use windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory;
@@ -160,7 +160,7 @@ pub fn native_id_at(addr: usize) -> Option<u64> {
 }
 
 /// For the mod's own heavy threads (the car map's searches and the wheel map): Windows' background mode, which lowers the thread's CPU, memory
-/// and disk priority, so the game always comes first, even on a CPU with few cores (0.15.4).
+/// and disk priority, so the game always comes first, even on a CPU with few cores.
 pub fn background_thread() {
     use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
     // SAFETY: the current thread's own pseudo-handle, a documented priority value.
@@ -172,6 +172,24 @@ pub fn background_thread() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows' two calls behind `safe_read`, for running the tests that read memory on another system: a plain copy.
+    #[cfg(not(windows))]
+    mod elsewhere {
+        #[no_mangle]
+        unsafe extern "system" fn ReadProcessMemory(_: *mut core::ffi::c_void, from: *const u8, to: *mut u8, len: usize, got: *mut usize) -> i32 {
+            // SAFETY: a test's own memory on both sides.
+            unsafe {
+                std::ptr::copy_nonoverlapping(from, to, len);
+                *got = len;
+            }
+            1
+        }
+        #[no_mangle]
+        extern "system" fn GetCurrentProcess() -> *mut core::ffi::c_void {
+            std::ptr::null_mut()
+        }
+    }
 
     #[test]
     fn a_pe32_plus_header_gives_its_stamp_and_size() {

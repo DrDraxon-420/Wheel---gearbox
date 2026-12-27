@@ -2,7 +2,8 @@
 //!
 //! GTA VI's scripts have no drawing natives (GTA V's DRAW_TEXT and DRAW_RECT are gone), so this is a see-through,
 //! click-through window of our own kept over the game's window, painted 20 times a second with plain GDI into an
-//! off-screen bitmap (no flicker). Everything sits on solid rounded panels, scaled with the game window's height
+//! off-screen bitmap (no flicker). The new dashboards (`crate::dash`) have a window of their own with real see-through
+//! edges and glow, 30 times a second. Everything sits on solid rounded panels, scaled with the game window's height
 //! (1080p is 1:1). It only shows while the game window is in front. F2 (`key_overlay`) hides the gauge.
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -10,6 +11,7 @@ use std::sync::Mutex;
 
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
+    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateDIBSection, DIB_RGB_COLORS,
     BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePolygonRgn, CreateRoundRectRgn, CreateSolidBrush,
     DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, FillRgn, GetDC, GetTextExtentPoint32W, InvalidateRect, ReleaseDC,
     SelectObject, SetBkMode, SetTextColor, DT_CENTER, DT_CALCRECT, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
@@ -20,13 +22,15 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetWindowLongPtrW, LoadCursorW, SetCursor, SetWindowLongPtrW, GWL_EXSTYLE, IDC_ARROW, MA_NOACTIVATE,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SETCURSOR, DispatchMessageW, EnumWindows, GetClientRect, GetForegroundWindow, GetMessageW,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SETCURSOR, DispatchMessageW, EnumWindows, GetClientRect, GetForegroundWindow, GetMessageW,
     GetWindowThreadProcessId, IsWindowVisible, RegisterClassW, SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow,
-    TranslateMessage, HWND_TOPMOST, LWA_ALPHA, LWA_COLORKEY, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_ERASEBKGND, WM_PAINT,
+    TranslateMessage, HWND_TOPMOST, LWA_ALPHA, LWA_COLORKEY, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, UpdateLayeredWindow, WM_ERASEBKGND, WM_PAINT,
     WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use super::{gearbox, tick};
+use crate::dash;
+use crate::theme::{rgb, Theme, THEMES};
 use crate::tune::View;
 
 pub static SHOW_GAUGE: AtomicBool = AtomicBool::new(true);
@@ -39,6 +43,8 @@ static STATUS: Mutex<Option<String>> = Mutex::new(None);
 static OUR: AtomicIsize = AtomicIsize::new(0);
 /// The banner's window: top centre, for the status line and messages (away from the gauge, wrapped, never cut off).
 static BANNER: AtomicIsize = AtomicIsize::new(0);
+/// The new dashboards' window.
+static DASH: AtomicIsize = AtomicIsize::new(0);
 /// When the game (any window of this process) was last in front (ms): the overlay hides only after a moment
 /// without it, so a focus blip does not make it flicker.
 static FRONT_SEEN: AtomicU64 = AtomicU64::new(0);
@@ -53,8 +59,15 @@ static SCALE_MAIN: AtomicU32 = AtomicU32::new(0x3F80_0000);
 /// (percent).
 pub static GAUGE_POS: AtomicU32 = AtomicU32::new(0);
 pub static GAUGE_SIZE: AtomicU32 = AtomicU32::new(100);
-/// The gauge's style (0.18.2), in the order of `tune::GAUGE_STYLES`: full, compact, speed only, rev strip.
+/// The gauge's style, in the order of `tune::GAUGE_STYLES`: the plain ones, then the dashboards from `dash::FIRST`.
 pub static GAUGE_STYLE: AtomicU32 = AtomicU32::new(0);
+pub static DASH_COLOURS: AtomicU32 = AtomicU32::new(0);
+/// Cruise holds the speed (for the dashboards).
+pub static CRUISING: AtomicBool = AtomicBool::new(false);
+
+fn is_dash() -> bool {
+    GAUGE_STYLE.load(Relaxed) >= dash::FIRST
+}
 
 /// The gauge's size for its style, unscaled.
 fn gauge_dims() -> (i32, i32) {
@@ -73,119 +86,8 @@ pub static FORCE: AtomicU32 = AtomicU32::new(0);
 /// The car's steering lock in degrees (f32 bits, 0 = unknown), shown in the menu.
 pub static LOCK_DEG: AtomicU32 = AtomicU32::new(0);
 
-const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
-    (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
-}
-
 /// The see-through colour (nothing else uses it).
 const KEY: COLORREF = rgb(1, 0, 1);
-/// A colour theme (0.17.3): all 80s synth, in the order of the menu's "Menu theme" (`tune::THEMES`).
-struct Theme {
-    panel: COLORREF,
-    raised: COLORREF,
-    track: COLORREF,
-    text: COLORREF,
-    dim: COLORREF,
-    /// Row labels that are not selected.
-    label: COLORREF,
-    /// The brand colour (selection, manual gear, headers).
-    accent: COLORREF,
-    /// On, connected, force in range.
-    on: COLORREF,
-    /// Refused shift, clutch, force at its limit.
-    warn: COLORREF,
-    dark: COLORREF,
-    /// The stripe across the top, left to right.
-    sunset: [(u8, u8, u8); 4],
-}
-
-const THEMES: [Theme; 6] = [
-    // Vice dusk: a night-purple sky, hot-pink neon, aqua water, a sunset on the horizon.
-    Theme {
-        panel: rgb(22, 12, 36),
-        raised: rgb(44, 26, 66),
-        track: rgb(74, 46, 100),
-        text: rgb(255, 243, 250),
-        dim: rgb(178, 152, 200),
-        label: rgb(236, 216, 244),
-        accent: rgb(255, 56, 158),
-        on: rgb(28, 226, 214),
-        warn: rgb(255, 122, 40),
-        dark: rgb(30, 8, 34),
-        sunset: [(255, 56, 158), (255, 92, 92), (255, 150, 50), (255, 212, 80)],
-    },
-    // Outrun: midnight blue, an electric-cyan grid, magenta, a yellow sun.
-    Theme {
-        panel: rgb(8, 8, 30),
-        raised: rgb(22, 24, 64),
-        track: rgb(42, 46, 104),
-        text: rgb(238, 248, 255),
-        dim: rgb(140, 160, 214),
-        label: rgb(204, 222, 255),
-        accent: rgb(0, 232, 255),
-        on: rgb(255, 64, 214),
-        warn: rgb(255, 196, 40),
-        dark: rgb(4, 6, 24),
-        sunset: [(255, 40, 200), (255, 90, 140), (255, 160, 60), (255, 234, 90)],
-    },
-    // Miami nights: dark teal water, flamingo pink, mint neon.
-    Theme {
-        panel: rgb(6, 24, 32),
-        raised: rgb(14, 48, 60),
-        track: rgb(26, 80, 94),
-        text: rgb(240, 255, 252),
-        dim: rgb(138, 196, 200),
-        label: rgb(206, 240, 236),
-        accent: rgb(255, 110, 186),
-        on: rgb(70, 255, 196),
-        warn: rgb(255, 168, 60),
-        dark: rgb(4, 18, 24),
-        sunset: [(64, 224, 208), (120, 176, 255), (198, 120, 255), (255, 110, 186)],
-    },
-    // Laser grid: near-black, violet lasers, acid green.
-    Theme {
-        panel: rgb(10, 4, 18),
-        raised: rgb(32, 12, 46),
-        track: rgb(62, 24, 84),
-        text: rgb(252, 240, 255),
-        dim: rgb(184, 140, 206),
-        label: rgb(228, 208, 244),
-        accent: rgb(186, 86, 255),
-        on: rgb(40, 255, 150),
-        warn: rgb(255, 64, 96),
-        dark: rgb(6, 2, 12),
-        sunset: [(110, 40, 255), (176, 60, 255), (255, 60, 200), (255, 120, 130)],
-    },
-    // Sunset strip: warm plum, gold chrome, coral.
-    Theme {
-        panel: rgb(32, 10, 22),
-        raised: rgb(60, 22, 42),
-        track: rgb(94, 38, 66),
-        text: rgb(255, 244, 236),
-        dim: rgb(218, 168, 180),
-        label: rgb(250, 222, 222),
-        accent: rgb(255, 192, 48),
-        on: rgb(64, 226, 230),
-        warn: rgb(255, 84, 64),
-        dark: rgb(24, 6, 14),
-        sunset: [(255, 60, 110), (255, 110, 80), (255, 170, 60), (255, 222, 100)],
-    },
-    // Blade (0.24.0, the default): graphite, one violet accent, white knobs.
-    Theme {
-        panel: rgb(22, 22, 28),
-        raised: rgb(40, 40, 52),
-        track: rgb(62, 62, 80),
-        text: rgb(246, 246, 252),
-        dim: rgb(148, 148, 170),
-        label: rgb(214, 214, 228),
-        accent: rgb(124, 92, 255),
-        on: rgb(166, 144, 255),
-        warn: rgb(255, 92, 112),
-        dark: rgb(12, 12, 16),
-        sunset: [(124, 92, 255), (146, 110, 255), (170, 132, 255), (200, 170, 255)],
-    },
-];
-
 /// The menu and gauge theme (index into [`THEMES`]).
 pub static THEME: AtomicU32 = AtomicU32::new(0);
 
@@ -196,7 +98,7 @@ fn th() -> &'static Theme {
 // Unscaled sizes (1080p).
 const GW: i32 = 330;
 const GH: i32 = 128;
-const MW: i32 = 1010;
+const MW: i32 = 1160;
 const ROW: i32 = 38;
 const MARGIN: i32 = 28;
 
@@ -205,6 +107,19 @@ pub fn message(text: impl Into<String>, seconds: f32) {
     if let Ok(mut m) = MESSAGE.lock() {
         *m = (text.into(), tick::now_ms() + (seconds.clamp(0.5, 30.0) * 1000.0) as u64);
     }
+}
+
+/// A line of its own for something that keeps changing (the drift score), under the status and over the
+/// messages, gone when it is not renewed for `seconds`: gear and setting messages still show beside it.
+pub fn live(text: impl Into<String>, seconds: f32) {
+    if let Ok(mut l) = LIVE.lock() {
+        *l = (text.into(), tick::now_ms() + (seconds.clamp(0.1, 30.0) * 1000.0) as u64);
+    }
+}
+static LIVE: Mutex<(String, u64)> = Mutex::new((String::new(), 0));
+
+fn live_line() -> Option<String> {
+    LIVE.lock().ok().filter(|l| l.1 > tick::now_ms()).map(|l| l.0.clone())
 }
 
 /// A line kept on screen until `None` (top centre, above the messages).
@@ -379,7 +294,7 @@ fn menu_height(_rows: usize) -> i32 {
 }
 
 /// The banner's lines: the status, then a message (or the pad-steering reminder). (text, is status, is warning)
-/// When the gauge last turned to pad steering (0.23.1: the reminder shows for a few seconds, not the whole time).
+/// When the gauge last turned to pad steering (the reminder shows for a few seconds, not the whole time).
 static PAD_SINCE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static PAD_WAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -396,6 +311,7 @@ fn banner_lines(g: Option<&Gauge>) -> Vec<(String, bool, bool)> {
     if let Some(st) = current_status() {
         out.push((st, true, false));
     }
+    out.extend(live_line().into_iter().map(|l| (l, false, false)));
     match current_message() {
         Some(m) => out.push((m, false, false)),
         None => {
@@ -456,6 +372,19 @@ unsafe fn hide(hwnd: HWND) {
     }
 }
 
+/// Where a gauge this big sits in the game's window (`s` the scale).
+fn gauge_corner(r: &RECT, w: i32, h: i32, s: f32) -> POINT {
+    let m = (28.0 * s) as i32;
+    let pos = GAUGE_POS.load(Relaxed);
+    let x = match pos {
+        1 => (r.right - w) / 2,
+        2 | 4 => m,
+        _ => r.right - w - m,
+    };
+    // at the top, below the banner's place
+    POINT { x, y: if pos >= 3 { (160.0 * s) as i32 } else { r.bottom - h - m } }
+}
+
 unsafe fn place(hwnd: HWND) {
     let game = GAME.load(Relaxed) as HWND;
     let menu = menu_view();
@@ -490,7 +419,7 @@ unsafe fn place(hwnd: HWND) {
             let h = heights.iter().sum::<i32>() + sc(BANNER_PAD) * 2 + sc(8) * (heights.len() as i32 - 1);
             (w, h, POINT { x: (r.right - w) / 2, y: sc(48) })
         } else {
-            if menu.is_none() && g.is_none() {
+            if menu.is_none() && (g.is_none() || is_dash()) {
                 hide(hwnd);
                 return;
             }
@@ -501,22 +430,15 @@ unsafe fn place(hwnd: HWND) {
                 }
                 None => {
                     let (dw, dh) = gauge_dims();
-                    let (gw, gh, m) = (sc(dw), sc(dh), sc(28));
-                    let x = match GAUGE_POS.load(Relaxed) {
-                        1 => (r.right - gw) / 2,
-                        2 | 4 => m,
-                        _ => r.right - gw - m,
-                    };
-                    // at the top, below the banner's place
-                    let y = if GAUGE_POS.load(Relaxed) >= 3 { sc(160) } else { r.bottom - gh - m };
-                    (gw, gh, POINT { x, y })
+                    let (gw, gh) = (sc(dw), sc(dh));
+                    (gw, gh, gauge_corner(&r, gw, gh, s))
                 }
             }
         };
         ClientToScreen(game, &mut corner);
         // Every time: topmost, shown, in place. A flag of our own could go stale when the game or Windows hides us
         // (alt-tab, a fullscreen switch), which left the gauge gone until something else changed.
-        // The menu takes clicks; the gauge and banner let them through to the game (0.24.1).
+        // The menu takes clicks; the gauge and banner let them through to the game.
         if !is_banner {
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             let want = if menu.is_some() { ex & !(WS_EX_TRANSPARENT as isize) } else { ex | WS_EX_TRANSPARENT as isize };
@@ -710,7 +632,7 @@ unsafe fn polygon(dc: HDC, pts: &[(i32, i32)], color: COLORREF) {
     }
 }
 
-/// What a click on the menu hit (0.24.1).
+/// What a click on the menu hit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Click {
     Page(usize),
@@ -718,6 +640,11 @@ pub enum Click {
     Row(usize, Option<f32>),
     /// The mouse wheel: rows down (positive) or up.
     Scroll(i32),
+    /// The right button on a control: take its button away.
+    Clear(usize),
+    /// The Skip and Stop buttons while something is being set up.
+    Skip,
+    Stop,
 }
 
 #[derive(Clone, Copy)]
@@ -725,6 +652,8 @@ enum Hit {
     Page(usize),
     Row(usize),
     Bar(usize, i32, i32),
+    Skip,
+    Stop,
 }
 
 /// The menu's clickable areas as last drawn, and the clicks waiting for the input loop.
@@ -761,6 +690,8 @@ fn mouse_at(x: i32, y: i32, down: bool) {
     match hit.map(|(_, h)| *h) {
         Some(Hit::Page(i)) => push_click(Click::Page(i)),
         Some(Hit::Row(i)) => push_click(Click::Row(i, None)),
+        Some(Hit::Skip) => push_click(Click::Skip),
+        Some(Hit::Stop) => push_click(Click::Stop),
         Some(Hit::Bar(i, l, r)) => {
             if let Ok(mut d) = DRAG.lock() {
                 *d = Some((i, l, r));
@@ -771,7 +702,14 @@ fn mouse_at(x: i32, y: i32, down: bool) {
     }
 }
 
-/// Each page's own accent in the Blade theme (0.24.4), in sidebar order: violet, blue, sky, cyan, teal, green, lime,
+fn clear_at(x: i32, y: i32) {
+    let hits = HITS.lock().map(|h| h.clone()).unwrap_or_default();
+    if let Some((_, Hit::Row(i))) = hits.iter().find(|(r, h)| matches!(h, Hit::Row(_)) && x >= r.left && x < r.right && y >= r.top && y < r.bottom) {
+        push_click(Click::Clear(*i));
+    }
+}
+
+/// Each page's own accent in the Blade theme, in sidebar order: violet, blue, sky, cyan, teal, green, lime,
 /// yellow, amber, orange, pink, magenta. Other themes keep their one accent.
 const PAGE_ACCENTS: [COLORREF; 13] = [
     rgb(124, 92, 255),
@@ -797,10 +735,10 @@ fn page_accent(page: usize) -> COLORREF {
     }
 }
 
-/// The sidebar's width, unscaled (0.24.0: the pages run down the left, so they never run off the edge).
+/// The sidebar's width, unscaled (the pages run down the left, so they never run off the edge).
 const SIDEBAR: i32 = 236;
 
-/// The menu (0.24.0, after the "Blade" interface concept): the pages in a sidebar under a slanted brand block, a
+/// The menu (after the "Blade" interface concept): the pages in a sidebar under a slanted brand block, a
 /// breadcrumb bar, the rows on a card with hairlines between them, pill switches, slider bars with a round knob,
 /// choices in chips, then the help, the force bar and the keys.
 unsafe fn paint_menu(dc: HDC, w: i32, h: i32, v: &View) {
@@ -877,6 +815,9 @@ unsafe fn paint_menu(dc: HDC, w: i32, h: i32, v: &View) {
             draw(dc, text, r, sc(12), 700, t.text, ONE | DT_CENTER);
         };
         let (rl, rr) = (left + sc(18), right - sc(18));
+        if let Some(b) = &v.board {
+            paint_board(dc, rect(left, card_top, right, card_bottom), b, acc, &mut hits);
+        }
         let mut y = card_top + sc(8);
         let mut prev_plain = false;
         for item in &v.rows {
@@ -910,12 +851,7 @@ unsafe fn paint_menu(dc: HDC, w: i32, h: i32, v: &View) {
             let label_color = if item.info { t.dim } else if item.selected { t.text } else { t.label };
             draw(dc, &item.label, rect(rl, r.top, left + (right - left) * 11 / 20, r.bottom), sc(18), if item.selected { 600 } else { 400 }, label_color, ONE | DT_LEFT | DT_END_ELLIPSIS);
             let mid = (r.top + r.bottom) / 2;
-            if item.action {
-                let bw = sc(92);
-                let br = rect(rr - bw, r.top + sc(6), rr, r.bottom - sc(6));
-                round(dc, br, (br.bottom - br.top) / 2, if item.selected { acc } else { t.track });
-                draw(dc, if item.selected { "A: start" } else { "start" }, br, sc(14), 700, t.text, ONE | DT_CENTER);
-            } else if item.info {
+            if item.info {
                 draw(dc, &item.value, rect(left + (right - left) / 2, r.top, rr, r.bottom), sc(15), 500, if item.value == "connected" { t.on } else { t.dim }, ONE | DT_RIGHT);
             } else if let Some(on) = item.switch {
                 // a pill switch with a dot menu beside it, as in the concept
@@ -959,14 +895,18 @@ unsafe fn paint_menu(dc: HDC, w: i32, h: i32, v: &View) {
         // help for the selected row (room for six lines; smaller type if it would still not fit)
         let mut y = card_bottom + sc(14);
         let help_box = rect(left + sc(4), y, right, y + sc(124));
+        if let Some(b) = &v.board {
+            paint_board_foot(dc, help_box, b, &v.help, acc, &mut hits);
+        }
+        let help_text = if v.board.is_some() { "" } else { v.help.as_str() };
         let help_px = {
             let mut calc = help_box;
-            let wv = wide(&v.help);
+            let wv = wide(help_text);
             SelectObject(dc, font(sc(16), 400) as _);
             DrawTextW(dc, wv.as_ptr(), (wv.len() - 1) as i32, &mut calc, DT_WORDBREAK | DT_LEFT | DT_CALCRECT | DT_NOPREFIX);
             if calc.bottom > help_box.bottom { 14 } else { 16 }
         };
-        draw(dc, &v.help, help_box, sc(help_px), 400, t.dim, DT_WORDBREAK | DT_LEFT);
+        draw(dc, help_text, help_box, sc(help_px), 400, t.dim, DT_WORDBREAK | DT_LEFT);
         y += sc(130);
         // the force now: a bar from the middle, red when at full scale (clipping)
         draw(dc, "FORCE", rect(left + sc(4), y, left + sc(70), y + sc(16)), sc(12), 800, t.dim, ONE | DT_LEFT);
@@ -981,11 +921,205 @@ unsafe fn paint_menu(dc: HDC, w: i32, h: i32, v: &View) {
         }
         fill(dc, rect(fm - sc(1), fb.top - sc(4), fm + sc(1).max(1), fb.bottom + sc(4)), t.text);
         y += sc(28);
-        draw(dc, "F5 or View + Start: close     up / down: move     left / right: change     A: switch     mouse: click, drag, wheel", rect(left + sc(4), y, right, y + sc(24)), sc(14), 500, t.dim, ONE | DT_LEFT);
+        let keys = if v.board.is_some() {
+            "A or click: set     Delete, X or right click: clear     F5, Esc or View + Start: close"
+        } else {
+            "F5, Esc or View + Start: close     up / down: move     left / right: change     A: switch     mouse: click, drag, wheel"
+        };
+        draw(dc, keys, rect(left + sc(4), y, right, y + sc(24)), sc(14), 500, t.dim, ONE | DT_LEFT);
         if let Ok(mut hs) = HITS.lock() {
             *hs = hits;
         }
     }
+}
+
+/// The Controls page: every control in a cell, in groups; a cell lights up while its control is pressed.
+unsafe fn paint_board(dc: HDC, card: RECT, b: &crate::board::Board, acc: COLORREF, hits: &mut Vec<(RECT, Hit)>) {
+    let t = th();
+    let (gap, cell_h, head) = (sc(4), sc(28), sc(20));
+    let (l, r) = (card.left + sc(14), card.right - sc(14));
+    let cols = crate::board::COLUMNS as i32;
+    let cw = (r - l - gap * (cols - 1)) / cols;
+    let mut y = card.top + sc(5);
+    let mut item = 0usize;
+    // SAFETY: the caller's device context.
+    unsafe {
+        for (name, cells) in &b.groups {
+            draw(dc, &name.to_uppercase(), rect(l + sc(2), y, r, y + head), sc(11), 800, acc, ONE | DT_LEFT);
+            y += head;
+            for (k, c) in cells.iter().enumerate() {
+                let (col, row) = (k as i32 % cols, k as i32 / cols);
+                let x = l + col * (cw + gap);
+                let cr = rect(x, y + row * (cell_h + gap), x + cw, y + row * (cell_h + gap) + cell_h);
+                hits.push((cr, Hit::Row(item)));
+                item += 1;
+                if c.selected {
+                    round(dc, rect(cr.left - sc(2), cr.top - sc(2), cr.right + sc(2), cr.bottom + sc(2)), sc(9), acc);
+                }
+                let set = c.guided || !c.on.is_empty();
+                round(dc, cr, sc(7), if c.guided { mix(t.raised, acc, 0.22) } else if set { t.raised } else { mix(t.panel, t.raised, 0.7) });
+                // pressed: filled as far as it is
+                if c.live > 0.02 {
+                    let full = cr.right - cr.left;
+                    let to = cr.left + ((full as f32 * c.live.min(1.0)) as i32).max(sc(14));
+                    round(dc, rect(cr.left, cr.top, to, cr.bottom), sc(7), mix(t.raised, t.on, 0.62));
+                }
+                let colour = if c.selected || c.live > 0.5 { t.text } else if set { t.label } else { t.dim };
+                if c.guided {
+                    draw(dc, c.label, cr, sc(14), 600, colour, ONE | DT_CENTER | DT_END_ELLIPSIS);
+                } else {
+                    let on = if set { c.on.as_str() } else { "-" };
+                    let ow = measure(dc, on, sc(14), 700);
+                    draw(dc, c.label, rect(cr.left + sc(10), cr.top, cr.right - ow - sc(14), cr.bottom), sc(14), if set { 600 } else { 400 }, colour, ONE | DT_LEFT | DT_END_ELLIPSIS);
+                    draw(dc, on, rect(cr.right - ow - sc(10), cr.top, cr.right - sc(8), cr.bottom), sc(14), 700, if c.live > 0.5 { t.text } else if set { acc } else { t.dim }, ONE | DT_RIGHT);
+                }
+            }
+            y += (cells.len() as i32 + cols - 1) / cols * (cell_h + gap);
+        }
+    }
+}
+
+/// Under the grid: what the selected control is, or what the setup asks for, and everything held on any device now.
+unsafe fn paint_board_foot(dc: HDC, area: RECT, b: &crate::board::Board, help: &str, acc: COLORREF, hits: &mut Vec<(RECT, Hit)>) {
+    let t = th();
+    // SAFETY: the caller's device context.
+    unsafe {
+        let top = rect(area.left, area.top, area.right, area.top + sc(58));
+        if let Some((ask, left)) = &b.asking {
+            round(dc, top, sc(10), mix(t.panel, acc, 0.35));
+            let bw = sc(76);
+            for (k, (word, hit)) in [("Stop", Hit::Stop), ("Skip", Hit::Skip)].into_iter().enumerate() {
+                let x = top.right - sc(10) - (k as i32 + 1) * bw - k as i32 * sc(8);
+                let br = rect(x, top.top + sc(14), x + bw, top.bottom - sc(14));
+                round(dc, br, sc(8), t.track);
+                draw(dc, word, br, sc(14), 700, t.text, ONE | DT_CENTER);
+                hits.push((br, hit));
+            }
+            let end = top.right - sc(10) - 2 * bw - sc(20);
+            let secs = left.map_or("get ready".to_string(), |s| format!("{s} s"));
+            draw(dc, &secs, rect(end - sc(84), top.top, end, top.bottom), sc(16), 700, t.text, ONE | DT_RIGHT);
+            let mut tr = rect(top.left + sc(14), top.top, end - sc(92), top.bottom);
+            // one line, or two when it is long
+            if measure(dc, ask, sc(17), 700) > tr.right - tr.left {
+                tr.top += sc(6);
+                draw(dc, ask, tr, sc(15), 700, t.text, DT_WORDBREAK | DT_LEFT);
+            } else {
+                draw(dc, ask, tr, sc(17), 700, t.text, ONE | DT_LEFT);
+            }
+        } else {
+            draw(dc, help, top, sc(15), 400, t.dim, DT_WORDBREAK | DT_LEFT);
+        }
+        let held = rect(area.left, area.top + sc(66), area.right, area.top + sc(120));
+        draw(dc, "PRESSED NOW", rect(held.left, held.top, held.right, held.top + sc(16)), sc(11), 800, t.dim, ONE | DT_LEFT);
+        let text = if b.pressed.is_empty() { "nothing: press any button on the wheel, shifter or button box".to_string() } else { b.pressed.join("     ") };
+        draw(dc, &text, rect(held.left, held.top + sc(16), held.right, held.bottom), sc(16), 600, if b.pressed.is_empty() { t.dim } else { t.on }, DT_WORDBREAK | DT_LEFT);
+    }
+}
+
+/// What the dashboards show, from the game; a made-up drive while one is chosen in the menu outside a car.
+fn dash_data(secs: f32) -> Option<dash::Data> {
+    use super::carfx::{self, state};
+    let Some(g) = gauge() else {
+        let choosing = SHOW_GAUGE.load(Relaxed) && menu_view().is_some_and(|m| m.page == crate::tune::DISPLAY_PAGE);
+        return choosing.then(|| dash::Data::demo(secs));
+    };
+    let f = |i: usize| f32::from_bits(tick::TELEM[i].load(Relaxed));
+    let c = |i: usize| f32::from_bits(tick::CTRL[i].load(Relaxed));
+    let wheel = tick::DIRECT_ACTIVE.load(Relaxed);
+    let s = carfx::STATE.load(Relaxed);
+    let is = |bit: u32| s & bit != 0;
+    let mps = (f(0) * f(0) + f(1) * f(1)).sqrt();
+    let to_unit = if KMH.load(Relaxed) { 3.6 } else { 2.237 };
+    // pushed toward the outside of a turn; forward from the change of speed between readings
+    let forward = {
+        static LAST: Mutex<(u64, f32, f32)> = Mutex::new((0, 0.0, 0.0));
+        let at = tick::TELEM_STAMP.load(Relaxed);
+        LAST.lock().map_or(0.0, |mut l| {
+            if at > l.0 + 40 {
+                let a = (f(0) - l.1) / ((at - l.0) as f32 / 1000.0) / 9.81;
+                *l = (at, f(0), l.2 + (a.clamp(-2.0, 2.0) - l.2) * 0.35);
+            }
+            l.2
+        })
+    };
+    let peak = super::carmap::tyre_peak_slip().unwrap_or(0.14).max(0.03);
+    let slip = super::carmap::slips().map(|v| ((v.abs() / peak - 0.6) / 1.2).clamp(0.0, 1.0));
+    Some(dash::Data {
+        gear: g.gear,
+        manual: g.manual,
+        clutch: g.clutch,
+        refused: g.refused,
+        revs: if g.known { g.revs } else { 0.0 },
+        rpm: g.rpm,
+        speed: g.speed,
+        unit: g.unit,
+        mps,
+        // to the nearest 5, as the signs are
+        limit: carfx::limit().map(|l| (l * to_unit / 5.0).round() as u32 * 5),
+        throttle: if wheel { c(1) } else { 0.0 },
+        brake: if wheel { c(2) } else { 0.0 },
+        steer: if wheel { c(0) } else { -f32::from_bits(tick::SENT_STEER.load(Relaxed)) },
+        g: (-f(0) * f(3) / 9.81, forward),
+        tyres: carfx::tyres(),
+        slip,
+        engine: carfx::engine(),
+        fuel: carfx::fuel(),
+        left: is(state::LEFT),
+        right: is(state::RIGHT),
+        lights: is(state::LIGHTS),
+        high_beam: is(state::HIGH_BEAM),
+        handbrake: is(state::HANDBRAKE),
+        nitrous: is(state::HAS_NITROUS).then_some(is(state::NITROUS)),
+        drift: is(state::DRIFT),
+        rain: is(state::RAIN),
+        cruise: CRUISING.load(Relaxed),
+    })
+}
+
+/// Draws the dashboard into its window (the overlay's thread only).
+unsafe fn show_dash(hwnd: HWND, dash: &mut dash::Dash) {
+    let game = GAME.load(Relaxed) as HWND;
+    let secs = (tick::now_ms() % 3_600_000) as f32 / 1000.0;
+    // SAFETY: our window, bitmaps of ours made and freed here.
+    unsafe {
+        let data = if game.is_null() || !is_dash() || !front() { None } else { dash_data(secs) };
+        let Some(data) = data else {
+            hide(hwnd);
+            return;
+        };
+        let mut r: RECT = std::mem::zeroed();
+        GetClientRect(game, &mut r);
+        let s = ((r.bottom - r.top) as f32 / 1080.0).clamp(0.7, 2.5) * (GAUGE_SIZE.load(Relaxed).clamp(50, 200) as f32 / 100.0);
+        let c = dash.draw(GAUGE_STYLE.load(Relaxed).min(dash::FIRST + dash::COUNT - 1), DASH_COLOURS.load(Relaxed), THEME.load(Relaxed) as usize, s.min(3.0), &data, secs);
+        let (w, h) = (c.w as i32, c.h as i32);
+        let mut at = gauge_corner(&r, w, h, s.min(2.5));
+        ClientToScreen(game, &mut at);
+        let screen = GetDC(std::ptr::null_mut());
+        let dc = CreateCompatibleDC(screen);
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        (info.bmiHeader.biWidth, info.bmiHeader.biHeight) = (w, -h);
+        (info.bmiHeader.biPlanes, info.bmiHeader.biBitCount) = (1, 32);
+        let mut px: *mut core::ffi::c_void = std::ptr::null_mut();
+        let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut px, std::ptr::null_mut(), 0);
+        if !bmp.is_null() && !px.is_null() {
+            std::ptr::copy_nonoverlapping(c.px.as_ptr().cast::<u8>(), px.cast::<u8>(), c.px.len() * 4);
+            let old = SelectObject(dc, bmp as _);
+            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+            UpdateLayeredWindow(hwnd, screen, &at, &SIZE { cx: w, cy: h }, dc, &POINT { x: 0, y: 0 }, 0, &blend, ULW_ALPHA);
+            SelectObject(dc, old);
+        }
+        if !bmp.is_null() {
+            DeleteObject(bmp as _);
+        }
+        DeleteDC(dc);
+        ReleaseDC(std::ptr::null_mut(), screen);
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    }
+}
+
+std::thread_local! {
+    static DASHBOARD: std::cell::RefCell<dash::Dash> = std::cell::RefCell::new(dash::Dash::default());
 }
 
 unsafe fn paint(hwnd: HWND) {
@@ -1022,7 +1156,7 @@ unsafe extern "system" fn find_game(hwnd: HWND, best: LPARAM) -> i32 {
     // SAFETY: plain window queries.
     unsafe {
         GetWindowThreadProcessId(hwnd, &mut pid);
-        if pid != GetCurrentProcessId() || hwnd as isize == OUR.load(Relaxed) || hwnd as isize == BANNER.load(Relaxed) || IsWindowVisible(hwnd) == 0 {
+        if pid != GetCurrentProcessId() || hwnd as isize == OUR.load(Relaxed) || hwnd as isize == BANNER.load(Relaxed) || hwnd as isize == DASH.load(Relaxed) || IsWindowVisible(hwnd) == 0 {
             return 1;
         }
         let mut r: RECT = std::mem::zeroed();
@@ -1038,13 +1172,18 @@ unsafe extern "system" fn find_game(hwnd: HWND, best: LPARAM) -> i32 {
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_TIMER if hwnd as isize == DASH.load(Relaxed) => {
+            // SAFETY: our window, on its own thread.
+            DASHBOARD.with(|d| if let Ok(mut d) = d.try_borrow_mut() { unsafe { show_dash(hwnd, &mut d) } });
+            0
+        }
         WM_TIMER => {
             // SAFETY: our window.
             unsafe { place(hwnd) };
             0
         }
         WM_ERASEBKGND => 1,
-        // The menu takes the mouse (0.24.1): never the focus, the arrow cursor over it, clicks and the wheel.
+        // The menu takes the mouse: never the focus, the arrow cursor over it, clicks and the wheel.
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
         WM_SETCURSOR if menu_view().is_some() => {
             // SAFETY: a system cursor.
@@ -1055,6 +1194,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             mouse_at((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32, true);
             // SAFETY: our window.
             unsafe { SetCapture(hwnd) };
+            0
+        }
+        WM_RBUTTONDOWN => {
+            clear_at((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
             0
         }
         WM_MOUSEMOVE => {
@@ -1112,18 +1255,21 @@ pub fn run() {
             )
         };
         let banner = make();
+        let dash = make();
         let hwnd = make();
-        if hwnd.is_null() || banner.is_null() {
+        if hwnd.is_null() || banner.is_null() || dash.is_null() {
             super::log::line("overlay: could not create its windows");
             return;
         }
         OUR.store(hwnd as isize, Relaxed);
         BANNER.store(banner as isize, Relaxed);
+        DASH.store(dash as isize, Relaxed);
         // The key colour is see-through; the panels are slightly see-through too.
         SetLayeredWindowAttributes(hwnd, KEY, 236, LWA_COLORKEY | LWA_ALPHA);
         SetLayeredWindowAttributes(banner, KEY, 240, LWA_COLORKEY | LWA_ALPHA);
         SetTimer(banner, 2, 50, None);
         SetTimer(hwnd, 1, 50, None);
+        SetTimer(dash, 3, 33, None);
         let mut last_find = 0u64;
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {

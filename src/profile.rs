@@ -125,7 +125,7 @@ pub struct ButtonBinding {
     pub to: PadButton,
 }
 
-/// A wheel button for one of the mod's own functions (0.23.1): `what` is a [`Hotkey`] number.
+/// A wheel button for one of the mod's own functions: `what` is a [`Hotkey`] number.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HotkeyButton {
     pub device: DeviceKey,
@@ -133,25 +133,31 @@ pub struct HotkeyButton {
     pub what: u8,
 }
 
-/// The wheel hotkeys (0.23.1).
+/// The wheel hotkeys.
 pub mod hotkey {
     pub const WHEEL: u8 = 1;
     pub const SPEED_MODE: u8 = 2;
     pub const LIMIT_UP: u8 = 3;
     pub const LIMIT_DOWN: u8 = 4;
-    pub const ALL: [u8; 4] = [WHEEL, SPEED_MODE, LIMIT_UP, LIMIT_DOWN];
+    pub const RAIN: u8 = 5;
+    pub const DRIFT: u8 = 6;
+    pub const DASH: u8 = 7;
+    pub const ALL: [u8; 7] = [WHEEL, SPEED_MODE, LIMIT_UP, LIMIT_DOWN, RAIN, DRIFT, DASH];
     pub fn name(what: u8) -> &'static str {
         match what {
             WHEEL => "Wheel on / off",
             SPEED_MODE => "Speed limit: off / limiter / cruise",
             LIMIT_UP => "Limit +5 mph",
             LIMIT_DOWN => "Limit -5 mph",
+            RAIN => "Rain on / off",
+            DRIFT => "Drift tyres on / off",
+            DASH => "Next dashboard",
             _ => "?",
         }
     }
 }
 
-/// A wheel button that presses one of the game's own actions (0.27.1, the Car buttons page): `action` is the game's
+/// A wheel button that presses one of the game's own actions (the Car buttons page): `action` is the game's
 /// action id (see `actions::LIST`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ActionButton {
@@ -160,7 +166,7 @@ pub struct ActionButton {
     pub action: u16,
 }
 
-/// A shift paddle (0.27.14): `up` the shift-up paddle. Before, the paddles were bound as the pad's B and X, so the
+/// A shift paddle: `up` the shift-up paddle. Before, the paddles were bound as the pad's B and X, so the
 /// rim's own B and X had no place; now the paddles shift and the rim's B and X are B and X.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PaddleButton {
@@ -169,7 +175,7 @@ pub struct PaddleButton {
     pub up: bool,
 }
 
-/// One H-shifter button (0.22.0): `gear` 1..=7, -1 reverse, 0 the shift-mode button.
+/// One H-shifter button: `gear` 1..=7, -1 reverse, 0 the shift-mode button.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GearButton {
     pub device: DeviceKey,
@@ -191,6 +197,8 @@ pub struct Settings {
     /// Clutch pedal presses LB (manual 6's clutch) past this travel.
     pub clutch_to_left_shoulder: bool,
     pub clutch_threshold: f32,
+    /// The gradual clutch: how much of the pedal's travel the bite takes, percent (0 = off: the clutch is a switch).
+    pub clutch_bite: u32,
     /// Which pad button the handbrake pedal presses past its threshold.
     pub handbrake_button: PadButton,
     pub handbrake_threshold: f32,
@@ -228,7 +236,7 @@ pub struct Settings {
     pub foot_pedals_walk: bool,
     /// On foot: turning the wheel moves left and right (when no walk axis is mapped).
     pub foot_wheel_turns: bool,
-    /// Standalone mod: the shift paddles (0.27.14: their own bindings; before, the buttons bound to B and X) shift the gearbox directly in manual instead of
+    /// Standalone mod: the shift paddles (their own bindings; before, the buttons bound to B and X) shift the gearbox directly in manual instead of
     /// pressing pad buttons, and both together switch manual on and off.
     pub paddles_direct: bool,
     /// Standalone mod: start with the manual gearbox on.
@@ -270,7 +278,7 @@ pub struct Settings {
     pub ffb_antideadzone: u32,
     /// Averages the tyre force over this many game readings (0 = raw).
     pub ffb_smoothing: u32,
-    /// How gradually the tyre force builds, percent (0.18.5).
+    /// How gradually the tyre force builds, percent.
     pub ffb_buildup: u32,
     /// Fastest change of the tyre force, in percent of full scale per tenth of a second (0 = no limit).
     pub ffb_rate_limit: u32,
@@ -281,12 +289,12 @@ pub struct Settings {
     pub ffb_load: u32,
     pub ffb_roll: u32,
     pub ffb_suspension: u32,
-    /// The front tyres' own slip and ground contact from the game (the car map) for the rack force (0.16.2).
+    /// The front tyres' own slip and ground contact from the game (the car map) for the rack force.
     pub ffb_game_tyres: bool,
-    /// The front tyres locking or spinning as a judder in the rim, percent (0.17.1).
+    /// The front tyres locking or spinning as a judder in the rim, percent.
     pub ffb_slip_feel: u32,
-    /// The force feedback model (0.20.0): 0 = the IKT model (built the way ikt's Manual Transmission 5.9 works),
-    /// 1 = the previous model (0.19).
+    /// The force feedback model: 0 = the IKT model (built the way ikt's Manual Transmission 5.9 works),
+    /// 1 = the previous model.
     pub ffb_model: u32,
     /// The IKT model's settings (his defaults, from his telemetry). Torques in hundredths of a newton-metre unless
     /// said; the wheelbase's rated torque in tenths.
@@ -305,7 +313,7 @@ pub struct Settings {
     pub v3_resist: u32,
     pub v3_scrub: u32,
     pub v3_collision: u32,
-    /// 0.20.1, his remaining V3 settings. Crossovers: lower in tenths of Hz, upper in Hz.
+    /// His remaining V3 settings. Crossovers: lower in tenths of Hz, upper in Hz.
     pub v3_load_low_hz10: u32,
     pub v3_load_high_hz: u32,
     /// Rack friction: motion threshold and full-resistance speed (degrees a second), main-force dead zone (hundredths Nm).
@@ -322,21 +330,21 @@ pub struct Settings {
     /// Suspension (his legacy effect, 0 by default) and its smoothing time (hundredths s).
     pub v3_suspension: u32,
     pub v3_suspension_time: u32,
-    /// Smoothing of the game-driven forces (0.22.1), milliseconds; 0 = none.
+    /// Smoothing of the game-driven forces, milliseconds; 0 = none.
     pub v3_smooth_ms: u32,
-    /// The H-shifter (0.22.0): 0 off (paddles), 1 no clutch needed, 2 clutch needed. Only with gears set up.
+    /// The H-shifter: 0 off (paddles), 1 no clutch needed, 2 clutch needed. Only with gears set up.
     pub h_shifter: u32,
-    /// The road's speed limit (0.23.0, DriveLab's): 0 off, 1 limiter (the throttle stops pulling at the limit),
+    /// The road's speed limit (DriveLab's): 0 off, 1 limiter (the throttle stops pulling at the limit),
     /// 2 cruise (also holds the limit after the gas; brake or handbrake cancels).
     pub speed_limit: u32,
-    /// Over or under the road's limit (0.23.1): index into -30..+30 mph in 5s (6 = the limit itself).
+    /// Over or under the road's limit: index into -30..+30 mph in 5s (6 = the limit itself).
     pub limit_offset: u32,
     /// Cruise: how quickly a held speed climbs and falls, hundredths of m/s² (DriveLab: 1.50 and 2.00).
     pub cruise_accel: u32,
     pub cruise_decel: u32,
-    /// The keyboard key that switches the wheel off for a controller and back (0.23.1).
+    /// The keyboard key that switches the wheel off for a controller and back.
     pub key_wheel: String,
-    /// Heavier cars, heavier wheel: how much the car's real mass sets the force, percent (0.18.2).
+    /// Heavier cars, heavier wheel: how much the car's real mass sets the force, percent.
     pub ffb_mass: u32,
     /// Degrees of rotation set in the wheel's software (Pit House): lock to lock.
     pub wheel_rotation: u32,
@@ -346,7 +354,7 @@ pub struct Settings {
     pub steer_ratio: u32,
     /// With 1:1: a wall of force where the car's steering lock ends.
     pub soft_lock: bool,
-    /// Outside 1:1 (0.20.3, as IKT's Manual Transmission): how much of the rim turns the front wheels to full lock,
+    /// Outside 1:1 (as IKT's Manual Transmission): how much of the rim turns the front wheels to full lock,
     /// per vehicle type, degrees lock to lock; past it, the soft lock. Off: the whole rim is the lock, as before.
     pub steer_ranges: bool,
     pub steer_range_car: u32,
@@ -364,13 +372,49 @@ pub struct Settings {
     /// Gauge position (0 bottom right, 1 bottom centre, 2 bottom left, 3 top right, 4 top left) and size (percent).
     pub gauge_pos: u32,
     pub gauge_size: u32,
-    /// The menu and gauge colours (0.17.3), an index into `tune::THEMES`.
+    /// The menu and gauge colours, an index into `tune::THEMES`.
     pub theme: u32,
-    /// The gauge's style (0.18.2), an index into `tune::GAUGE_STYLES`.
+    /// The gauge's style, an index into `tune::GAUGE_STYLES`.
     pub gauge_style: u32,
+    /// The new dashboards' colours: 0 the menu theme's, else `theme::DASH_COLOURS`.
+    pub dash_colours: u32,
+    /// Rain held on, its strength (`extras::RAIN_LEVELS`), and the road held this wet (percent; 0 the game's own).
+    pub rain: bool,
+    pub rain_level: u32,
+    pub wet_road: u32,
+    /// Tyre smoke: how much (`smoke::AMOUNTS`, 0 off) and how bright (percent).
+    pub smoke: u32,
+    pub smoke_bright: u32,
+    /// Cheats: the game's reduced grip, and nitrous in cars without it.
+    pub drift_tyres: bool,
+    pub nitrous_any: bool,
+    /// A blinker goes off by itself after the turn.
+    pub blinker_cancel: bool,
+    /// How strongly flat tyres and bare rims feel, percent.
+    pub ffb_flat: u32,
+    /// Gear shifts and missed gears, and the rear sliding, felt in the wheel, percent.
+    pub ffb_shift: u32,
+    pub ffb_rear: u32,
+    /// The handbrake by how far it is pulled: its force at a full pull, percent of the car's own (0 = the game's way).
+    pub handbrake_pull: u32,
+    /// Whether the slow motion button works (one press on, the next off), and its share of normal speed, percent.
+    pub slow_motion: bool,
+    pub slow_percent: u32,
+    /// The drift score of the car you drive.
+    pub drift_score: bool,
 
-    /// The game's own steering never overrides the wheel (direct inputs).
+    /// The forces ease in after a pause, and are cut for a moment when they drive the wheel away.
+    pub ffb_safety: bool,
+    /// The game's own steering never overrides the wheel (direct inputs). In a car the wheel goes in at the game's last
+    /// step before the front wheels.
     pub raw_steering: bool,
+    /// The steering wheel inside the car turns with the real one, degree for degree.
+    pub cabin_wheel: bool,
+    /// The driver's hands go along with that wheel for a quarter turn, then the rim slides through them.
+    pub hands_slide: bool,
+    /// The outside camera looks where the car goes, by this share of the slide, percent.
+    pub drift_camera: bool,
+    pub drift_camera_share: u32,
     /// Experiment: look for the car's suspension and tyre data for force feedback (logs what it finds).
 
     /// Opens the tuning menu over the game.
@@ -386,6 +430,7 @@ impl Default for Settings {
             steering_gain: 1.0,
             clutch_to_left_shoulder: true,
             clutch_threshold: 0.5,
+            clutch_bite: 0,
             handbrake_button: PadButton::A,
             handbrake_threshold: 0.5,
             auto_vehicle_detect: true,
@@ -471,6 +516,22 @@ impl Default for Settings {
             ffb_mass: 50,
             theme: 5,
             gauge_style: 0,
+            dash_colours: 0,
+            rain: false,
+            rain_level: 1,
+            wet_road: 0,
+            smoke: 0,
+            smoke_bright: 100,
+            drift_tyres: false,
+            nitrous_any: false,
+            blinker_cancel: true,
+            ffb_flat: 100,
+            ffb_shift: 50,
+            ffb_rear: 50,
+            handbrake_pull: 0,
+            slow_motion: false,
+            slow_percent: 40,
+            drift_score: true,
             wheel_rotation: 900,
             steer_one_to_one: false,
             steer_ratio: 9,
@@ -487,7 +548,12 @@ impl Default for Settings {
             gauge_pos: 0,
             gauge_size: 100,
 
+            ffb_safety: false,
             raw_steering: true,
+            cabin_wheel: false,
+            hands_slide: false,
+            drift_camera: false,
+            drift_camera_share: 70,
         }
     }
 }
@@ -503,20 +569,20 @@ pub struct Profile {
     pub buttons: Vec<ButtonBinding>,
     /// Buttons on foot, when they should differ from the car's (empty: the same as `buttons`).
     pub buttons_foot: Vec<ButtonBinding>,
-    /// The H-shifter's gear buttons and the shift-mode button (0.22.0).
+    /// The H-shifter's gear buttons and the shift-mode button.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub shifter: Vec<GearButton>,
-    /// Wheel buttons for the mod's own functions (0.23.1).
+    /// Wheel buttons for the mod's own functions.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hotkeys: Vec<HotkeyButton>,
-    /// The shift paddles (0.27.14).
+    /// The shift paddles.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paddles: Vec<PaddleButton>,
-    /// Wheel buttons on the game's own actions (0.27.1).
+    /// Wheel buttons on the game's own actions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub action_buttons: Vec<ActionButton>,
     pub settings: Settings,
-    /// Settings for one car (0.17.1), by the model's name hash. Only cars changed from the defaults are kept.
+    /// Settings for one car, by the model's name hash. Only cars changed from the defaults are kept.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub cars: BTreeMap<u32, CarTune>,
 }
@@ -536,7 +602,7 @@ pub struct CarTune {
     /// Rim rotation for full steering in this car, lock to lock, degrees (0 = the Steering page's; 0.21.1).
     #[serde(default)]
     pub range: u32,
-    /// Extra engine power, percent over stock (0 = stock), through the game's own power native (0.25.6).
+    /// Extra engine power, percent over stock (0 = stock), through the game's own power native.
     #[serde(default)]
     pub power: u32,
     /// Low-speed traction loss written into the car's drive handling, tenths (None = stock; 0.25.6).
@@ -588,20 +654,20 @@ impl Profile {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut profile: Profile = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         profile.migrate();
-        // 0.27.12: car buttons bound in an older version to entries that are gone are dropped
+        // car buttons bound in an older version to entries that are gone are dropped
         profile.action_buttons.retain(|b| crate::actions::by_id(b.action).is_some());
         Ok(profile)
     }
 
     /// Brings settings written by an older version up to date.
     fn migrate(&mut self) {
-        // 0.27.17: the pedals no longer go to the game's controller in direct mode. They were there for Manual 6 to
+        // the pedals no longer go to the game's controller in direct mode. They were there for Manual 6 to
         // find the car (the gearbox reads the car itself now); with them the game saw a controller in use while the
         // mouse moved and switched between controller and keyboard every frame (prompts reloaded, the frame rate fell).
         if self.version < 18 {
             self.settings.direct_pad_triggers = false;
         }
-        // 0.27.14: the paddles were the pad's B and X (the paddle setup bound them so; the rim's own B and X were
+        // the paddles were the pad's B and X (the paddle setup bound them so; the rim's own B and X were
         // never asked for): they become the paddles, and B and X are free for the rim's B and X.
         if self.version < 17 && self.paddles.is_empty() {
             for b in self.buttons.iter().filter(|b| matches!(b.to, PadButton::B | PadButton::X)) {
@@ -609,23 +675,23 @@ impl Profile {
             }
             self.buttons.retain(|b| !matches!(b.to, PadButton::B | PadButton::X));
         }
-        // 0.24.0: the new menu look (Blade) once for everyone; the old themes stay in Display.
+        // the new menu look (Blade) once for everyone; the old themes stay in Display.
         if self.version < 16 {
             self.settings.theme = 5;
         }
-        // 0.22.1: suspension force left the menu in 0.21.1, so a profile that had it on could not turn it off: back
+        // suspension force left the menu in 0.21.1, so a profile that had it on could not turn it off: back
         // to ikt's default (0). Smoothing comes in at its default (20 ms) through the missing field.
         if self.version < 15 {
             self.settings.v3_suspension = 0;
         }
-        // 0.21.1: the car range 630 (540-720 tested best; 720 was the default), and the menu has only the V3 model.
+        // the car range 630 (540-720 tested best; 720 was the default), and the menu has only the V3 model.
         if self.version < 14 {
             if self.settings.steer_range_car == 720 {
                 self.settings.steer_range_car = 630;
             }
             self.settings.ffb_model = 0;
         }
-        // 0.21.0: surface and collision were too strong at 100% (testing); 50% where still unchanged.
+        // surface and collision were too strong at 100% (testing); 50% where still unchanged.
         if self.version < 13 {
             for v in [&mut self.settings.ffb_road, &mut self.settings.v3_collision] {
                 if *v == 100 {
@@ -633,7 +699,7 @@ impl Profile {
                 }
             }
         }
-        // 0.20.2: IKT's own V3 defaults (his settings_wheel.ini) replace 0.20.1's estimates, where still unchanged.
+        // IKT's own V3 defaults (his settings_wheel.ini) replace 0.20.1's estimates, where still unchanged.
         if self.version < 12 {
             let s = &mut self.settings;
             for (v, old, his) in [
@@ -648,17 +714,17 @@ impl Profile {
                 }
             }
         }
-        // 0.19.0: a calmer wheel. At 8% at speed the rim swung around centre 2-5 times a second and raced into a
+        // a calmer wheel. At 8% at speed the rim swung around centre 2-5 times a second and raced into a
         // drift on its own (0.18.8's log); 20% at speed, 25% standing, as a floor for older profiles.
         if self.version < 11 {
             self.settings.ffb_damper_min = self.settings.ffb_damper_min.max(20);
             self.settings.ffb_damper = self.settings.ffb_damper.max(25);
         }
-        // 0.11.2: a light damper at speed against the force swinging around centre (still off if set so by hand later).
+        // a light damper at speed against the force swinging around centre (still off if set so by hand later).
         if self.version < 9 && self.settings.ffb_damper_min == 0 {
             self.settings.ffb_damper_min = 5;
         }
-        // 0.13: 8% (the centre still swung 1.5-3 times a second at 5%); only a profile still on the old default.
+        // 8% (the centre still swung 1.5-3 times a second at 5%); only a profile still on the old default.
         if self.version < 10 && self.settings.ffb_damper_min == 5 {
             self.settings.ffb_damper_min = 8;
         }
@@ -667,7 +733,7 @@ impl Profile {
             self.settings.ffb_roll = 50;
             self.settings.ffb_suspension = 50;
         }
-        // 0.8: the damper no longer grows with the strength, and a lighter default; prediction is new.
+        // the damper no longer grows with the strength, and a lighter default; prediction is new.
         if self.version < 7 {
             if self.settings.ffb_damper == 30 && self.settings.ffb_damper_min == 10 {
                 self.settings.ffb_damper = 15;
@@ -675,13 +741,13 @@ impl Profile {
             }
             self.settings.ffb_lead = 100;
         }
-        // 0.6: the force model is raw now; the old centring spring (100) and damper (100) meant something else.
+        // the force model is raw now; the old centring spring (100) and damper (100) meant something else.
         if self.version < 6 {
             self.settings.ffb_centering = 0;
             self.settings.ffb_damper = 15;
             self.settings.ffb_damper_min = 0;
         }
-        // The standalone mod (0.5) drives through direct inputs; without them the wheel is a thumbstick again.
+        // The standalone mod drives through direct inputs; without them the wheel is a thumbstick again.
         if self.version < 5 {
             self.settings.direct_inputs = true;
         }
@@ -721,7 +787,7 @@ impl Profile {
         self.axes.is_empty() && self.buttons.is_empty() && self.shifter.is_empty() && self.hotkeys.is_empty() && self.action_buttons.is_empty() && self.paddles.is_empty()
     }
 
-    /// Moves every binding on device `from` (its guid) to `to` (0.27.15: the same device under a new driver name).
+    /// Moves every binding on device `from` (its guid) to `to` (the same device under a new driver name).
     /// Returns how many bindings moved.
     pub fn rekey(&mut self, from: &str, to: &str) -> usize {
         let mut n = 0;
@@ -752,7 +818,7 @@ impl Profile {
         n
     }
 
-    /// Every device the profile reads (0.25.9: the H-shifter's and the hotkeys' devices too; before, a shifter
+    /// Every device the profile reads (the H-shifter's and the hotkeys' devices too; before, a shifter
     /// box with nothing else set up on it was closed after setup and the H-shifter sat in neutral).
     pub fn device_guids(&self) -> std::collections::HashSet<String> {
         self.axes

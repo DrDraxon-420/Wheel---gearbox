@@ -206,7 +206,7 @@ impl Sdl {
         };
         let wanted: HashSet<u32> = ids.iter().copied().collect();
         let only = &self.only;
-        // 0.27.15: matched without the name checksum (SDL's guid bytes 2-3): a driver that renames the device
+        // matched without the name checksum (SDL's guid bytes 2-3): a driver that renames the device
         // ("G920 ..." -> "Logitech G920 ...") changes it, and the shifter stayed closed until it was set up again
         let allowed = |guid: &str| only.as_ref().is_none_or(|set| set.contains(guid) || set.iter().any(|g| loose_guid(g) == loose_guid(guid)));
 
@@ -383,7 +383,7 @@ impl Drop for Sdl {
 }
 
 /// An SDL joystick guid without its name checksum (hex characters 4..8: bytes 2-3): the same device under a new
-/// driver name matches (0.27.15).
+/// driver name matches.
 pub fn loose_guid(guid: &str) -> String {
     if guid.len() >= 8 && guid.is_ascii() {
         format!("{}{}", &guid[..4], &guid[8..])

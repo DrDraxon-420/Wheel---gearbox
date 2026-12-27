@@ -1,4 +1,4 @@
-//! The game's own actions for the wheel's controller state (0.27.0; first in the 0.23.0 actions build). Method and
+//! The game's own actions for the wheel's controller state (first in the 0.23.0 actions build). Method and
 //! addresses from FiveNine's truekeys (GPL-3.0, github.com/FiveNine/truekeys, `crates/controls/src/hooks.rs`), for the
 //! same game build; reimplemented here on our hook code. Which actions each pad input drives: `crate::actions`.
 //!
@@ -39,7 +39,7 @@ const SOURCE: u32 = 0x00F0_00FF;
 /// from the game's update (truekeys' INPUT_UPDATE / INPUT_UPDATE_CALL). The step runs right after it: exactly once a
 /// frame, before the frame's code reads the actions. A press is "just pressed" for the one frame where an action's
 /// value now and last frame differ, so a step that is not once a frame makes taps count twice (a toggle on and off
-/// again) or not at all (0.27.5; before, the step ran from the script tick).
+/// again) or not at all (before, the step ran from the script tick).
 const INPUT_UPDATE: usize = 0x041C_B8E0;
 const INPUT_UPDATE_CALL: usize = 0x0223_303A;
 static INPUT_HOOKED: AtomicBool = AtomicBool::new(false);
@@ -66,6 +66,42 @@ const RESOLVE_ACTION: usize = 0x0501_BDD0;
 const RING: usize = 8;
 /// Actions driven at once.
 const SLOTS: usize = 96;
+
+/// What the game may see of the real input while the menu is open or buttons are being set up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Block {
+    None,
+    /// The menu: driving and walking still work; the mouse, the camera and every button stay with the menu.
+    Menu,
+    /// Setting up buttons: nothing.
+    All,
+}
+static BLOCK: AtomicU32 = AtomicU32::new(0);
+static BLOCK_AT: AtomicU64 = AtomicU64::new(0);
+
+/// The device thread, every pass (a block not renewed for half a second ends by itself).
+pub fn set_block(b: Block) {
+    BLOCK.store(b as u32, Relaxed);
+    BLOCK_AT.store(super::tick::now_ms(), Relaxed);
+}
+
+pub fn block() -> Block {
+    match BLOCK.load(Relaxed) {
+        0 => Block::None,
+        _ if super::tick::now_ms().saturating_sub(BLOCK_AT.load(Relaxed)) > 500 => Block::None,
+        1 => Block::Menu,
+        _ => Block::All,
+    }
+}
+
+/// Whether the game may not see this action now (`state` = its row's owner; only the watched ones are known by name).
+fn hidden(state: usize) -> bool {
+    match block() {
+        Block::None => false,
+        Block::All => true,
+        Block::Menu => !find_slot(state).is_some_and(|s| crate::actions::DRIVE_AND_WALK.contains(&(s.id.load(Relaxed) as u16))),
+    }
+}
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static ROWS_ON: AtomicBool = AtomicBool::new(false);
@@ -306,10 +342,10 @@ struct RowAndRing {
     ring: [u32; 3 * (RING + 1)],
 }
 struct RowCell(UnsafeCell<RowAndRing>);
-// SAFETY: each cell is written by one reader at a time (256 handed out in turn) and read right after by the same
+// SAFETY: each cell is written by one reader at a time (2048 handed out in turn) and read right after by the same
 // game code.
 unsafe impl Sync for RowCell {}
-static CELLS: [RowCell; 256] = [const { RowCell(UnsafeCell::new(RowAndRing { row: [0; 12], ring: [0; 3 * (RING + 1)] })) }; 256];
+static CELLS: [RowCell; 2048] = [const { RowCell(UnsafeCell::new(RowAndRing { row: [0; 12], ring: [0; 3 * (RING + 1)] })) }; 2048];
 static CELL_AT: AtomicUsize = AtomicUsize::new(0);
 
 fn further(a: f32, b: f32) -> f32 {
@@ -323,6 +359,10 @@ unsafe extern "system" fn row_read(count: u32, rows: *const Row, index: u32, sta
     let original = unsafe { native(count, rows, index) };
     if index != 0 || original.is_null() || state.is_null() {
         return original;
+    }
+    if hidden(state as usize) {
+        // SAFETY: the game's row; ours goes back in its place, at rest.
+        return unsafe { publish_row(original.read_unaligned(), 0.0, 0.0, &[]) };
     }
     let Some(slot) = find_slot(state as usize) else { return original };
     let id = slot.id.load(Relaxed) as u16;
@@ -348,39 +388,48 @@ unsafe extern "system" fn row_read(count: u32, rows: *const Row, index: u32, sta
     if let Some(c) = READS_BY.get(usize::from(id)) {
         c.fetch_add(1, Relaxed);
     }
+    copy[1] = further(f32::from_bits(copy[1]), cur).to_bits();
+    copy[3] = further(f32::from_bits(copy[3]), prev).to_bits();
+    let n = (slot.ring_n.load(Relaxed) as usize).min(RING);
+    let mut history = [0u64; RING];
+    for (h, r) in history.iter_mut().zip(&slot.ring) {
+        *h = r.load(Relaxed);
+    }
     if cur != 0.0 {
         copy[0] = SOURCE;
     }
-    copy[1] = further(f32::from_bits(copy[1]), cur).to_bits();
     if prev != 0.0 {
         copy[2] = SOURCE;
     }
-    copy[3] = further(f32::from_bits(copy[3]), prev).to_bits();
+    let (now, before) = (f32::from_bits(copy[1]), f32::from_bits(copy[3]));
+    unsafe { publish_row(copy, now, before, &history[..n]) }
+}
+
+/// A row for the game to read: `row` with these values and this history (changes, oldest first, after a rest at time 0).
+/// The game's layout: row +0x18 capacity, +0x1C count, +0x20 entries, +0x28 newest index; an entry is source, value,
+/// time.
+unsafe fn publish_row(mut row: Row, cur: f32, prev: f32, history: &[u64]) -> *const Row {
     let cell = &CELLS[CELL_AT.fetch_add(1, Relaxed) % CELLS.len()];
     let out = cell.0.get();
+    row[1] = cur.to_bits();
+    row[3] = prev.to_bits();
     // SAFETY: our cell (see RowCell).
     unsafe {
-        // the history ring: a 0 entry at time 0 (long ago), then the changes, oldest first (the game's layout: row
-        // +0x18 capacity, +0x1C count, +0x20 entries, +0x28 newest index; an entry is source, value, time)
-        let n = (slot.ring_n.load(Relaxed) as usize).min(RING);
         let ring = &mut (*out).ring;
-        ring[0] = SOURCE;
-        ring[1] = 0;
-        ring[2] = 0;
-        for i in 0..n {
-            let e = slot.ring[i].load(Relaxed);
+        ring[..3].copy_from_slice(&[SOURCE, 0, 0]);
+        for (i, e) in history.iter().take(RING).enumerate() {
             ring[3 * (i + 1)] = SOURCE;
             ring[3 * (i + 1) + 1] = (e >> 32) as u32;
-            ring[3 * (i + 1) + 2] = e as u32;
+            ring[3 * (i + 1) + 2] = *e as u32;
         }
         let ptr = ring.as_ptr() as u64;
-        copy[6] = (RING + 1) as u32;
-        copy[7] = (n + 1) as u32;
-        copy[8] = ptr as u32;
-        copy[9] = (ptr >> 32) as u32;
-        copy[10] = n as u32;
-        copy[11] = 0;
-        (*out).row = copy;
+        row[6] = (RING + 1) as u32;
+        row[7] = (history.len().min(RING) + 1) as u32;
+        row[8] = ptr as u32;
+        row[9] = (ptr >> 32) as u32;
+        row[10] = history.len().min(RING) as u32;
+        row[11] = 0;
+        (*out).row = row;
     }
     out.cast::<Row>().cast_const()
 }
@@ -391,11 +440,14 @@ unsafe extern "system" fn digital_press(action: *const u8) -> bool {
     let base = BASE.load(Relaxed);
     // SAFETY: the stock function the redirected call was going to.
     let native: unsafe extern "system" fn(*const u8) -> bool = unsafe { std::mem::transmute(base + DIGITAL_PRESS) };
+    if action.is_null() {
+        return unsafe { native(action) };
+    }
+    if hidden(action as usize + 0xD0) {
+        return false;
+    }
     if unsafe { native(action) } {
         return true;
-    }
-    if action.is_null() {
-        return false;
     }
     // SAFETY: the game's action object (truekeys' layout): enabled bit, then the state's flags.
     unsafe {

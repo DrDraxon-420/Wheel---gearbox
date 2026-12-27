@@ -1,4 +1,4 @@
-//! Speed limiter and cruise control (0.23.0), from DriveLab 0.6.3's `cruise_control.py` (MIT, DriveLab
+//! Speed limiter and cruise control, from DriveLab 0.6.3's `cruise_control.py` (MIT, DriveLab
 //! contributors; codefloe.com/eswrg1243124srg/DriveLab): the speed limit of the road under the car, read from the
 //! game's own road table (the one traffic takes its limits from), and the pedals that keep the car at it. Ported to
 //! Rust; their constants and logic. DriveLab applies it to a controller; here it shapes the wheel's own throttle and

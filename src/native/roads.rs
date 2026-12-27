@@ -1,4 +1,4 @@
-//! The game's road table, read only (0.23.0; DriveLab 0.6.3's `RoadMap`, MIT): the table traffic takes its speed
+//! The game's road table, read only (DriveLab 0.6.3's `RoadMap`, MIT): the table traffic takes its speed
 //! limits from. Regions of 512 m on a 60 x 80 grid; each loaded region has its nodes (position, flags, limit as a
 //! half float) and links. The store is found through the code that loads it, checked byte for byte.
 

@@ -58,7 +58,7 @@ pub struct DirectBrake {
     /// The car's forward speed, m/s (negative rolling backward).
     pub speed: f32,
     pub reverse: Reverse,
-    /// The H-shifter has the gear (0.27.8): `Some(true)` in R, `Some(false)` in a forward gear or neutral. Then the
+    /// The H-shifter has the gear: `Some(true)` in R, `Some(false)` in a forward gear or neutral. Then the
     /// shifter, not the pedals, says which way the car goes: in R the throttle drives backward (a negative throttle,
     /// the game's reverse) and the brake brakes; forward the brake never reverses. Before, the throttle in R asked the
     /// game for forward and it flipped between 1st and R.
@@ -157,7 +157,7 @@ fn find<'a>(devices: &'a [DeviceSnapshot], key: &DeviceKey) -> Option<&'a Device
 }
 
 /// SDL hat bits: up 1, right 2, down 4, left 8.
-/// Hat directions as buttons (0.27.3): button `HAT_BUTTONS + 4 * hat + dir`, dir 0 up, 1 right, 2 down, 3 left, so a
+/// Hat directions as buttons: button `HAT_BUTTONS + 4 * hat + dir`, dir 0 up, 1 right, 2 down, 3 left, so a
 /// D-pad direction on the rim can be a car button or a hotkey like any button.
 pub const HAT_BUTTONS: u8 = 240;
 
@@ -485,7 +485,7 @@ mod tests {
         let pad = build_pad(&p, &d, Mode::Car, true, true).unwrap();
         assert_eq!(pad.lx, 0, "steering goes direct only");
         assert_eq!(pad.buttons & PadButton::A.bit(), 0, "handbrake goes direct too");
-        // 0.27.17: the pedals too (with them the game saw a controller and flipped to the mouse and back each frame)
+        // the pedals too (with them the game saw a controller and flipped to the mouse and back each frame)
         assert_eq!((pad.right_trigger, pad.left_trigger), (0, 0), "the pedals go direct only");
         p.settings.direct_pad_triggers = true;
         let pad = build_pad(&p, &d, Mode::Car, true, true).unwrap();

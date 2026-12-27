@@ -1,4 +1,4 @@
-//! The vehicle ahead in the player's own path, for cruise control's distance keeping (0.23.2). From DriveLab
+//! The vehicle ahead in the player's own path, for cruise control's distance keeping. From DriveLab
 //! 0.6.3's `lead_vehicle.py` (`LeadFinder`, MIT, DriveLab contributors), ported to Rust with its tests; the
 //! game-side listing of nearby vehicles is in `native::traffic`.
 

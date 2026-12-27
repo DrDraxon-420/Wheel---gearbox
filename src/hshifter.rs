@@ -93,6 +93,35 @@ pub fn reported_h_gear(word: u32, available: bool) -> i32 {
     if available { command_gear(word) } else { 0 }
 }
 
+/// Who picks the gear while an H mode is on: whichever was moved last. A paddle pull (or switching to manual with both
+/// paddles) gives the gear to the paddles, wherever the lever stands; moving the lever gives it back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lead {
+    pub paddles: bool,
+    /// Where the lever stood when the paddles took over.
+    lever: Option<i8>,
+}
+
+impl Lead {
+    /// A paddle was pulled with the lever at `pos`. Whether the paddles took over just now.
+    pub fn pulled(&mut self, pos: Option<i8>) -> bool {
+        if self.paddles {
+            return false;
+        }
+        *self = Lead { paddles: true, lever: pos };
+        true
+    }
+
+    /// Each input sample: whether the lever took the gear back just now.
+    pub fn lever_moved(&mut self, pos: Option<i8>) -> bool {
+        if !self.paddles || pos == self.lever {
+            return false;
+        }
+        *self = Lead::default();
+        true
+    }
+}
+
 /// The mode button: automatic, H with no clutch, H with the clutch, back to automatic. Takes (manual, h mode) and
 /// gives the next.
 pub fn next_mode(manual: bool, h: u32) -> (bool, u32) {
@@ -230,6 +259,22 @@ mod tests {
         assert_eq!(reported_h_gear(s.command_word(),false),0);
         // Unavailable slot remains logical N; never reports the physical ratio.
         assert_eq!(reported_h_gear(7,false),0);
+    }
+
+    #[test]
+    fn paddles_take_the_gear_in_h_mode_until_the_lever_moves() {
+        for lever in [None, Some(5), Some(REVERSE)] {
+            let mut l = Lead::default();
+            assert!(!l.lever_moved(lever), "the lever leads: nothing to take back");
+            assert!(l.pulled(lever), "the first pull takes over");
+            assert!(!l.pulled(lever));
+            assert!(!l.lever_moved(lever), "a lever left standing keeps the paddles in charge");
+            assert!(l.paddles);
+            let moved = if lever.is_some() { None } else { Some(4) };
+            assert!(l.lever_moved(moved));
+            assert!(!l.paddles);
+            assert!(!l.lever_moved(Some(3)), "told once");
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! A real controller's buttons for the gearbox and the menu, through Windows' XInput (0.27.0: the wheel is no longer
+//! A real controller's buttons for the gearbox and the menu, through Windows' XInput (the wheel is no longer
 //! a pad here; its buttons press the game's actions, see `actions`).
 //!
 //! The host program (jaxe) imports `XInputGetState` from `xinput1_4.dll`; this module points that one import at
@@ -17,7 +17,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{VirtualProtect, PAGE_READWRITE};
 use windows_sys::Win32::UI::Input::XboxController::{XINPUT_GAMEPAD, XINPUT_STATE};
 
-use super::{gearbox, tick::now_ms};
+use super::{actions::{block, Block}, gearbox, tick::now_ms};
 use crate::pad::Pad;
 
 const ERROR_SUCCESS: u32 = 0;
@@ -34,9 +34,6 @@ static LAST: Mutex<Pad> = Mutex::new(Pad { buttons: 0, left_trigger: 0, right_tr
 /// The real controllers' buttons as last read (joined), and when (ms); for the menu and the menu's combo.
 static REAL_BUTTONS: AtomicU32 = AtomicU32::new(0);
 static REAL_SEEN: AtomicU64 = AtomicU64::new(0);
-/// The tuning menu is open: the D-pad, face buttons, shoulders, Start and View drive it and do not reach the game
-/// (the sticks and triggers still do, so a controller player can keep driving).
-static CAPTURE: AtomicBool = AtomicBool::new(false);
 /// Held back from the game while View is down, so View + Start (the menu's combo) never opens the pause menu.
 const MENU_COMBO_START: u16 = 0x0010;
 const MENU_COMBO_VIEW: u16 = 0x0020;
@@ -44,10 +41,6 @@ const MENU_COMBO_VIEW: u16 = 0x0020;
 /// The real controllers' buttons (XInput bits) if a controller was read in the last half second.
 pub fn real_buttons() -> Option<u16> {
     (now_ms().saturating_sub(REAL_SEEN.load(Relaxed)) < 500).then(|| REAL_BUTTONS.load(Relaxed) as u16)
-}
-
-pub fn set_capture(on: bool) {
-    CAPTURE.store(on, Relaxed);
 }
 
 /// How many times the game side asked for a pad through XInput.
@@ -106,9 +99,11 @@ unsafe extern "system" fn get_state(slot: u32, state: *mut XINPUT_STATE) -> u32 
     if pad.buttons & MENU_COMBO_VIEW != 0 {
         pad.buttons &= !MENU_COMBO_START;
     }
-    if CAPTURE.load(Relaxed) {
-        // everything but the sticks and triggers: D-pad, Start, View, LB, RB, A, B, X, Y (LS/RS clicks stay)
-        pad.buttons &= 0x00C0;
+    match block() {
+        Block::None => {}
+        // the menu has the buttons and the camera stick; the left stick and triggers still drive
+        Block::Menu => pad = Pad { buttons: 0, rx: 0, ry: 0, ..pad },
+        Block::All => pad = Pad::default(),
     }
     if gearbox::is_installed() {
         let lt = f32::from(pad.left_trigger) / 255.0;
@@ -201,6 +196,13 @@ fn patch_import(dll_prefix: &str, function: &str, hook: usize, original: &Atomic
                             let current = (slot as *const usize).read_volatile();
                             if current != hook {
                                 original.store(current, Relaxed);
+                                let who = super::hook::owner(current);
+                                if !who.as_deref().is_some_and(|m| m.to_ascii_lowercase().starts_with(dll_prefix)) {
+                                    super::log::line(format!(
+                                        "XInput: another mod already took {function} ({}); ours hands every call on to it",
+                                        who.unwrap_or_else(|| "a page outside any module; not sure which mod".into())
+                                    ));
+                                }
                                 (slot as *mut usize).write_volatile(hook);
                             }
                             VirtualProtect(slot as *const _, 8, old, &mut old);

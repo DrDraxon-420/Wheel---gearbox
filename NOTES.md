@@ -3,6 +3,16 @@
 How the mod works inside, and what was found on the way. Players do not need any of this (see README.md).
 Version history: CHANGELOG.md.
 
+## Hooks beside other mods
+
+- A hook that only reads (the frame update on `PLAYER_PED_ID`, the camera's auto-center call, `XInputGetState`) goes
+  in front of another mod's hook and hands every call on to it (`hook::prepare_entry_chained`, `camera::prepare`,
+  the import's current value in `xinput`).
+- A hook that changes something (raw steering, the gearbox, the action rows, the pad writer) needs the game's own
+  bytes and stands down otherwise. `hook::culprit` names the module a jump or call there leads into, or says it is
+  not sure; that goes in the log.
+- Data writes (handling, volume) read first, check the build, read back.
+
 ## Finding the game
 
 The mod walks memory for the game's PE header (build stamp and size), then checks each native's address against the
@@ -34,7 +44,7 @@ instructions (+0x14, +0x1b, +0x31). Every read checks the part's owner (+0x8, lo
 Per wheel object: +0x8 drive share, +0x14 spin (rad/s), +0xa0 contact count (0 = in the air), +0xb60 sideways slip
 (sideways over forward speed), +0xb64 forward slip, +0xb90/+0xb94 the contact patch's sideways and forward speed
 (m/s), +0x1160 the car, +0x1188 the wheel itself, +0x1198 flags (0x10 driven), +0x1290 radius (m), +0x12bc steering
-angle (radians, positive right; the inner wheel turns more), mount position about +0x990 (x) and +0x994 (y).
+angle (radians, positive LEFT; the inner wheel turns more), mount position about +0x990 (x) and +0x994 (y).
 
 Also from DriveLab (0.17.1): the car's model is the u32 at (vehicle object +0x20) + 0x68, a Jenkins one-at-a-time
 hash of the lower-case model name (`src/cars.rs` names 181 of them from DriveLab's spec files); the per-car settings
@@ -87,6 +97,35 @@ function the mod's steering goes through (game+0x5299ca0); that value (counterst
 won about half the time. The mod hooks the function: the game's own steering for your car is zeroed while the wheel
 drives it directly, and the wheel's value rides in one write per frame (learnt by return address). The log's `assist
 gap` line counts it; `flicker check` counts glitches.
+
+## Gradual clutch
+
+0.41.0, off by default (`clutch_bite` 0). `clutch.rs` turns the pedal into "pressed" (for shifting and no drive at all) and a share 0..1;
+`native/gearbox.rs` (`hold_back`, `give_back`) writes it after the gearbox update: drive state +0x50 = 4 and the share at +0x58, only when the
+game's own state gives torque (0; 1 or 2 without the byte at +0x6c; 4, multiplied by its own share). The game's own state and share are
+put back at the entry of the next update. "Pressed" starts at the end of the bite, so the H-shifter's new gear is in at a share under
+0.05. Not known: what the revs do in state 4 (in state 1 the game ties them to the wheels within 0.1 s, see the shelved clutch kick). The
+log line "gradual clutch: released through the bite" has revs and speed before and after. No stalling, on purpose.
+
+## Force safety
+
+`guard.rs`, 0.39.0, off by default; runs last on the constant force and the vibration, before the direction test and the driver. Ease in:
+0.5 s or more without a live reading, then 1 s. Cut, three rules: (1) 60 degrees past the soft lock, still moving out and at least 10%
+faster than it went in: a wall that works slows the rim, a reversed one pulls it (a light rim let go in a drift goes 60 degrees in too,
+at 1500 degrees a second, but slower all the way); (2) not sliding, over 3 m/s: a run of 150 degrees, the last 100 under one steady push
+against it, into the end of the steering at 800 degrees a second or more and still getting faster; (3) not sliding: a run of 150
+degrees pushed outward by the force itself, past 180 degrees. Sliding (rear tyres past 0.12 rad, or the car 12% sideways, or in the
+air) counts for one second more. The tests are a rim with weight on six kinds of base and rim, hands of 3 to 10 Nm.
+
+## Steering at the last step
+
+`native/last_step.rs`, 0.38.0; since 0.42.0 always on with Raw steering, no switch (he: "it felt better"). game+0x5135ca0 (first bytes `41 57 41 56 41 55 41 54`) turns a car's steering into front
+wheel angles: rcx = the car's wheel part (slot 50, owner at +8), xmm1 = steering (-1..1, left positive), xmm3 = what the game's steering
+help adds, fifth argument = who steers (0 nobody, 1 and 2 a driver, 3 the game sets the angle). It runs for every car, several times
+a frame. The hook only touches the player's car, only in 1 and
+2, only with a value under 100 ms old, and sets xmm1 to the wheel and xmm3 to 0. The device thread writes the value itself. Raw
+steering keeps running underneath and takes over when this stands aside. After it the game still limits how fast road wheels turn (10
+rad/s) and gives each its own angle. Auto-drive: the words at +0x9c and +0xa8 in the input part go from not 0 to 0.
 
 ## Steering lock
 
@@ -254,3 +293,169 @@ deg/s capped 0.1 Nm; collision ×1, acceleration 75 m/s², jerk log 3.3 to 5.3, 
   Headlights = VEH_HEADLIGHT_NEXT (pad B tap). truekeys' [native] section gives many actions a key binding list on
   the game's own keyboard device instead (VEH_HORN, VEH_EXIT, VEH_HANDBRAKE ...): if rows still don't fire an
   action, that is the other path (crates/controls/src/lib.rs NATIVE, INPUT_ENTRY 0x41CBF80).
+
+## 0.29.0: car extras, weather, blocking, dashboards
+
+- **Arguments and quirks** of the natives are in `native/natives.rs`, from VISE's docs for 1.0.2.1. The ones that bite:
+  `SET_RAIN` writes a value nothing reads; `SET_WIND_DIRECTION` is really the ground wetness; `SET_VEHICLE_LIGHTS` takes only
+  1 (off) and 2 (on); engine health is 0..1; `IS_VEHICLE_WHEEL_DESTROYED` takes a pointer and crashes on a wheel number (not
+  used).
+- **Weather table**: count u32 at game+0x0AB45E80 (168 in the running game; a limit of 128 broke rain in 0.29.0), table pointer
+  +0x0AB45EB8, entries of 0x38 (hash +0). The game swaps 15 old names for new ones first (RAIN, THUNDER ... to AM_ types; count
+  +0x0AB45ED4, pairs +0x0AB45ED8), so only AM_ names are used: what is set is then what is reported back. `GET_RAIN_LEVEL` stays 0
+  even in heavy rain (Kerosene). Rain on: `SET_WEATHER_TYPE` as a blend; in the stock game it always stays afterwards,
+  whatever its persist argument. jaxe's weather fix (apps/jaxe/src/weather.rs, from larp-weather-fix; `JAXE_WEATHER_FIX`, on by
+  default) patches 0x3E95141 so it stays only when asked, and lets go of any kept weather in free roam after 120 s (15 s after a
+  mission, 30 s after a save). So: ask to stay, and put it back at once when nothing is kept. Looked at every second with `GET_WEATHER_OVERRIDE` (kept, blending to) and put back if a script changed it. Rain off:
+  blend to what was coming before, then `CLEAR_WEATHER_TYPE_PERSIST` once that blend is over.
+- **Wet road**: the game's own values are road +0x0AB46220 and puddles +0x0AB4622C (read only, for the log). His 0.29.0 log: ground grip
+  0.78 on every smooth surface while it was held, back to 0.94 to 1.00 after. The exact slider value was not logged then.
+- **Tyre numbers**: 0 LF, 1 RF, 4 LR, 5 RR; 6 and 7 a bike's (the game's table at 0x066CEA50).
+- **Blocking** (`native::actions::set_block`): an action row or pressed bit the game may not see reads as at rest. The menu leaves the
+  driving and walking rows alone. Also in the pad writer and XInput. Renewed every pass, void after 500 ms. A loader that
+  reads the wheel as a pad of its own, past all three, is not covered.
+- **To check in game** (each is logged): headlight state values before and after a press, the road limit against the road table's,
+  fuel numbers, whether forced wetness lowers the tyres' ground grip (+0xB00), the nitrous action's reads on a car with it.
+- **Dashboards** (`src/dash`): pure Rust on a premultiplied canvas; pictures without the game:
+  `DASH_OUT=<folder> cargo test --release --lib dash_pictures -- --ignored`.
+
+## 0.29.1 paddles in the H modes
+- `hshifter::Lead` (input thread) says who picks the gear in an H mode, `PADDLES_LEAD` tells the gearbox hook. With the
+  paddles leading, `h_active()` is false, so the plain paddle path runs: `decide`, `limits`, reverse on the held brake.
+- The lead goes to the paddles on a pull or the both-paddles switch; to the lever when it moves to any other position
+  (neutral counts), on the mode button, and when manual goes off. An unplugged shifter does not count as moved.
+- The H path no longer clears `PENDING` (a pull landing during an update was lost); controller shifts are not queued there.
+- Check in a log: "the paddles pick the gear now", then "shift up pulled: 5 to 6 of 8", then "the shifter was moved".
+
+## 0.30.0 tyre smoke
+- **Where**: jaxe on AMD calls `ffxDispatch` in `amd_fidelityfx_loader_dx12.dll` through a table of five pointers (create, destroy,
+  configure, query, dispatch) in jaxe.exe's own writable data. `smoke::find_call` finds the table by the loader's exports, and
+  that one pointer is exchanged. No code is patched; whoever stood there before gets every call after ours. Only the upscale
+  call is touched, and only its colour picture is swapped for ours, in render size, before FSR.
+- **Camera**: the game's viewport record (from jaxe's `jaxe-game/src/hooks.rs`, build 1.0.2.1): table game+0x0A94BBB0, records of
+  0x730, index at game+0x0A210D14, matrix +0xC0 (right, up, back, position), lens +0x6D0 (near, far, fov in degrees, aspect).
+  Used only if near, far and fov agree with the FSR call; otherwise nothing is drawn and the log says why. Read only.
+- **Car**: wheel places from the bones, tyre slide and spin from the car map's wheels (`carmap::smoke_tyres`), read in the tick.
+- **The smoke** (`src/smoke/smoke.hlsl`): 256 x 256 x 32 cells of 25 cm that follow the car, air flow with 14 pressure steps, drawn at
+  half size, lit by the picture's own brightness. It rests 14 s after the last smoke.
+- **After a change to smoke.hlsl**: `src/smoke/build-shaders.sh` (needs Microsoft's dxc). The .dxil files are in the source, so
+  building the mod does not need it.
+- **Tests on a device** (Windows or Wine, a DirectX 12 card or a software one), left out of the normal run:
+  `cargo test --release --lib smoke -- --ignored --nocapture`. The FSR test needs `stand-in-loader.c` built as a DLL, named
+  in `SMOKE_LOADER`. `SMOKE_PICTURES=<folder>` keeps the pictures of the other one.
+- **Licence**: gta6-volumetric-drift-smoke has no licence, so nothing was copied from it.
+- **To check in game**: smoke sits on the tyres at speed (the log gives the camera's age in frames), the cost line, brightness at
+  night and in sun, and whether the game's own smoke should go. Ideas after that: other cars push it, motion data for FSR.
+
+## Drift and handbrake (0.31.0, trimmed in 0.33.0)
+- **Wheel feel** (`drift::ShiftFeel`, `drift::RearFeel`): added after either force model, scaled by Strength. No game writes.
+  `RearFeel` uses hypot(forward, sideways); a car rolling backward over 2 m/s counts as spun.
+- **Handbrake by pull** (`handling::HandbrakeTuner`): the game is told "fully on" and its handbrake force (+0xCC) is scaled by the
+  pull, in steps of 3%; the stock value goes back 250 ms after the lever is let go. Needs Direct inputs. Works in game.
+- **Slow motion**: one press on, the next off since 0.44.2 (`drift::SlowSwitch`, he asked: hard to hold while drifting). SET_TIME_SCALE, never under 0.2 (0 locks the game's clock). Not used while the game has its own scale.
+- **Backfires, left out**: in 0.31.0 no name for the game's exhaust effect was known. Found since (2026-12-25): effect
+  `veh_exhaust_backfire` in the asset `core`, started on the bone `exhaust`. Not tried by us; it may have no sound.
+- **To check in game**, each is logged: "wheel feel so far ...", "handbrake: follows the lever", "slow motion: on".
+
+## Shelved: clutch kick, boost and anti-lag (0.34.0 to 0.36.0, not in this source)
+- **Why**: DrDraxon dropped them on 2026-12-26 after five test runs. In the end it is only added power, which his trainer does too. The source
+  went back to 0.33.0. The code and its own notes are in the 0.36.0 source zip (`src/kick.rs`, `src/boost.rs`, `src/native/kick.rs`,
+  `src/native/boost.rs`).
+- **Revs**: within 0.1 s of the clutch coming back the game drops the revs to about what the road speed gives (7170 to 2229 in 5th). The spin of
+  the engine never reaches the tyres, so a real clutch kick is not possible this way, and holding revs up with the clutch in is pointless.
+- **Turbo pressure**: none found in VISE's docs or in the car data the mod reads (live memory was not searched). The boost was the mod's own number.
+- **Power native** (SET_VEHICLE_CHEAT_POWER_INCREASE): can be changed every game update, the car follows it. Rear tyres in 5th, +100% for about a
+  second: +13 to +15 m/s. In 3rd with +200%: at the rev limiter in 0.2 s.
+- **Rear grip** (wheel +0xB00, ground grip): the game puts its own back about once a frame; written from the gearbox hook (about 120 a second)
+  ours was there 3 of 4 times, at about 0.1 ms an update with plain writes. 80% less grip alone gave only +5 to +7 m/s at the rear tyres.
+  +0xB00 also falls slowly for all wheels on a wetter road.
+
+## Drift score (0.37.0)
+Rules, plain and tested: `src/score.rs`. Game side: `src/native/score.rs`, from the tick; only reads. Screen: `overlay::live`, a line of its own beside the messages.
+This is the public version: a feature still being tested lives in the test version's source, not here.
+- **Score**: 100 points a second at the full angle and 45 mph. Runs from 10 to 75 degrees over 7 m/s while a rear tyre slides sideways at 1.2 m/s
+  or more; lives through 1.2 s of gap. Lost past 100 degrees, or when 3 m/s go in one update at over 30 m/s² (tyres manage about 12). Game time, so slow
+  motion does not pay more. The front share is the larger of the wheels' (+0x8) and half the handling's number, so rain does not move the target
+  (a Sultan's wheels read 24% dry, 10% wet; the handling stays 0.48); fronts at 0 count as rear drive whatever the number says, unless the game drives them (0.42.0).
+- **Front drive read as 0% (0.41.0, in game; since 0.42.0 a 0 on driven fronts is not believed and read again)**: wheels' +0x8 gave 0 for the fronts of a parked Sultan with the engine off, once; 24% on another day. The driven flags
+  (+0x1198, 0x10) said yes for all four at that moment.
+
+## Cabin steering wheel and the driver's hands (looked into 2026-12-26; the wheel written in 0.40.0, ran on jaxe the same day: works, the arms cross on big turns; the hands in 0.43.0: next section)
+- **What 0.40.0 does** (`native/cabin_wheel.rs`): the call at game+0x3d00ca0 goes through a thunk; for the player's car (rcx = its vehicle
+  object, `tick::my_car`) and part 0x80 with an angle under 100 ms old, xmm3 becomes the rim's angle (radians, right positive, `Wheel rotation`
+  sets the scale). The 53 bytes before the call are checked. No writes to the car. A car whose wheel is turned somewhere else gets one log
+  line after 10 s and stays the game's own.
+Read from other mods for facts; write our own code and credit them. Addresses are offsets from the game's base, build 1.0.2.1.
+- **Sources**: github.com/kipavy/gta6-wheel (GPL-3.0, `docs/research/research-wheel-anim.md`, at a22a4a4; found it and ran it in game on VODKA), github.com/gorys4121/Larp-FFB-mod (uses the
+  same call, "Cabin Wheel Sync"), github.com/vilaherba-design/gta6-vr (GPL-3.0, `vivr/src/pose.rs`: arms), VISE `docs/re-deep/skeleton-pose-1.0.2.1.md`.
+- **The call**: +0x03D00CA0, `call 0x0528A820` = SetComponentRotation(vehicle rcx, part id edx 0x80 `steeringwheel`, axis r8d 4, angle xmm3 in radians, right positive). About 30 a second for the
+  player's car. The angle comes from a one-shot slot at [rsi+0x46C] (FLT_MAX = empty). Checked bytes start at +0x03D00C6B: C5 FA 10 9E 6C 04 00 00, 0x3A long up to the end of the call.
+- **Way in**: redirect that call; for our car, while the wheel's angle is fresh (100 ms), replace xmm3 with it. rcx is the vehicle object. `hook.rs` only reads xmm so far (`saved_xmm_f32`): it needs the
+  setter. The angle is `rim_deg_now` in `input.rs`. It changes something, so stand down if another mod already redirected the call.
+- **Dead ends (kipavy)**: the calls at +0x03D00C4E (part 0x7F, axis 5) and +0x03D6CAD3 (driver) never ran for the player's car.
+- **The game's angle**: written at +0x0548BC48 by the driver's animation update = steering x about 135 degrees at full (103 at 0.763, Buffalo).
+- **Hands**: attached to the rim by the game (IK), clips made for that range only. Tried by kipavy and taken out again: the animation's float 0x39D4B9C3 (it is the car's largest wheel angle, not the
+  steering), the steering the hands ease to (read at +0x0548B92C) looped every 180 degrees, the real wheel's range given to the animation, and the rim put back at the game's angle for the hands only (call at +0x0548BBDB).
+- **Own hands, a lead**: gta6-vr runs after the pose function (+0x04DA5740: skeleton rcx, bones at *rcx, locals first, then model space), bends upper arm and forearm so the hand lands on a goal, for the
+  player's skeleton only; seen in game, also for shooting from a car. Off while driving unarmed (`arms_in_vehicle`), so not proven on a steering wheel. Long sleeves can stay on the game's arm. The goals would be ours:
+  each hand holds the rim over an arc, lets go, takes it again. Fingers are extra. SET_IK_TARGET (0x903113263CD8863E, +0x04BD7220) and SET_PED_CAN_ARM_IK (0xEC4B37BE93C4B292, +0x04BD7EF0) exist, not seen in use.
+- **Clips** (VISE 790b0ba, MIT, `docs/re-deep/ped-flags-anims-tasks-1.0.2.1.md` 5.2, read not run by us): PLAY_ENTITY_SCRIPTED_ANIM (0xB818030E885E113A, +0x044C15B0) replaces TASK_PLAY_ANIM: entity (16 bytes) and a pointer to a plain 0x90-byte
+  struct: dict hash +0x08, clip hash +0x0C, start phase 0..1 +0x10, rate +0x14, weight +0x18, filter +0x1C, blend in/out seconds +0x20/+0x24, duration ms +0x28 (-1 = all), flags +0x38, IK flags +0x48, +0x50 = -1.0. First REQUEST_ANIM_DICT, HAS_ANIM_DICT_LOADED.
+  A start phase with rate 0 may hold a clip at a point; to follow a wheel it would have to be started again for every step. Not tried, nor in a car, where IK holds the hands. ikt uses SET_ENTITY_ANIM_CURRENT_TIME; VI's named list has only the getter and SET_ANIM_RATE.
+- **Bones, two ways, both seen in game by others**: before the pose step, write the rotation channels it reads (VISE: `frame + index*4`, index = u16 at record 12*bone + 2, & 0x7FFF; writing the bones themselves before it is lost), or after it, write the bones (gta6-vr). VISE hooks the same entry (+0x04DA5740), so chain or stand down.
+- **Own clip files** (.zcd): must be registered with the game's clip store; VISE's vise-vfs does that and has a Blender exporter. Not needed for hands that follow the wheel.
+- **To read the result without writing**: _GET_WORLD_ROTATION_OF_ENTITY_BONE (0x8D09B8C0C54C5889, +0x03C0CD60: entity, bone, bool, order) on `steeringwheel`.
+- **To check in game**: jaxe's bytes there, first person and outside view, several cars, cars whose wheel part is missing.
+
+## The driver's hands on that wheel
+`hands.rs` (no game calls, tested with a made-up person) and `native/driver_hands.rs`, 0.43.0, off by default. Not run in game.
+- **Where**: the entry of the pose function game+0x4da5740 (`41 57 41 56 41 55 41 54` checked; skeleton rcx, frame rdx, list r8), every person, worker
+  threads: one comparison for all but the player's skeleton. Nothing after the function is needed.
+- **What**: up to 90 degrees of the wheel in the car nothing is written, only remembered: each arm's bones relative to their parents, and the
+  hand in the body's space. Past it the frame's own values of those bones become the remembered ones, upper arm and forearm bent so
+  that the hand stays put although the body leans. The function then works out fingers, clothes and all else from there. Back within
+  90 degrees the game's arms fade in over 150 ms. Fixed in the body's space is fixed in the car: the driver's root sits still in it.
+- **The frame** (VISE): a value is 16 bytes at frame + 4 * (index & 0x7FFF); the list has 12 bytes a bone, u16 place, turn, scale; bit 15 set = a
+  stand-in shared with others; all ones = the bone's default (skeleton data +0x28, 0x50 a bone: turn, place, id at +0x1c). Values more than one bone reads are
+  never written; an arm whose three bones have none of their own stays the game's (counted in the log).
+- **The skeleton** (VIper, VISE): +0 the bone buffer (0x30 a bone: relative ones, then the root's, then the body-space ones), +0x18 the data, +0x1d0 / +0x1d4 / +0x1d8
+  body / all / active bones; data +0x40 parents (i16). With fewer active bones than all of them the order is another: it stands aside.
+- **Checked before the first write**: the hand worked out from the frame against what the function put in the buffer, 20 looks, nine in
+  ten within 3 cm. After that the same check says in the log whether the game used what was put in.
+- **When**: only while `cabin_wheel` turned the wheel in the last 250 ms (that call comes from the driving animation, so getting out ends it), and not
+  while IS_PED_DOING_DRIVEBY.
+- **The watch** hangs from the spine, not the arm (gta6-vr): bones on the forearm at rest that hang from elsewhere are moved with it.
+- **Open**: whether another mod or the loader hooks the same place on jaxe (then "not possible" and whose); long sleeves (their cloth is worked
+  out before this function, game+0x48b0590, VISE); a gear shift animation caught at the limit would be held mid-air.
+
+## The other two wheel mods against ours (read 2026-12-26: gta6-wheel a22a4a4 = 0.8.4, WheelFFB d1d4b46 = 3.1.0; facts only, no code taken)
+- **Where the steering goes in.** Order in the game: pad curve, speed factor (+0x381c290, 1 up to a start speed, then falling), smoothing (+0x5138df0), the "Steering" write (+0x5299a50, which calls our setter +0x5299ca0), the assist offset (vehicle component +0xf0), then `SetSteerAngles` +0x5135ca0 (rcx = component 0x32, xmm1 = steering, left positive, xmm3 = assist offset, u32 mode at entry rsp+0x28), then the angle goes to the wheels (at most 10 rad/s, no limit for a hand).
+- Ours replaces the "Steering" write, so curve, speed factor and smoothing are already behind us. What is left is the assist offset: the input table takes last step's off and +0x5135ca0 adds this step's back, so only its change gets through. Fits the assist gap in his logs: 0.022 average, 0.047 worst block, 17,966 readings.
+- Theirs: at +0x5135ca0, modes 1 and 2 only, player's car only, value under 100 ms old, xmm1 = the wheel, xmm3 = 0. Mode 3 is the game's own direct setting: leave alone. The game's own auto-drive also goes through here: stand aside (kipavy does).
+- **Delay.** Ours: device thread (120/s) to the frame tick to the next game write. Theirs: device loop (250/s) straight to the last step. Cheap half of it: let the device thread publish `steer::WHEEL` itself. Not measured; log the age of the value when it is used, before and after.
+- Written since: steering at the last step (0.38.0), the ease-in and the runaway check (0.39.0), the wheel in the car (0.40.0), the gradual clutch (0.41.0). Each has its own section above. The bullets here describe ours as it was in 0.33.0 to 0.37.1.
+- **Lock check**: his measured locks (69.3 of 75.1, 40.7 of 43.5 degrees) are the average of both fronts; the inner wheel turns more (kipavy: 0.690 and 0.524 rad at a 39.5 degree lock), so they are not a sign of the speed factor.
+- **Force feedback.** kipavy: device spring (setting + speed x setting, keeps at least 40%), aligning torque from the front slip angle with a fixed 7 degree peak, at most 17% of full force, tyres read every 50 ms, impacts every 4 ms, loop 4 ms. WheelFFB: wheel position x speed x suspension load, slide angle on top, rate limited, 250/s. Ours: tyre side forces (+0xB40) and each car's own peak.
+- **Gradual clutch**: gearbox drive state +0x50 = 4 gives the wheels the torque times the float at +0x58. Both write it after the gearbox update and put the game's own back before the next. kipavy's zone: middle 45%, width 25% of the pedal, off by default, "experimental".
+- **Safety.** Ours (`ffb3.rs`): fades out without readings (3 per second), comes back in one step, no runaway check. kipavy: 1 s fade-in after 0.5 s away; cuts the constant force for 2 s when it pushes the rim outward 90 degrees or more within 0.4 s and past 135 (wider limits in a slide).
+- **Moza rev lights**: serial port of the base (R3 = USB 346E:0005 / 0015), Pit House must be closed. Both do it.
+- Pauses explain the long "steering was off the wheel" counts in his 0.33.0 log (700 to 1025 s): the game does not steer while paused.
+
+## Taken out in 0.33.0 (the code is in the 0.32.0 source)
+- **Front drive split.** Handling +0x64 is not read live: written and kept, the wheels' shares (wheel +0x8) did not follow. Writing
+  the four wheels too did not help: the game renewed them every update (5777 times in 9 minutes) with its own numbers, whatever the
+  handling said, and the tyres did not follow. The tick went from 0.03 to 10.8 ms, most likely the four guarded writes
+  (WriteProcessMemory) an update: never do that every tick. Lead, not searched: a second fDriveBiasFront, struct 0x6FDD2F18 +172.
+- **Line lock** (SET_VEHICLE_BURNOUT) and **two-step** (clutch held in, gas cut at set revs): never tried in game. Not wanted.
+- Action ids 0x2030 and 0x2031 were theirs: do not reuse them, or an old profile's button would do something else.
+
+## Cameras (0.44.0; ran in game 2026-12-27; the button fixed in 0.44.1, works)
+- `drive_cam.rs` is the thinking (tested, no game): `look` = angle from the nose, minus the slide times a share, plus yaw rate times 0.25 s (at most 12 degrees); nothing below 4 m/s, fades out from 75 to 110 degrees of slide. At most 55 degrees. All easing goes by time, not by frames.
+- `native/camera.rs`: call game+0x7C5EE1 to game+0xB69900. The game's update runs first, then our heading goes in. Object: +0xD8 pointer to the heading, +0xE8 pointer to the answer (heading, pitch, 0, 0), +0xF0 the same again, +0x80 heading spring (+0x10 its goal). Only the heading is written, five places, all looked at first. Heading = atan2(-x, y), radians. The set of places as in WheelFFB; jaxe writes the same ones to hold the camera, except the first pointer's.
+- We redirect the call and pass jaxe's hook by while following, so jaxe's F8 mode does not stop it. WheelFFB hooks the function's start: with both mods in, both write.
+- `native/first_person.rs`: call game+0x420C5A1 to game+0xFBCF70, camera in the caller's rsi (`hook::prepare_call_with_rsi`), not used: the call is only where the view is read and switched. Stands aside when another mod has that call (fp-drivecam, WheelFFB).
+- That call runs in first person only (his logs: none in 9 minutes from outside). So since 0.44.1 the view is read and switched from the outside camera's update too (`first_person::from_outside`, first thing in `camera::auto_center`).
+- Normal play = the pointers at game+0x98C14E8 and game+0x99FECE8 are the same (fp-drivecam). Only that source: the 30 s log line counts it.
+- View object: accessor game+0x5073C20 (jaxe and WheelFFB; fp-drivecam's newest has another address, 0x5047900, not used), +0x98 = view, 2 = first person, +0xD4 = 1 while the game wants back into it. Written once per press, on the camera's thread.
+- jaxe reports a first person it did not start as native and leaves it alone; one it holds (V or F10) it writes back every time. A V tap (SendInput) makes it let go; done once, 0.4 s after the press, only when the program runs from a folder with jaxe in its name.
+- Tests under Wine need a clean environment here (`env -i PATH=/usr/bin:/bin HOME=... wine64 <test exe>`), else Wine dies with "free(): invalid pointer".

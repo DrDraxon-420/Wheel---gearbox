@@ -1,4 +1,4 @@
-//! Car names by model hash (0.17.1), from DriveLab's vehicle_specs.json and vehicle_power.json (MIT licence,
+//! Car names by model hash, from DriveLab's vehicle_specs.json and vehicle_power.json (MIT licence,
 //! codefloe.com/eswrg1243124srg/DriveLab). The game keeps each model's name as a Jenkins one-at-a-time hash of its
 //! lower-case model name (DriveLab's `joaat`); a car not listed here is shown by its hash.
 

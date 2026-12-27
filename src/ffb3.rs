@@ -1,4 +1,4 @@
-//! The "IKT model" (0.20.0): our own GTA VI implementation of ikt's FFB v3 formula and research from his Manual
+//! The "IKT model": our own GTA VI implementation of ikt's FFB v3 formula and research from his Manual
 //! Transmission mod for GTA V; the model's design is his. Written from his public notes, the descriptions of his
 //! settings, his defaults and telemetry from his mod (a GTA V drive on a 4 Nm setting, December 2026); none of his
 //! code is used.
@@ -26,7 +26,7 @@ use crate::ffb::{smoothstep, Forces, Telemetry, Wheel};
 use std::time::Duration;
 
 /// The game reading is too old to drive the wheel.
-/// The soft lock's wall at its firmest, Nm (0.27.8): the base's full force when it is weaker.
+/// The soft lock's wall at its firmest, Nm: the base's full force when it is weaker.
 const WALL_NM: f32 = 4.0;
 const STALE_AFTER: Duration = crate::ffb::STALE_AFTER;
 /// Distance from the centre of mass to the front axle, metres (the same stand-in the older model uses).
@@ -75,12 +75,12 @@ pub struct V3Tuning {
     pub suspension_time: f32,
     /// Collision knock strength, 0..1 of full force at most.
     pub collision: f32,
-    /// Smoothing of the forces that come from the game's readings (rack and tyre load), seconds (0.22.1). The game
+    /// Smoothing of the forces that come from the game's readings (rack and tyre load), seconds. The game
     /// gives a new tyre force every 25-40 ms; held, that is a staircase a direct-drive rim plays as cogging.
     pub smoothing: f32,
     /// The car's mass, kg (the game's).
     pub mass: f32,
-    /// Surface (0.24.3): the rough ground the game reports under the front tyres, as uneven jolts at the rim.
+    /// Surface: the rough ground the game reports under the front tyres, as uneven jolts at the rim.
     pub road: f32,
 }
 
@@ -158,6 +158,13 @@ impl V3Tuning {
     }
 }
 
+/// The soft lock's wall, -1..1 of a base of `full` Nm, for a rim `beyond` the lock (a share of its angle, signed).
+/// In newton-metres, not the base's full force: a full 8 Nm pushed the rim back off the lock (onepunchdoge, RS50);
+/// WALL_NM is firm on any base and the most a 4 Nm base gives.
+pub fn wall(beyond: f32, full: f32) -> f32 {
+    if beyond != 0.0 { -(beyond / 0.06).clamp(-1.0, 1.0) * (WALL_NM / full.max(0.5)).min(1.0) } else { 0.0 }
+}
+
 /// Each part of the last step, in Nm at the rim (positive pushes the rim right), for the log.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Parts {
@@ -204,7 +211,7 @@ pub struct ModelV3 {
     patch: Option<f32>,
     // suspension, averaged
     susp: f32,
-    // the game-driven forces (rack and tyre load), smoothed (0.22.1)
+    // the game-driven forces (rack and tyre load), smoothed
     smooth: f32,
     // collision
     knock: f32,
@@ -253,9 +260,7 @@ impl ModelV3 {
         self.clock += dt;
         let full = t.wheelbase_nm.max(0.5);
         // the soft lock, as in the older model: the wheel's own end stop, even standing still
-        // 0.27.8: the wall in newtons-metres, not the base's full force: a full 8 Nm pushed the rim back off the lock
-        // (onepunchdoge, RS50); WALL_NM is firm on any base and the most a 4 Nm base gives
-        let wall = if wheel.beyond != 0.0 { -(wheel.beyond / 0.06).clamp(-1.0, 1.0) * (WALL_NM / full).min(1.0) } else { 0.0 };
+        let wall = wall(wheel.beyond, full);
 
         // the rim's speed, degrees a second (lightly smoothed: the wheel is read every 8 ms)
         if let Some(prev) = self.rim_last {
@@ -325,7 +330,7 @@ impl ModelV3 {
         let a_side = self.a_side - tel.yaw_rate * tel.speed_fwd;
         let front_side = a_side - FRONT_AXLE_M * self.yaw_acc;
         let stand_in = share * front_side * ground * smoothstep(0.5, 3.0, speed);
-        // the game's own tyre forces when read (0.20.1): the two fronts' sideways force over the car's mass, as his
+        // the game's own tyre forces when read: the two fronts' sideways force over the car's mass, as his
         let from_tyres = tyres.and_then(|ty| ty.front_fy);
         let slip = tyres.map_or(0.0, |ty| ty.slip.abs());
         let front_lat = from_tyres.map_or(stand_in, |f| (f[0] + f[1]) / t.mass.max(100.0));
@@ -357,7 +362,7 @@ impl ModelV3 {
         }
 
         // ---- rack friction: always against the rim's motion, released when the main force is what turns the wheel
-        // ---- smoothing (0.22.1): the rack and tyre load come in steps, one per game reading; a direct-drive rim
+        // ---- smoothing: the rack and tyre load come in steps, one per game reading; a direct-drive rim
         // plays the staircase as cogging. Rounded over the set time (about one reading); damping, friction, scrub and
         // the soft lock are worked out from the rim every step and stay instant.
         let game = rack + load;
@@ -387,7 +392,7 @@ impl ModelV3 {
             }
             self.patch = Some(patch);
             // the parked tyre is a stiff spring; on a light direct-drive rim it bounces (a tester's RS50). Its own
-            // damping (0.21.2, ours): about critical for the spring, never more than the breakaway
+            // damping (ours): about critical for the spring, never more than the breakaway
             let damp = (-0.05 * t.scrub_stiff * dps).clamp(-t.scrub_break, t.scrub_break);
             scrub = (torque + damp) * scrub_k;
         } else {
@@ -402,7 +407,7 @@ impl ModelV3 {
         let total = main + viscous + resist + scrub + collision + suspension;
         let constant = ((total / full) * t.strength + wall).clamp(-1.0, 1.0);
 
-        // Surface (0.24.3): the rough ground the game reports under the front tyres, as uneven jolts through the
+        // Surface: the rough ground the game reports under the front tyres, as uneven jolts through the
         // steering (a torque, not a vibration: 0.24.2's steady shake felt like a buzz), as big as the game makes that
         // ground's bumps. Smooth road: nothing.
         self.rolled = (self.rolled + speed.abs() * dt) % 100_000.0;

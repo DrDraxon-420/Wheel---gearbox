@@ -11,7 +11,7 @@ if errorlevel 1 goto failed
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0make-release.ps1"
 if errorlevel 1 goto failed
 echo.
-echo Build successful. Install wheel_gearbox.dll from dist\wheel-gearbox-0.27.22.zip.
+echo Build successful. Install wheel_gearbox.dll from the newest zip in dist.
 pause
 exit /b 0
 :failed

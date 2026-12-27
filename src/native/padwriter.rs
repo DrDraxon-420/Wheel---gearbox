@@ -1,4 +1,4 @@
-//! The wheel's controller state into the game's own controller (0.27.7). The game's pad update writes each button,
+//! The wheel's controller state into the game's own controller. The game's pad update writes each button,
 //! trigger and stick of its controller through four small functions; the calls in the pad update go through ours,
 //! which add the wheel's presses to what the real controller gave. The game then takes them as a controller's: every
 //! car function works as it does on a pad (B the lights, the D-pad's radio and indicators, X the door), with no
@@ -14,6 +14,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 use super::hook::{self, Prepared};
+use super::actions::{block, Block};
 use super::tick::now_ms;
 use crate::pad::Pad;
 
@@ -65,7 +66,7 @@ static RUNS: AtomicU32 = AtomicU32::new(0);
 /// How far a real trigger or stick must go to count as someone using the controller.
 const FAR: f32 = 0.5;
 
-/// The pad update ran in the last 1.5 s: the wheel can press the game's controller. (0.27.12: 300 ms flipped back
+/// The pad update ran in the last 1.5 s: the wheel can press the game's controller. (300 ms flipped back
 /// and forth every few seconds, the game skips its pad update now and then.)
 pub fn live() -> bool {
     ON.load(Relaxed) && now_ms().saturating_sub(RAN_AT.load(Relaxed)) < 1500
@@ -115,14 +116,16 @@ unsafe extern "system" fn write_button(device: *mut u8, index: u32, raw: u32) {
         RAN_AT.store(now, Relaxed);
         RUNS.fetch_add(1, Relaxed);
     }
-    // a button is no sign of someone driving (menus, the map): only the triggers and the left stick count (0.27.11)
+    // a button is no sign of someone driving (menus, the map): only the triggers and the left stick count
     let held = index < 32 && HELD.load(Relaxed) & (1 << index) != 0;
+    let raw = if block() > Block::None { 0 } else { raw };
     // SAFETY: the stock function the redirected call was going to.
     let w: unsafe extern "system" fn(*mut u8, u32, u32) = unsafe { std::mem::transmute(BASE.load(Relaxed) + WRITE_BUTTON) };
     unsafe { w(device, index, if held { 1 } else { raw }) };
 }
 
 unsafe fn trigger(device: *mut u8, axis: u32, raw: f32, dz: f32, limit: f32, ours: f32) {
+    let raw = if block() == Block::All { 0.0 } else { raw };
     if raw > FAR {
         real();
     }
@@ -142,6 +145,7 @@ unsafe extern "system" fn write_right_trigger(device: *mut u8, axis: u32, raw: f
 }
 
 fn stick(x: f32, y: f32, ox: f32, oy: f32) -> (f32, f32) {
+    let (x, y) = if block() == Block::All { (0.0, 0.0) } else { (x, y) };
     if x.abs() > FAR || y.abs() > FAR {
         real();
     }
@@ -157,7 +161,8 @@ unsafe extern "system" fn write_left_stick(device: *mut u8, x: f32, y: f32) {
 }
 
 unsafe extern "system" fn write_right_stick(device: *mut u8, x: f32, y: f32) {
-    // the camera stick is no sign of driving either
+    // the camera stick is no sign of driving either, and rests while the menu is open
+    let (x, y) = if block() > Block::None { (0.0, 0.0) } else { (x, y) };
     let (x, y) = if f(&RX).abs() > 0.05 || f(&RY).abs() > 0.05 { (f(&RX), f(&RY)) } else { (x, y) };
     // SAFETY: as above.
     let w: unsafe extern "system" fn(*mut u8, f32, f32) = unsafe { std::mem::transmute(BASE.load(Relaxed) + WRITE_RIGHT_STICK) };

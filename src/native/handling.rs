@@ -1,4 +1,4 @@
-//! The car's handling modules (0.18.0), the way the Nova GTA VI menu reaches them (read from its binary: facts, no
+//! The car's handling modules, the way the Nova GTA VI menu reaches them (read from its binary: facts, no
 //! code): registry slot 23 holds each car's module set, a small hash table from a module's key to the module. The
 //! drive handling (key 0xEDF48412, `_0xEDF48412` in the 1.0.2.1 SDK dump) holds the steering lock (+0x08, radians),
 //! the front drive bias (+0x64), brake force (+0xB4), handbrake force (+0xCC) and low-speed traction loss (+0x108);
@@ -140,10 +140,10 @@ pub struct LockTuner {
     /// changes.
     refused: Option<(usize, u32)>,
     last: Option<Instant>,
-    /// The setting asked for and since when: written once it has held still (0.18.1: scrolling through the menu
+    /// The setting asked for and since when: written once it has held still (scrolling through the menu
     /// wrote every step).
     asked: Option<(usize, u32, Instant)>,
-    /// Times the game rebuilt this car's handling and the lock was written again (0.18.1), and since when it counts.
+    /// Times the game rebuilt this car's handling and the lock was written again, and since when it counts.
     rebuilds: (usize, u32, Option<Instant>),
 }
 
@@ -199,7 +199,7 @@ impl LockTuner {
         if let Some(a) = self.applied {
             if a.module != module || (now - a.written).abs() > 1e-4 {
                 // The game rebuilt the handling: what is there now is its own value, the stock one again. Written again
-                // from it (0.18.1), a few times a minute at most (something else writing the lock is left alone).
+                // from it, a few times a minute at most (something else writing the lock is left alone).
                 self.applied = None;
                 if self.rebuilds.0 != ent || self.rebuilds.2.map_or(true, |t| t.elapsed() > Duration::from_secs(60)) {
                     self.rebuilds = (ent, 0, Some(Instant::now()));
@@ -261,7 +261,7 @@ impl LockTuner {
 
 const TRACTION: usize = 0x108;
 
-/// Low-speed traction loss per car (0.25.6): written as a value into the drive handling (+0x108). Nova's slider is a
+/// Low-speed traction loss per car: written as a value into the drive handling (+0x108). Nova's slider is a
 /// multiplier of the stock value with its limits (a stock value 0.01..20 trusted, 0..12 written); the Sultan's stock
 /// is 0, so a multiplier cannot move it and this writes the value itself, held to 0..12. Same rules as the lock:
 /// shared handling left alone, the stock value back when you leave or set it back, written again a few times a
@@ -313,7 +313,7 @@ impl TractionTuner {
         let Some(now) = f32_at(module + TRACTION) else { return self.refuse(ent, t, "its traction loss could not be read") };
         if let Some(a) = self.applied {
             if a.1 == module && (now - a.3).abs() > 1e-4 {
-                // 0.26.1: the same handling, another value: something else writes this field (a trainer's handling
+                // the same handling, another value: something else writes this field (a trainer's handling
                 // menu: Nova's traction slider turned this mod's 3.0 into 3.45, x1.15, and the mod then took 3.45 for
                 // the stock and put it back on reset). It is left to that writer: not written again, not restored.
                 self.applied = None;
@@ -371,6 +371,100 @@ impl TractionTuner {
                 log::line(format!("traction loss: back to stock {stock:.2} ({why}){}", if ok { "" } else { "; the write was refused" }));
             }
             _ => log::line(format!("traction loss: not restored ({why}): the game had already replaced it")),
+        }
+    }
+}
+
+const HANDBRAKE: usize = 0xCC;
+/// The force stays low this long after the lever is let go, so the game sees it released before the full force is back.
+const LET_GO: Duration = Duration::from_millis(250);
+
+/// The handbrake by how far it is pulled. Whether the game brakes by a part-pulled handbrake is not known, so the game is
+/// told it is on and the handling's own handbrake force follows the lever. Stock again after every pull.
+#[derive(Debug, Default)]
+pub struct HandbrakeTuner {
+    /// car, module, stock, written
+    applied: Option<(usize, usize, f32, f32)>,
+    refused: usize,
+    checked: usize,
+    pulled: Option<Instant>,
+    told: bool,
+}
+
+impl HandbrakeTuner {
+    /// `ent` the car you are in (0 none), `strength` percent of the car's own force at a full pull (0 off), `pull` 0..1.
+    /// Each device step, before the pull reaches the game. What to tell the game the handbrake is at.
+    pub fn tick(&mut self, ent: usize, strength: u32, pull: f32) -> f32 {
+        if ent != self.refused {
+            self.refused = 0;
+        }
+        if self.applied.is_some_and(|a| a.0 != ent) || strength == 0 {
+            self.restore();
+        }
+        if ent == 0 || strength == 0 || self.refused == ent {
+            return pull;
+        }
+        if pull <= 0.02 {
+            if self.pulled.is_some_and(|t| t.elapsed() >= LET_GO) {
+                self.restore();
+                self.pulled = None;
+            }
+            return 0.0;
+        }
+        self.pulled = Some(Instant::now());
+        if self.applied.is_none() {
+            match self.take(ent) {
+                Ok(a) => self.applied = Some(a),
+                Err(why) => {
+                    log::line(format!("handbrake: left as the game has it: {why}"));
+                    self.refused = ent;
+                    return pull;
+                }
+            }
+        }
+        let Some((_, module, stock, written)) = self.applied else { return pull };
+        let want = crate::drift::handbrake_force(stock, strength, pull);
+        // steps of 3% of the full force, and the very top: no write for a lever held still
+        let step = 0.03 * stock * strength as f32 / 100.0;
+        if (want - written).abs() < step && !(pull >= 0.99 && want != written) {
+            return 1.0;
+        }
+        if f32_at(module + HANDBRAKE).is_none_or(|v| (v - written).abs() > 1e-4) {
+            log::line("handbrake: something else changed the handbrake force (the game or another mod); left to it");
+            (self.applied, self.refused) = (None, ent);
+            return pull;
+        }
+        if !image::safe_write(module + HANDBRAKE, &want.to_le_bytes()) {
+            self.refused = ent;
+            self.restore();
+            log::line("handbrake: the write was refused; left as the game has it");
+            return pull;
+        }
+        self.applied = Some((ent, module, stock, want));
+        if !self.told {
+            self.told = true;
+            log::line(format!("handbrake: follows the lever: {want:.2} at {:.0}% pulled (the car's own {stock:.2})", pull * 100.0));
+        }
+        1.0
+    }
+
+    fn take(&mut self, ent: usize) -> Result<(usize, usize, f32, f32), String> {
+        let module = drive_of(ent)?;
+        let stock = f32_at(module + HANDBRAKE).filter(|v| (0.01..=20.0).contains(v)).ok_or("its handbrake force is not one to trust")?;
+        if self.checked != ent {
+            match sharers(ent, module)? {
+                0 => self.checked = ent,
+                n => return Err(format!("its handling is shared with {n} other car(s)")),
+            }
+            self.told = false;
+        }
+        Ok((ent, module, stock, stock))
+    }
+
+    pub fn restore(&mut self) {
+        let Some((_, module, stock, written)) = self.applied.take() else { return };
+        if f32_at(module + HANDBRAKE).is_some_and(|v| (v - written).abs() <= 1e-4) && !image::safe_write(module + HANDBRAKE, &stock.to_le_bytes()) {
+            log::line("handbrake: the car's own force could not be put back");
         }
     }
 }

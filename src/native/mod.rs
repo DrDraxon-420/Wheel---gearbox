@@ -14,19 +14,29 @@
 
 pub mod actions;
 pub mod camera;
+pub mod first_person;
 pub mod cabin;
+pub mod cabin_wheel;
+pub mod driver_hands;
+pub mod carfx;
 pub mod carmap;
+pub mod drift;
 pub mod gearbox;
 pub mod handling;
 pub mod hook;
 pub mod image;
 pub mod input;
 pub mod keyboard;
+pub mod last_step;
 pub mod log;
 pub mod natives;
 pub mod roads;
 pub mod overlay;
 pub mod padwriter;
+pub mod score;
+pub mod smoke;
+#[cfg(windows)]
+pub mod smoke_gpu;
 pub mod steer;
 pub mod vehicle;
 pub mod tick;
@@ -94,7 +104,7 @@ fn start() {
     let exe_dir = module_path(0).and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
     log::open(&data_dir.join(LOG_FILE));
     cabin::configure_names(&data_dir);
-    // 0.17.4: any panic in the mod is written to the log with where it happened (a crash used to leave no trace).
+    // any panic in the mod is written to the log with where it happened (a crash used to leave no trace).
     std::panic::set_hook(Box::new(|info| {
         let thread = std::thread::current();
         log::line(format!("PANIC in {}: {info}", thread.name().unwrap_or("a game thread")));
@@ -135,13 +145,24 @@ fn start() {
         log::line(format!("game natives not found (their features stay off): {}", missing.join(", ")));
     }
 
+    // The tyre smoke does nothing until it is switched on in the menu.
+    let _ = std::thread::Builder::new().name("wheel-gearbox-smoke".into()).spawn(move || smoke::run(base));
+
     // Prepare both hooks, then write them together with the game's threads held.
     let mut prepared = Vec::new();
     let tick_ok = natives::has(natives::Native::PLAYER_PED_ID);
     if tick_ok {
         // SAFETY: the game's code at a bound native.
-        match unsafe { hook::prepare_entry(natives::address(natives::Native::PLAYER_PED_ID), &tick::PLAYER_PED_ID_PROLOGUE, tick::before) } {
-            Ok(p) => prepared.push(p),
+        // Only reads, so another mod's hook here is kept: ours runs, then theirs.
+        let entry = natives::address(natives::Native::PLAYER_PED_ID);
+        match unsafe { hook::prepare_entry_chained(entry, &tick::PLAYER_PED_ID_PROLOGUE, tick::before) } {
+            Ok((p, theirs)) => {
+                prepared.push(p);
+                if let Some(t) = theirs {
+                    let who = hook::owner(t).unwrap_or_else(|| "a page outside any module; not sure which mod".into());
+                    log::line(format!("frame tick: another mod hooks it too ({who}, at {t:#x}); ours runs first and hands every call on to it"));
+                }
+            }
             Err(e) => log::line(format!("frame tick not hookable: {e}")),
         }
     }
@@ -158,6 +179,42 @@ fn start() {
             false
         }
     };
+    // Steering at the game's last step (see `last_step`): your car with Raw steering on.
+    // SAFETY: the game's mapped image; the prologue is checked before anything is written.
+    let last_step_ok = match unsafe { hook::prepare_entry(base + last_step::SET_STEER, &last_step::SET_STEER_PROLOGUE, last_step::before) } {
+        Ok(p) => {
+            prepared.push(p);
+            true
+        }
+        Err(e) => {
+            log::line(format!("steering at the last step not possible ({e}): the car steers as before"));
+            false
+        }
+    };
+    // The steering wheel inside the car (see `cabin_wheel`): does nothing until it is switched on in the menu.
+    // SAFETY: the game's mapped image; the code there is checked before anything is written.
+    let cabin_wheel_ok = match unsafe { cabin_wheel::prepare(base) } {
+        Ok(p) => {
+            prepared.push(p);
+            true
+        }
+        Err(e) => {
+            log::line(format!("wheel in the car: cannot turn with yours ({e}); it stays the game's own"));
+            false
+        }
+    };
+    // The driver's hands on that wheel (see `driver_hands`): does nothing until it is switched on in the menu.
+    // SAFETY: the game's mapped image; the prologue is checked before anything is written.
+    let hands_ok = match unsafe { hook::prepare_entry(base + driver_hands::POSE, &driver_hands::POSE_PROLOGUE, driver_hands::before) } {
+        Ok(p) => {
+            prepared.push(p);
+            true
+        }
+        Err(e) => {
+            log::line(format!("hands on the wheel: not possible ({e}); they stay the game's"));
+            false
+        }
+    };
     let start_manual = input_start_manual(&data_dir, &dll_dir, &exe_dir);
     // SAFETY: the game's mapped image.
     let gear = unsafe { gearbox::prepare(base, start_manual, tick::in_car) };
@@ -171,7 +228,7 @@ fn start() {
             false
         }
     };
-    // The wheel's buttons, hat, pedals and sticks as the game's own actions (0.27.0; truekeys' method).
+    // The wheel's buttons, hat, pedals and sticks as the game's own actions (truekeys' method).
     // SAFETY: the game's mapped image; every site checked before anything is written.
     let actions_press = match unsafe { actions::prepare(base) } {
         Ok((p, press)) => {
@@ -183,7 +240,7 @@ fn start() {
             None
         }
     };
-    // The car camera follows the car while the wheel drives (0.27.16; truekeys' auto-center call).
+    // The car camera follows the car while the wheel drives (truekeys' auto-center call).
     // SAFETY: the game's mapped image; checked before anything is written.
     let camera_ok = match unsafe { camera::prepare(base) } {
         Ok(p) => {
@@ -195,7 +252,19 @@ fn start() {
             false
         }
     };
-    // The wheel's controller state into the game's own controller (0.27.7; truekeys' pad writer).
+    // First person: the camera button's way in and out.
+    // SAFETY: the game's mapped image; checked before anything is written.
+    let first_person_ok = match unsafe { first_person::prepare(base) } {
+        Ok(p) => {
+            prepared.push(p);
+            true
+        }
+        Err(e) => {
+            log::line(format!("the camera button leaves first person out ({e})"));
+            false
+        }
+    };
+    // The wheel's controller state into the game's own controller (truekeys' pad writer).
     // SAFETY: the game's mapped image; every site checked before anything is written.
     let pad_ok = match unsafe { padwriter::prepare(base) } {
         Ok(p) => {
@@ -212,11 +281,21 @@ fn start() {
         match unsafe { hook::commit(&prepared) } {
             Ok(()) => {
                 log::line(format!(
-                    "hooked: frame tick {}, gearbox {}, raw steering {}",
+                    "hooked: frame tick {}, gearbox {}, raw steering {}, steering at the last step {}, wheel in the car {}, hands on the wheel {}, camera {}, first person {}",
                     if tick_hooked { "yes" } else { "no" },
                     if gear_ok { "yes" } else { "no" },
-                    if steer_ok { "yes" } else { "no" }
+                    if steer_ok { "yes" } else { "no" },
+                    if last_step_ok { "yes" } else { "no" },
+                    if cabin_wheel_ok { "yes" } else { "no" },
+                    if hands_ok { "yes" } else { "no" },
+                    if camera_ok { "yes" } else { "no" },
+                    if first_person_ok { "yes" } else { "no" }
                 ));
+                cabin_wheel::INSTALLED.store(cabin_wheel_ok, Relaxed);
+                driver_hands::INSTALLED.store(hands_ok, Relaxed);
+                last_step::INSTALLED.store(last_step_ok, Relaxed);
+                camera::INSTALLED.store(camera_ok, Relaxed);
+                first_person::INSTALLED.store(first_person_ok, Relaxed);
                 if gear_ok {
                     gearbox::installed();
                 }

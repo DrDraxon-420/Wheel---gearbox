@@ -1,7 +1,7 @@
-//! The menu's keys (the arrows and Enter) kept from the game while the tuning menu is open.
+//! The menu's keys (the arrows, Enter and a few more) kept from the game while the tuning menu is open.
 //!
 //! jaxe turns keys into the D-pad (phone, radio, character switch) and A. Swapping its `GetAsyncKeyState` import
-//! (0.11.3) is not enough on every jaxe build, so this is a Windows low-level keyboard hook: it sees each key before
+//!  is not enough on every jaxe build, so this is a Windows low-level keyboard hook: it sees each key before
 //! any program does and, while the menu is open and the game window has focus, swallows the menu's keys so neither
 //! jaxe nor the game ever gets them. It notes their state itself, and the menu reads it from here (a swallowed key
 //! never shows up in `GetAsyncKeyState`, not even for this plugin).
@@ -16,10 +16,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     TranslateMessage, HC_ACTION, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
-/// Left, Up, Right, Down, Enter, Backspace (0.27.13: back).
-const KEYS: [u32; 6] = [0x25, 0x26, 0x27, 0x28, 0x0D, 0x08];
-static DOWN: [AtomicBool; 6] = [const { AtomicBool::new(false) }; 6];
-/// The menu is open: swallow its keys.
+/// Left, Up, Right, Down, Enter, Backspace (back), Esc (close), Space (skip a setup step), Delete (clear a button).
+const KEYS: [u32; 9] = [0x25, 0x26, 0x27, 0x28, 0x0D, 0x08, 0x1B, 0x20, 0x2E];
+static DOWN: [AtomicBool; KEYS.len()] = [const { AtomicBool::new(false) }; KEYS.len()];
+/// The menu is open or buttons are being set up: swallow these keys.
 static CAPTURE: AtomicBool = AtomicBool::new(false);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 /// Key presses swallowed, for the log.

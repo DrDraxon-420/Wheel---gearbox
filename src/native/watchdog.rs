@@ -1,4 +1,4 @@
-//! The watchdog (0.17.4): if the game freezes, says whether it was inside one of the mod's hooks at the time, and
+//! The watchdog: if the game freezes, says whether it was inside one of the mod's hooks at the time, and
 //! whether the mod's own device thread was still running. Reads atomics only, never the game, and writes to the log
 //! without waiting on it (a side file if the log is busy).
 
@@ -20,6 +20,10 @@ pub const IN_TICK: u32 = 1;
 pub const IN_GEARBOX: u32 = 2;
 pub const IN_STEER: u32 = 4;
 pub const IN_XINPUT: u32 = 8;
+pub const IN_SMOKE: u32 = 16;
+pub const IN_LAST_STEP: u32 = 32;
+pub const IN_HANDS: u32 = 64;
+pub const IN_CAMERA: u32 = 128;
 
 /// Marks a hook as entered until dropped.
 pub struct Inside(u32);
@@ -47,7 +51,7 @@ pub fn stage(s: u32) {
 
 fn hooks(bits: u32) -> String {
     let names: Vec<&str> =
-        [(IN_TICK, "the frame tick"), (IN_GEARBOX, "the gearbox"), (IN_STEER, "raw steering"), (IN_XINPUT, "the pad (XInput)")].iter().filter(|(b, _)| bits & b != 0).map(|(_, n)| *n).collect();
+        [(IN_TICK, "the frame tick"), (IN_GEARBOX, "the gearbox"), (IN_STEER, "raw steering"), (IN_XINPUT, "the pad (XInput)"), (IN_SMOKE, "the tyre smoke"), (IN_LAST_STEP, "the last steering step"), (IN_HANDS, "the hands on the wheel"), (IN_CAMERA, "the camera")].iter().filter(|(b, _)| bits & b != 0).map(|(_, n)| *n).collect();
     if names.is_empty() {
         "none of the mod's hooks (the freeze is in the game's own code)".to_string()
     } else {

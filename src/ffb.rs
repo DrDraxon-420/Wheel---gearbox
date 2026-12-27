@@ -50,28 +50,35 @@ pub struct Telemetry {
     pub tyres: Option<Tyres>,
 }
 
-/// The front tyres as the game has them (0.16.2).
+impl Telemetry {
+    /// Sliding, or off the ground: the rear tyres past about 7 degrees of slip, or the car moving that far sideways.
+    pub fn sliding(&self) -> bool {
+        self.in_air || self.tyres.is_some_and(|t| t.rear_slip.abs() > 0.12) || self.speed_side.abs() > (0.12 * self.speed_fwd.abs()).max(1.0)
+    }
+}
+
+/// The front tyres as the game has them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Tyres {
     /// The front tyres' sideways slip angle, radians (the two averaged, only those touching the ground).
     pub slip: f32,
     /// The share of the front tyres touching the ground: 1 both, 0.5 one, 0 none.
     pub ground: f32,
-    /// A front tyre locked or slipping under braking (1 locked), and spinning under power (0.17.1), confirmed.
+    /// A front tyre locked or slipping under braking (1 locked), and spinning under power, confirmed.
     pub lock: f32,
     pub spin: f32,
-    /// The rear tyres' slip angle, radians (0.18.7).
+    /// The rear tyres' slip angle, radians.
     pub rear_slip: f32,
-    /// The front suspension, left compressing faster than right, m/s (0.18.7; None when not read).
+    /// The front suspension, left compressing faster than right, m/s (None when not read).
     pub bump: Option<f32>,
-    /// The fronts' load against half the car's, from the game's tyre loads (0.19.2; None when not read).
+    /// The fronts' load against half the car's, from the game's tyre loads (None when not read).
     pub load: Option<f32>,
-    /// The two front tyres' loads, newtons (left, right), and all four's together (0.20.0; None / 0 when not read).
+    /// The two front tyres' loads, newtons (left, right), and all four's together (None / 0 when not read).
     pub front_loads: Option<[f32; 2]>,
     pub total_load: f32,
     /// The two front tyres' sideways forces, newtons, right-positive (the game's, 0.20.1; None when not read).
     pub front_fy: Option<[f32; 2]>,
-    /// The ground under the front tyres, from the game's wheel data (0.24.2; None when not read): how rough it is,
+    /// The ground under the front tyres, from the game's wheel data (None when not read): how rough it is,
     /// 0 on smooth road to about 1 on the roughest ground seen, and the grip the ground gives (1 on road).
     pub surface: Option<Surface>,
 }
@@ -108,7 +115,7 @@ pub struct Tuning {
     pub antideadzone: f32,
     /// Readings to average the tyre force over (0 or 1 = raw).
     pub smoothing: usize,
-    /// How gradually the tyre force builds as the slip grows, 0..1 (0.18.5): 0 follows the slip at once.
+    /// How gradually the tyre force builds as the slip grows, 0..1: 0 follows the slip at once.
     pub buildup: f32,
     /// The front slip angle where the tyres give most grip, radians: the game's own tyre data (its fPeakSlipAngle,
     /// 0.18.8) when found, else the default.
@@ -125,7 +132,7 @@ pub struct Tuning {
     pub suspension: f32,
     /// Use the game's front tyre data when it has been checked (see [`Tyres`]).
     pub game_tyres: bool,
-    /// The front tyres locking or spinning as a judder in the rim, 0..2 (0.17.1).
+    /// The front tyres locking or spinning as a judder in the rim, 0..2.
     pub slip_feel: f32,
 }
 
@@ -154,7 +161,7 @@ impl Curve {
 impl Tuning {
     pub fn from_settings(s: &Settings) -> Tuning {
         let p = |v: u32| (v.min(200) as f32) / 100.0;
-        // 0.19.0: the menu was slimmed down; curve, anti-deadzone, smoothing, rate limit, prediction, centre spring
+        // the menu was slimmed down; curve, anti-deadzone, smoothing, rate limit, prediction, centre spring
         // and the tyres-from-the-game switch are fixed (raw, off, game's tyres). Roll follows "Weight transfer" and the
         // suspension kicks follow "Bumps and kerbs". The old fields stay in the profile, unused.
         Tuning {
@@ -232,6 +239,11 @@ const FADE_PER_SECOND: f32 = 2.5;
 /// The soft lock's wall: full force this far (share of the lock angle) past it.
 const SOFT_LOCK_RAMP: f32 = 0.04;
 
+/// The soft lock's wall, -1..1, for a rim `beyond` the lock (a share of its angle, signed).
+pub fn wall(beyond: f32) -> f32 {
+    if beyond != 0.0 { -(beyond / SOFT_LOCK_RAMP).clamp(-1.0, 1.0) } else { 0.0 }
+}
+
 /// The model's memory between steps.
 #[derive(Clone, Debug, Default)]
 pub struct Model {
@@ -242,7 +254,7 @@ pub struct Model {
     raw_last: Option<f32>,
     raw_prev: Option<f32>,
     tyre: f32,
-    /// The tyre force as it builds (0.18.5).
+    /// The tyre force as it builds.
     tyre_built: f32,
     airborne: bool,
     /// The game's tyre slip against the model's: its sign once settled (0 = not yet), and the running tally.
@@ -292,7 +304,7 @@ pub struct Mix {
     /// How often the game's slip and the model's agreed in sign while checking (share, 0..1), and how many checks.
     pub agree: f32,
     pub checks: u32,
-    /// Seconds the rim juddered for a front tyre locking and for one spinning (0.17.1).
+    /// Seconds the rim juddered for a front tyre locking and for one spinning.
     pub lock_secs: f32,
     pub spin_secs: f32,
 }
@@ -342,7 +354,7 @@ impl Model {
         let dt = dt.clamp(0.0005, 0.1);
         self.clock += dt;
         // The soft lock works even standing still and on bad readings: it is the wheel's own end stop.
-        let wall = if wheel.beyond != 0.0 { -(wheel.beyond / SOFT_LOCK_RAMP).clamp(-1.0, 1.0) } else { 0.0 };
+        let wall = wall(wheel.beyond);
         let fresh = telemetry.filter(|(_, age)| *age <= STALE_AFTER);
         let Some((tel, _)) = fresh else {
             // No car, or the game stopped answering: fade out (a safety ramp), never hold a force.
@@ -438,7 +450,7 @@ impl Model {
         }
         self.bump = (self.bump - 5.0 * dt).max(0.0);
         self.kick = approach(self.kick, 0.0, 6.0 * dt);
-        // The suspension itself (0.18.7, as IKT): a front wheel compressing faster than the other turns the rim,
+        // The suspension itself (as IKT): a front wheel compressing faster than the other turns the rim,
         // the way a kerb or pothole under one wheel does. Taken over the body's movement when it is read.
         if let Some(b) = motion_tyres.and_then(|ty| ty.bump).filter(|b| b.is_finite()) {
             if b.abs() > 0.1 && b.abs() / 1.5 > self.kick.abs() {
@@ -447,7 +459,7 @@ impl Model {
         }
         self.airborne = self.air_since.is_some_and(|t| self.clock - t >= 0.1);
         // Ramped, so landing or taking off never drops or slams the force in one step. With the game's tyres, a front
-        // wheel off the ground takes half the rack's grip away (0.16.2).
+        // wheel off the ground takes half the rack's grip away.
         let tyres = motion_tyres.filter(|_| t.game_tyres);
         let ground_target = if self.airborne {
             0.1
@@ -475,11 +487,11 @@ impl Model {
             front_dir += ahead;
         }
         // The front tyres' slip: the model's (where the front axle travels against where the wheels point), or the game's
-        // own (0.16.2) once its sign has been checked against the model's: 200 checks, over 70% agreeing.
+        // own once its sign has been checked against the model's: 200 checks, over 70% agreeing.
         let model_slip = front_dir - wheels;
         let moving_now = smoothstep(1.0, 10.0, tel.speed_fwd);
         if let Some(ty) = tyres {
-            // The sign is fixed (0.18.3): the game's slip runs opposite the model's on every car checked (Elegy,
+            // The sign is fixed: the game's slip runs opposite the model's on every car checked (Elegy,
             // Coquette, V-STR, Sultan). 0.16.2 to 0.18.2 learnt it from votes, which a wrong lock could turn (0.18.2's
             // Sultan: lock measured 18 degrees for 64, sign +1, the rack pushed to full lock). The votes are only
             // counted now, for the log.
@@ -503,7 +515,7 @@ impl Model {
         //    flicking from one corner into the next, the roll drains through the middle and builds again on the
         //    other side, so the wheel goes light for a moment and reloads, the way the body moves.
         // 3. Detail: the suspension's kicks, in the room the rack force leaves (below).
-        // 0.19.2: the game's own tyre loads when read (as IKT: "FFB takes weight transfer/tyre loads in account"): the
+        // the game's own tyre loads when read (as IKT: "FFB takes weight transfer/tyre loads in account"): the
         // fronts' share of the car's load, so braking, power, crests and a nose-heavy car all come from the game.
         // Without them, the body's pitch and roll stand in, as before.
         let weight_target = match tyres.and_then(|ty| ty.load) {
@@ -517,7 +529,7 @@ impl Model {
         };
         self.weight += (weight_target - self.weight) * (1.0 - (-dt / 0.12).exp());
         let tyre_target = shape * 0.6 * t.tyre * moving * grounded * self.weight;
-        // Build-up (0.18.5): a real tyre's force builds over about its own relaxation length of rolling as it takes a
+        // Build-up: a real tyre's force builds over about its own relaxation length of rolling as it takes a
         // set, rather than jumping with the slip (0.18.4's "an immediate force, where a sim ramps and loads it as you
         // load the tyre"). Up to 3 m of rolling at 100%: 0.15 s at 72 km/h, held to 0.3 s when slow.
         let tau = (3.0 * t.buildup / speed.max(3.0)).min(0.3);
@@ -587,7 +599,7 @@ impl Model {
         let road = t.road * (0.01 + 0.035 * sn) * grounded;
         let (mut vib, mut hz) = (road, 18.0 + 40.0 * sn);
         if let Some(e) = tel.engine {
-            // faded with the wheels off the ground (0.18.4): in the air the engine runs into the limiter, which
+            // faded with the wheels off the ground: in the air the engine runs into the limiter, which
             // buzzed the rim like a rumble strip
             let engine = t.road * 0.05 * (0.4 + 0.6 * e.revs.clamp(0.0, 1.2)) * (1.0 - 0.7 * sn) * grounded;
             if engine > vib {
@@ -601,10 +613,10 @@ impl Model {
             hz = 28.0;
         }
         // The front tyres locking (a judder that grows to a lock) or spinning (a lighter, slower shudder), from the
-        // game's own wheels (0.17.1). Only the fronts: the rear tyres spinning in a drift are not in the rim.
+        // game's own wheels. Only the fronts: the rear tyres spinning in a drift are not in the rim.
         if let Some(ty) = tyres.filter(|_| t.slip_feel > 0.0) {
             let lock = 0.28 * t.slip_feel * ty.lock.clamp(0.0, 1.0) * grounded;
-            // Not while the car is sideways (0.19.0): an AWD car's fronts spin through a whole drift, and the shudder
+            // Not while the car is sideways: an AWD car's fronts spin through a whole drift, and the shudder
             // ran 10-17 s of every 30 (0.18.8's Elegy), a buzz on top of the steering. Gone past 10 degrees of slide.
             let body_slip = tel.speed_side.abs().atan2(tel.speed_fwd.abs().max(1.0));
             let straight = 1.0 - smoothstep(0.08, 0.17, body_slip);
@@ -647,9 +659,6 @@ pub struct Forces {
     pub vibration: f32,
     pub vibration_hz: f32,
 }
-
-
-
 
 // ---------------------------------------------------------------------------------------------- playing it
 
@@ -819,7 +828,7 @@ impl Drop for FfbDriver {
     }
 }
 
-/// Which way the wheel moves when the force changes (0.18.4): settles whether "Reverse force direction" is right for
+/// Which way the wheel moves when the force changes: settles whether "Reverse force direction" is right for
 /// this wheel, from the wheel itself. A change of force moves the rim within a few hundredths of a second, far faster
 /// than hands do, so the force's changes are compared with the change of the rim's speed `LAG` steps later. With the
 /// direction right, the rim speeds up the way the force pushes (positive); reversed, the other way (negative).
@@ -870,7 +879,7 @@ impl DirCheck {
 /// The game's front tyre slip runs opposite the model's (its sign, checked on four cars; 0.18.3).
 pub const GAME_SLIP_SIGN: f32 = -1.0;
 
-/// How much heavier the wheel gets for a heavier car (0.18.2): the square root of its mass over a typical car's
+/// How much heavier the wheel gets for a heavier car: the square root of its mass over a typical car's
 /// (1500 kg), by `share` (0 = every car alike), held to 0.6..1.5. A 1000 kg car at full share: 0.82; 2500 kg: 1.29.
 pub fn mass_factor(mass_kg: f32, share: f32) -> f32 {
     if !(mass_kg > 0.0) {
@@ -938,7 +947,6 @@ mod tests {
         let model_only = run(&mut Model::new(), corner, wheel(0.0), 2.0, &off).constant.abs();
         assert!((ignored - model_only).abs() < 1e-4, "switched off: the game's tyres ignored, {ignored} vs {model_only}");
     }
-
 
     #[test]
     fn the_direction_check_tells_a_reversed_wheel() {
@@ -1022,7 +1030,7 @@ mod tests {
 
     #[test]
     fn with_build_up_off_there_is_no_lag_between_steps() {
-        // (0.18.5: the build-up is on by default; at 0 the force is raw, as before)
+        // (the build-up is on by default; at 0 the force is raw, as before)
         let t = Tuning { buildup: 0.0, ..tuning() };
         let mut m = Model::new();
         run(&mut m, cruising(), wheel(0.0), 0.5, &t);

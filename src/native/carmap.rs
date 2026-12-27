@@ -1,4 +1,4 @@
-//! The car map (0.15.6), from DriveLab's research (MIT licence, codefloe.com/eswrg1243124srg/DriveLab): the game
+//! The car map, from DriveLab's research (MIT licence, codefloe.com/eswrg1243124srg/DriveLab): the game
 //! keeps each car's parts in a component registry, one table per part kind, indexed by the car's entity handle.
 //! Slot 50 is the wheels (a list of wheel objects), 16 the transmission, 18 the dynamics (with the engine). With
 //! that, nothing is searched for: from the car to each part is a few reads.
@@ -29,7 +29,7 @@ pub const SLOT_WHEELS: usize = 50;
 pub const SLOT_TRANSMISSION: usize = 16;
 pub const SLOT_DYNAMICS: usize = 18;
 
-/// The front tyres for the force feedback (0.16.2): slip angle (radians, f32 bits), share on the ground (f32 bits),
+/// The front tyres for the force feedback: slip angle (radians, f32 bits), share on the ground (f32 bits),
 /// and when (ms since the mod started).
 static FRONT: [AtomicUsize; 3] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
 static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -70,12 +70,44 @@ pub fn front_tyres() -> Option<crate::ffb::Tyres> {
     })
 }
 
-/// The front tyres' load against half the car's (0.19.2): (front-left + front-right) / (all four / 2), from the game's
+/// How far each tyre slips, sideways and along (radians and share together); 0 when not read. In the game's order: front
+/// left, front right, rear left, rear right.
+static SLIPS: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+
+pub fn slips() -> [f32; 4] {
+    let live = front_tyres().is_some();
+    std::array::from_fn(|i| if live { f32::from_bits(SLIPS[i].load(Relaxed)) } else { 0.0 })
+}
+
+/// Each tyre for the smoke, in the game's order: sliding sideways and along (m/s), radius, and 1 on the ground plus 2 on
+/// rough ground.
+static SMOKE: [[AtomicU32; 4]; 4] = [const { [const { AtomicU32::new(0) }; 4] }; 4];
+
+pub fn smoke_tyres() -> [crate::smoke::Tyre; 4] {
+    let live = front_tyres().is_some();
+    std::array::from_fn(|i| {
+        let [side, along, radius, ground] = std::array::from_fn(|k| SMOKE[i][k].load(Relaxed));
+        crate::smoke::Tyre {
+            side: f32::from_bits(side),
+            along: f32::from_bits(along),
+            radius: f32::from_bits(radius),
+            on_ground: live && ground & 1 != 0,
+            rough: ground & 2 != 0,
+        }
+    })
+}
+
+/// Where a wheel stands among front left, front right, rear left, rear right: a bike's two are the left ones.
+fn corner(i: usize, count: usize) -> usize {
+    if count == 2 { i * 2 } else { i }
+}
+
+/// The front tyres' load against half the car's: (front-left + front-right) / (all four / 2), from the game's
 /// own tyre loads. 1 = the fronts carry half; above under braking and on a nose-heavy car, below under power. NaN
 /// when not read, or when the four do not add up to the car's weight (the field is checked on every car).
 static FRONT_LOAD: AtomicU32 = AtomicU32::new(0x7fc0_0000);
-/// The front tyres' loads (left, right) and all four's together, newtons, when they check out (0.20.0); NaN otherwise.
-/// The front tyres' sideways forces (left, right), newtons, right-positive (0.20.1); NaN when not read.
+/// The front tyres' loads (left, right) and all four's together, newtons, when they check out; NaN otherwise.
+/// The front tyres' sideways forces (left, right), newtons, right-positive; NaN when not read.
 static FRONT_FY: [AtomicU32; 2] = [AtomicU32::new(0x7fc0_0000), AtomicU32::new(0x7fc0_0000)];
 static FRONT_LOADS: [AtomicU32; 3] = [AtomicU32::new(0x7fc0_0000), AtomicU32::new(0x7fc0_0000), AtomicU32::new(0x7fc0_0000)];
 
@@ -96,10 +128,10 @@ pub fn front_load_factor(w: &[WheelObj], mass_kg: Option<f32>) -> Option<f32> {
     Some(((l[0] + l[1]) / (total / 2.0)).clamp(0.3, 1.8))
 }
 
-/// The front tyres locking (braking) and spinning (driven), each 0..1, confirmed (0.17.1; f32 bits).
+/// The front tyres locking (braking) and spinning (driven), each 0..1, confirmed (f32 bits).
 /// [2]: the fronts' suspension, left compressing faster than right (m/s; NaN when not read), 0.18.7. [3]: the rears'
 /// slip angle (radians, f32 bits).
-/// The ground under the fronts (0.24.2): roughness 0..1 and grip, f32 bits (NaN when not read).
+/// The ground under the fronts: roughness 0..1 and grip, f32 bits (NaN when not read).
 static FRONT_GROUND: [AtomicU32; 2] = [AtomicU32::new(0x7fc0_0000), AtomicU32::new(0x7fc0_0000)];
 
 /// Roughness 0..1 from the ground's bump size: 0.2 (the roughest seen, 0.24.1's log) is 1.
@@ -119,15 +151,15 @@ pub fn paused() -> bool {
     at != 0 && image::read(at, 1).is_some_and(|b| b[0] != 0)
 }
 
-/// The car's steering lock as measured on its front wheels (0.17.2), degrees (f32 bits; 0 = not yet), and what was
+/// The car's steering lock as measured on its front wheels, degrees (f32 bits; 0 = not yet), and what was
 /// measured for each model this session (so getting back in a car knows it at once).
 static LOCK: AtomicU32 = AtomicU32::new(0);
 static LOCK_BY_MODEL: std::sync::Mutex<Vec<(u32, f32)>> = std::sync::Mutex::new(Vec::new());
 
-/// The car's mass from its body module (0.18.2), kg (f32 bits; 0 = not read).
+/// The car's mass from its body module, kg (f32 bits; 0 = not read).
 static MASS: AtomicU32 = AtomicU32::new(0);
 
-/// Road speed over the driven wheels' surface speed, 1 without wheelspin (0.23.2).
+/// Road speed over the driven wheels' surface speed, 1 without wheelspin.
 static DRIVEN_GRIP: AtomicU32 = AtomicU32::new(0x3F80_0000);
 
 pub fn driven_grip() -> f32 {
@@ -138,17 +170,17 @@ pub fn current_mass() -> Option<f32> {
     Some(f32::from_bits(MASS.load(Relaxed))).filter(|&m| m > 0.0)
 }
 
-/// The game's tyre data the car's front wheels use (0.18.8): its peak slip angle (radians, f32 bits; 0 = not found).
+/// The game's tyre data the car's front wheels use: its peak slip angle (radians, f32 bits; 0 = not found).
 static TYRE_PEAK: AtomicU32 = AtomicU32::new(0);
 
 pub fn tyre_peak_slip() -> Option<f32> {
     Some(f32::from_bits(TYRE_PEAK.load(Relaxed))).filter(|&p| p > 0.0)
 }
 
-/// Grip peaks read per car this session (model hash, radians), like the steering lock (0.20.4).
+/// Grip peaks read per car this session (model hash, radians), like the steering lock.
 static PEAK_BY_MODEL: std::sync::Mutex<Vec<(u32, f32)>> = std::sync::Mutex::new(Vec::new());
 
-/// The game's own tyre curve (0.20.4): for every degree of front-tyre slip, the game's sideways force over the tyre's
+/// The game's own tyre curve: for every degree of front-tyre slip, the game's sideways force over the tyre's
 /// load (+0xB40 over +0xBBC), and where it levels off: the grip peak, read from the game rather than guessed. A
 /// curve that flattens counts from where it first reaches 95% of its highest; only once the tyres have been past it.
 pub struct GripMeter {
@@ -236,7 +268,7 @@ pub fn suspension_data(ent: usize) -> Option<Vec<[f32; 4]>> {
         .collect()
 }
 
-/// The lock was changed (0.18.0): the wheels measure it again.
+/// The lock was changed: the wheels measure it again.
 static REMEASURE: AtomicBool = AtomicBool::new(false);
 
 pub fn remeasure_lock() {
@@ -265,10 +297,12 @@ pub struct LockMeter {
     /// wheels' angle over the steering (radians, signed) seen in them.
     pub held: u32,
     pub seen: Option<(f32, f32)>,
+    /// The readings that counted: how many had the angle to the same side as the steering.
+    same_side: u32,
 }
 
 impl LockMeter {
-    /// One reading: `input` the steering sent (-1..1, positive right), the car's speed (m/s) and its wheels. Gives
+    /// One reading: `input` the steering applied (-1..1, positive left), the car's speed (m/s) and its wheels. Gives
     /// the lock in degrees once it is measured (once).
     pub fn add(&mut self, input: f32, speed: f32, w: &[WheelObj]) -> Option<f32> {
         let steady = (input - self.last_input).abs() < 0.01;
@@ -285,6 +319,7 @@ impl LockMeter {
             return None;
         }
         self.samples.push(lock.to_degrees());
+        self.same_side += u32::from(ratio > 0.0);
         if self.samples.len() < 15 {
             return None;
         }
@@ -292,16 +327,21 @@ impl LockMeter {
         self.samples.sort_by(f32::total_cmp);
         Some(self.samples[self.samples.len() / 2])
     }
+
+    /// Once measured: whether the angle is positive to the left, as the steering is.
+    pub fn positive_left(&self) -> bool {
+        self.same_side * 2 > self.samples.len() as u32
+    }
 }
 
-/// The model of the car you are in (its name hash), 0 when not known (0.17.1).
+/// The model of the car you are in (its name hash), 0 when not known.
 static MODEL: AtomicU32 = AtomicU32::new(0);
 
 pub fn current_model() -> u32 {
     MODEL.load(Relaxed)
 }
 
-/// What you are driving, from its wheels (0.20.3): 0 not known yet, 1 a car (three or more wheels), 2 a bike (one or
+/// What you are driving, from its wheels: 0 not known yet, 1 a car (three or more wheels), 2 a bike (one or
 /// two), 3 something without wheels (a boat, or anything the car map finds no wheels on).
 static KIND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -340,7 +380,7 @@ pub fn front_of(w: &[WheelObj]) -> Option<crate::ffb::Tyres> {
     let fronts = w.get(..2)?;
     let on: Vec<&WheelObj> = fronts.iter().filter(|x| x.contact > 0).collect();
     let slip = if on.is_empty() { 0.0 } else { on.iter().map(|x| x.side_slip.clamp(-10.0, 10.0).atan()).sum::<f32>() / on.len() as f32 };
-    // the rears too (0.18.7): the grip limit is learnt only while the rear is not the one sliding
+    // the rears too: the grip limit is learnt only while the rear is not the one sliding
     let rears: Vec<&WheelObj> = w[2..4].iter().filter(|x| x.contact > 0).collect();
     let rear_slip = if rears.is_empty() { 0.0 } else { rears.iter().map(|x| x.side_slip.clamp(-10.0, 10.0).atan()).sum::<f32>() / rears.len() as f32 };
     Some(crate::ffb::Tyres { slip, rear_slip, ground: on.len() as f32 / 2.0, ..Default::default() })
@@ -471,7 +511,7 @@ pub fn component(handle: u32, slot: usize) -> Result<(usize, usize), String> {
     Ok((array + index as usize * stride, stride))
 }
 
-/// Every car's part in `slot` (0.18.0: to see whether a drive handling is shared): the registry's mapping read row by
+/// Every car's part in `slot` (to see whether a drive handling is shared): the registry's mapping read row by
 /// row (one row per entity index) until it ends, the distinct parts in that column.
 pub fn slot_parts(slot: usize) -> Result<Vec<usize>, String> {
     if STATE.load(Relaxed) != 1 {
@@ -515,7 +555,8 @@ pub struct WheelObj {
     pub side_speed: f32,
     pub fwd_speed: f32,
     pub driven: bool,
-    /// The wheel's steering angle, radians, positive right (+0x12bc; 0 when unreadable).
+    /// The wheel's steering angle, radians (+0x12bc; 0 when unreadable). Positive LEFT by his log of 2026-12-27 (+26.8
+    /// degrees for 0.4 left).
     pub steer: f32,
     /// The suspension's compression (+0x2c4, 0.18.7; 0 at full droop up to about 0.3 at the stop; NaN when
     /// unreadable or out of range). Found by the wheel map: it follows bumps at each wheel, and the fronts against
@@ -529,7 +570,7 @@ pub struct WheelObj {
     /// when unreadable). Found by 0.19.1's tyre search on the Elegy: follows each front's own slip (+0.75 both sides),
     /// against the car's cornering, up to about 1.35 times a wheel's weight. The force IKT's model is built on.
     pub fy: f32,
-    /// The ground under the tyre (0.24.2, found by 0.24.1's surface search on the Sultan): its material number
+    /// The ground under the tyre (found by 0.24.1's surface search on the Sultan): its material number
     /// (+0x128, low byte; the same on all four tyres on one surface, e.g. 0xad, 0xae on road, 0x15 on rough ground),
     /// the rough-ground flag (+0x13c, 1 only off the road), the grip the ground gives (+0xb00: 1.0 on road, 0.68 to
     /// 0.81 off it) and the size of its bumps (+0xb14: 0 on road, 0.15 to 0.19 off it). NaN / 0 when unreadable.
@@ -568,8 +609,13 @@ fn decode_wheel(head: &[u8], contact: u32, slip: &[u8], meta: &[u8], radius: f32
     Ok(w)
 }
 
-/// The car's wheel objects, through the registry: the wheel part's owner checked, the list's count bounded.
-pub fn wheel_ptrs(ent: usize) -> Result<Vec<usize>, String> {
+/// Whether the registry of car parts has been found.
+pub fn ready() -> bool {
+    STATE.load(Relaxed) == 1
+}
+
+/// The car's wheel part (slot 50) and its first bytes, its owner checked: also what the game steers the wheels through.
+pub fn wheel_part(ent: usize) -> Result<(usize, Vec<u8>), String> {
     let handle = u32_at(ent + 0x9c).ok_or("handle unreadable")?;
     let (c, stride) = component(handle, SLOT_WHEELS)?;
     if stride != 0x400 {
@@ -579,6 +625,12 @@ pub fn wheel_ptrs(ent: usize) -> Result<Vec<usize>, String> {
     if (u64_in(&raw, 8) & !15) as usize != ent {
         return Err("the wheel part belongs to another object".into());
     }
+    Ok((c, raw))
+}
+
+/// The car's wheel objects, through the registry: the wheel part's owner checked, the list's count bounded.
+pub fn wheel_ptrs(ent: usize) -> Result<Vec<usize>, String> {
+    let (_, raw) = wheel_part(ent)?;
     let count = u32_in(&raw, 0x94) as usize;
     let list = u64_in(&raw, 0x98) as usize;
     if list == 0 || !(1..=16).contains(&count) {
@@ -626,6 +678,31 @@ pub fn wheels(ent: usize) -> Result<Vec<WheelObj>, String> {
         out.push(WheelObj { steer, compress, load, fy, material, rough, ground_grip, ground_bumps, ..decode_wheel(&head, contact, &slip, &meta, radius)? });
     }
     Ok(out)
+}
+
+/// The share of the drive that goes to the front wheels, 0..1, as the game deals it out: each wheel's own share is at
+/// +0x8, and a car's four add up to 1. `None` while they do not (rain and the handbrake move them), or while the fronts
+/// read 0 on a car that drives them: ask again.
+pub fn front_share(ent: usize) -> Option<f32> {
+    let ptrs = wheel_ptrs(ent).ok()?;
+    if ptrs.len() < 3 {
+        return None;
+    }
+    let shares: Vec<f32> = ptrs.iter().map(|w| image::read(w + 0x8, 4).map_or(f32::NAN, |b| f32_in(&b, 0))).collect();
+    let driven = wheels(ent).is_ok_and(|w| w.iter().take(2).any(|x| x.driven));
+    front_of_shares(&shares).filter(|f| believable(*f, driven))
+}
+
+/// A parked Sultan's fronts read 0 half a second after he got in, though they are driven (0.41.0's log, 2026-12-26): it
+/// was scored as rear drive for the whole run.
+fn believable(front: f32, driven: bool) -> bool {
+    front >= 0.005 || !driven
+}
+
+fn front_of_shares(shares: &[f32]) -> Option<f32> {
+    let all: f32 = shares.iter().sum();
+    let fits = shares.iter().all(|s| (0.0..=1.0).contains(s)) && (0.95..=1.05).contains(&all);
+    fits.then(|| shares[..2].iter().sum::<f32>() / all)
 }
 
 /// What a tyre is doing along the road (DriveLab's `classify_wheel`, MIT): locked or slipping under braking, spinning
@@ -807,14 +884,14 @@ pub struct Probe {
     /// The car map's gearbox has been given to the gearbox (once per car), or given up on for this car.
     gearbox_checked: bool,
     gearbox_given_up: bool,
-    /// The front tyres locking and spinning (0.17.1).
+    /// The front tyres locking and spinning.
     slip_watch: SlipWatch,
-    /// The steering lock, from the front wheels (0.17.2).
+    /// The steering lock, from the front wheels.
     lock_meter: LockMeter,
     grip: GripMeter,
-    /// The fronts' last compressions and when (0.18.7).
+    /// The fronts' last compressions and when.
     susp_last: Option<(f32, f32, f32)>,
-    /// The ground materials logged for this car (0.24.2).
+    /// The ground materials logged for this car.
     grounds: Vec<u8>,
 }
 
@@ -905,8 +982,8 @@ impl Probe {
                 Err(e) => log::line(format!("car map: drivetrain not read: {e}")),
             }
         }
-        // a reading every 16 ms: the force feedback uses the front tyres (0.16.2)
-        // every 8 ms (0.18.6, was 16): the force feedback takes the front tyres from here, so a reading is at most
+        // a reading every 16 ms: the force feedback uses the front tyres
+        // every 8 ms (was 16): the force feedback takes the front tyres from here, so a reading is at most
         // about a frame old
         if self.last_read.is_some_and(|t| t.elapsed() < Duration::from_millis(8)) {
             return;
@@ -914,7 +991,7 @@ impl Probe {
         self.last_read = Some(Instant::now());
         match wheels(ent) {
             Ok(w) => {
-                // against the steering the game applied (0.18.3), never merely what was sent; none read: no reading
+                // against the steering the game applied, never merely what was sent; none read: no reading
                 let applied = tick::applied_steering();
                 let measured = applied.and_then(|a| self.lock_meter.add(a, speed, &w));
                 // and it must agree with the car's handling: the wheels turn about 0.86 of its lock (0.18.0's logs)
@@ -928,6 +1005,7 @@ impl Probe {
                 });
                 if let Some(d) = measured {
                     LOCK.store(d.to_bits(), Relaxed);
+                    let left = self.lock_meter.positive_left();
                     let model = MODEL.load(Relaxed);
                     if model != 0 {
                         if let Ok(mut m) = LOCK_BY_MODEL.lock() {
@@ -935,9 +1013,9 @@ impl Probe {
                             m.push((model, d));
                         }
                     }
-                    log::line(format!("steering lock: {d:.1} deg, measured on the front wheels (used for 1:1 steering and the force feedback)"));
+                    log::line(format!("steering lock: {d:.1} deg, measured on the front wheels (used for 1:1 steering and the force feedback); their angle is positive to the {}", if left { "left" } else { "RIGHT" }));
                 }
-                // Road speed over the driven wheels' surface speed (0.23.2): below 1 with wheelspin, so the gearbox's
+                // Road speed over the driven wheels' surface speed: below 1 with wheelspin, so the gearbox's
                 // over-rev check can judge a downshift by the road, not by revs the spinning wheels raised.
                 let fastest = w.iter().filter(|x| x.driven).map(|x| (x.spin * x.radius).abs()).fold(0.0f32, f32::max);
                 let grip = if fastest > 1.0 && speed.abs() > 1.0 { (speed.abs() / fastest).clamp(0.2, 1.0) } else { 1.0 };
@@ -946,7 +1024,7 @@ impl Probe {
                 let (lock, spin) = self.slip_watch.update(now_ms() as f32 / 1000.0, &w, brake);
                 FRONT_FEEL[0].store(lock.to_bits(), Relaxed);
                 FRONT_FEEL[1].store(spin.to_bits(), Relaxed);
-                // the ground under the fronts (0.24.2): the rougher of the two on the ground, the lower grip
+                // the ground under the fronts: the rougher of the two on the ground, the lower grip
                 let fronts: Vec<&WheelObj> = w.iter().take(2).filter(|x| x.contact > 0 && x.ground_bumps.is_finite()).collect();
                 if fronts.is_empty() {
                     FRONT_GROUND[0].store(if w.len() >= 2 && w[0].ground_bumps.is_finite() { 0.0f32 } else { f32::NAN }.to_bits(), Relaxed);
@@ -971,10 +1049,10 @@ impl Probe {
                         ));
                     }
                 }
-                // the fronts' suspension speed, left against right (0.18.7, IKT's road detail)
+                // the fronts' suspension speed, left against right (IKT's road detail)
                 let t_now = now_ms() as f32 / 1000.0;
                 // A real suspension moves at most a few m/s; the field jumps when a wheel leaves the road or the game
-                // resets it (0.18.8's log: 30 m/s), and each jump kicked the rim. Those readings are dropped (0.18.9),
+                // resets it (0.18.8's log: 30 m/s), and each jump kicked the rim. Those readings are dropped,
                 // and a wheel off the ground gives none.
                 const SUSP_MAX: f32 = 3.0;
                 let grounded = w.len() >= 2 && w[0].contact > 0 && w[1].contact > 0;
@@ -1024,6 +1102,17 @@ impl Probe {
                     let v = if x.contact == 0 { 0.0 } else { x.fy };
                     FRONT_FY[i].store(if ok { v } else { f32::NAN }.to_bits(), Relaxed);
                 }
+                for (cell, x) in SLIPS.iter().zip(&w) {
+                    let v = if x.contact > 0 { x.side_slip.atan().hypot(x.fwd_slip) } else { 0.0 };
+                    cell.store(if v.is_finite() { v } else { 0.0 }.to_bits(), Relaxed);
+                }
+                for (i, cells) in SMOKE.iter().enumerate() {
+                    let x = (0..w.len()).find(|k| corner(*k, w.len()) == i).map(|k| w[k]).unwrap_or_default();
+                    let ground = u32::from(x.contact > 0) | u32::from(x.rough) << 1;
+                    for (cell, v) in cells.iter().zip([x.side_speed.to_bits(), (x.spin * x.radius - x.fwd_speed).to_bits(), x.radius.to_bits(), ground]) {
+                        cell.store(v, Relaxed);
+                    }
+                }
                 if let Some(f) = front_of(&w) {
                     FRONT_FEEL[3].store(f.rear_slip.to_bits(), Relaxed);
                     FRONT[0].store(f.slip.to_bits() as usize, Relaxed);
@@ -1033,7 +1122,7 @@ impl Probe {
             }
             Err(_) => clear_feel(),
         }
-        // the player's gearbox from the car map (0.16.1); if the game never updates it, the old finder takes over
+        // the player's gearbox from the car map; if the game never updates it, the old finder takes over
         if !self.gearbox_given_up {
             match gearbox_of(ent) {
                 Ok(gb) => {
@@ -1075,6 +1164,20 @@ fn clear_feel() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_parked_sultan_is_not_scored_as_rear_drive() {
+        assert!(!believable(0.0, true), "driven fronts that read 0: ask again");
+        assert!(believable(0.24, true) && believable(0.0, false));
+    }
+
+    #[test]
+    fn the_front_share_is_only_read_while_the_wheels_shares_add_up() {
+        assert_eq!(front_of_shares(&[0.0, 0.0, 0.5, 0.5]), Some(0.0));
+        assert!((front_of_shares(&[0.12, 0.12, 0.38, 0.38]).unwrap() - 0.24).abs() < 1e-6);
+        assert_eq!(front_of_shares(&[0.12, 0.12, 0.0, 0.0]), None);
+        assert_eq!(front_of_shares(&[0.12, f32::NAN, 0.38, 0.38]), None);
+    }
 
     #[test]
     fn the_grip_peak_is_where_the_game_tyre_curve_levels_off() {
@@ -1125,7 +1228,6 @@ mod tests {
         assert_eq!((air.slip, air.ground), (0.0, 0.0));
         assert_eq!(front_of(&[w(0.1, 2), w(0.1, 2)]), None, "a bike: no front pair");
     }
-
 
     fn rolling_at(speed: f32, spin_speed: f32, driven: bool) -> WheelObj {
         let radius = 0.33;
@@ -1194,13 +1296,14 @@ mod tests {
         let d = got.expect("measured");
         assert!((d - 50.0).abs() < 0.01, "{d}");
         assert_eq!(m.add(0.6, 8.0, &at(0.6)), None, "once");
+        assert!(m.positive_left());
         let mut flipped = LockMeter::default();
         let neg = |input: f32| at(input).map(|mut w| {
             w.steer = -w.steer;
             w
         });
         let d = (0..40).find_map(|_| flipped.add(-0.5, 5.0, &neg(-0.5))).expect("the other sign measures too");
-        assert!((d - 50.0).abs() < 0.01 && flipped.seen.is_some_and(|(lo, _)| lo < 0.0), "{d}");
+        assert!((d - 50.0).abs() < 0.01 && flipped.seen.is_some_and(|(lo, _)| lo < 0.0) && !flipped.positive_left(), "{d}");
         let mut fast = LockMeter::default();
         assert!((0..40).all(|_| fast.add(0.5, 40.0, &at(0.5)).is_none()), "not at speed");
         let mut bike = LockMeter::default();

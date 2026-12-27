@@ -1,11 +1,199 @@
 # Changelog
 
-## 0.27.23 – car camera follow (from DrDraxon's 0.27.19)
+## 0.44.2 – public version
 
-- **The car camera follows the car again.** The game calls its camera auto-center with flag 0 even when it wants the
-  camera to follow, so the old `flag & 0xFF != 0` check never took over and jaxe's hook on the same call kept the
-  camera where the mouse left it. While the wheel drives and the mouse has rested 1.5 s, the call now goes to the
-  game's own function; otherwise jaxe's hook runs as before. One line in `src/native/camera.rs`. Tested in game.
+- **Changed: the Slow motion button** switches on with one press and off with the next, so there is nothing to hold while you drive.
+  Getting out of the car ends it too.
+- The drift score's switch is on the Drift & handbrake page.
+- Settings saved by a test version load; what this version does not have is dropped.
+
+## 0.44.0, 0.44.1 – cameras
+
+- **New: Drift camera** (Drift & handbrake page, off until picked). The outside camera looks where the car is really going, and a
+  little into the corner, instead of where the nose points. Drift camera angle sets how much of the slide it turns with. It goes back
+  behind the car in reverse, at walking pace and in a spin. The mouse has the camera first, until it rests for 1.5 seconds.
+- **New: Change camera button** (Controls page). Normal, drift camera, first person, and round again. jaxe's own V key keeps working.
+  First person that you went into with the button ends when you get out of the car. If it has to leave first person out, the log says why.
+- The drift camera writes five numbers into the game's camera each frame. Switched off, it writes nothing.
+- The log says every 30 seconds whether the game takes the drift camera's direction, and which view the game is in.
+- The idea is from WheelFFB (gorys4121); where the game finishes its first person camera is from fp-drivecam (reqlay). The code is our own.
+
+## 0.43.0 – the driver's hands on the wheel
+
+- **New: Hands slide on the wheel** (Steering page, under Wheel in the car; off until switched on; needs Wheel in the car). The
+  driver's hands go along with the wheel inside the car for a quarter turn to each side, then stay there while the rim slides through
+  them, so the arms do not cross on big turns. Coming back, they take hold again.
+- Within a quarter turn the arms are the game's own, untouched. Aiming or shooting from the car, getting out, and the game driving by
+  itself give them back as well.
+- Before the first change the mod works the arms out for a moment and compares them with the game's. If the two do not agree, it never
+  changes them, and the log says how far off it was.
+- Known: a long sleeve may not follow the arm all the way. The hands do not let go and grab again (hand over hand).
+- How the game poses a person was found by VISE, gta6-vr (vilaherba-design) and VIper; the code is our own.
+
+## 0.42.0 – steering at the last step built in
+
+- **Steering at the last step is built in.** The switch is gone; it is part of Raw steering now.
+- **Fixed: a Sultan was scored as rear drive** when its wheels were read just after getting in.
+
+## 0.41.0 – gradual clutch
+
+- **New: Gradual clutch** (Gearbox & cruise page, off until switched on). The clutch pedal lets the engine's drive in bit by bit over
+  part of its travel, instead of all at once at the bite point. The number is how much of the travel that takes: 30% is a good start.
+  Clutch bite point is the middle of it.
+- Manual only, with a clutch pedal. The engine never stalls. The controller's clutch button stays on or off.
+- With the H-shifter set to Clutch needed, press the pedal right through the bite to change gear. The new gear is in before the wheels
+  get anything.
+- It uses the game's own state for a slipping clutch and gives the game's own values back before every gearbox update.
+- The log has one line for every release: how long the bite took, and what the revs and the speed did.
+- The idea is from gta6-wheel (kipavy) and WheelFFB (gorys4121); the code is our own.
+
+## 0.40.0 – the steering wheel inside the car
+
+- **New: Wheel in the car** (Steering page, off until switched on). The steering wheel inside the car turns as far as yours, degree for
+  degree. The game's own stops at about 135 degrees. Asked for by tizx07.
+- The driver's hands stay the game's: past about 135 degrees the arms look wrong. That is a separate job.
+- It stands aside while the game drives the car itself, while a controller drives, and where another mod already turns that wheel.
+- The log says whether it works in the car you are in, with the game's angle and yours.
+- Where the game turns that wheel was found by kipavy for gta6-wheel; the code is our own.
+
+## 0.39.0 – force safety
+
+- **New: Force safety** (Devices page, under Reverse force direction; off until switched on). One switch for two things.
+- After half a second or more without forces (a pause, a menu, getting in, taking over from a controller) they come back over a
+  second instead of at once. The soft lock is there straight away.
+- When the forces drive the wheel to the end of its travel, they are cut for 1.5 seconds and come back over a second; 4 seconds if it
+  happens again within a minute. If the rim is still at the end, they wait until you bring it back. When it looks like the force
+  direction is set wrong, the screen and the log say which way to set Reverse force direction.
+- A wheel that spins to the countersteer in a drift is left alone, and so are quick hands: tried on a simulated wheel with six
+  kinds of base and rim. Not tried on a real wheel yet.
+- The idea is from gta6-wheel (kipavy) and WheelFFB (gorys4121); the rules are our own.
+
+## 0.38.0 – steering at the game's last step
+
+- **New: Steering at the last step** (Steering page, off until switched on). The wheel's steering goes in right where the game turns
+  the front wheels, not one step earlier. What the game's own steering help still added in slides (0.02 of full lock on average, up
+  to 0.05) no longer reaches the wheels, and the steering no longer waits for the next frame.
+- Switched off, or where it cannot work (another mod is there, a bike, no fresh value from the wheel), the car steers as in 0.37.0.
+- It stands aside while the game drives the car itself (the cinematic camera's auto-drive).
+- The log says when it works in a car, how often it is used, how old the wheel's value was, and how far off the game's own value
+  would have been.
+- Found by kipavy for gta6-wheel; the code is our own.
+
+## 0.37.0 – drift score
+
+Made from 0.33.0. The clutch kick, boost and anti-lag of 0.34.0 to 0.36.0 are not in it.
+
+- **Drift score** (on; a switch turns it off). Points for angle and speed while the rear tyres slide, shown at the top of the
+  screen while you drift. Balanced for rear and all-wheel drive: full angle points at 40 degrees with rear drive, 38 in the '90
+  Elegy, 34 in the Sultan, by how much of the drive goes to the front. Changing direction keeps a run going for 1.2 seconds; a
+  spin or a crash loses it. The log has every run with and without the balance.
+
+## 0.33.0 – front drive, line lock and two-step taken out
+
+- **Removed: Front drive in this car.** The game kept putting its own split back, so it did nothing useful, and it slowed the
+  game by about 11 ms an update while it was set.
+- **Removed: Line lock and Two-step**, with their two buttons. Settings saved for all three are dropped when the profile loads.
+- The Drift & launch page is now **Drift & handbrake**: rear slide, gear shifts, handbrake by pull and slow motion, unchanged.
+- 0.32.0 is the last version that has the three.
+
+## 0.32.0 – the drive split reaches the wheels
+
+- **Fixed: Front drive in this car did next to nothing.** The game copies the split to the wheels only now and then, so the wheels
+  kept the old one. The mod now sets it on the wheels too, and puts it back whenever the game renews it.
+- **The percentage is now what the front wheels really get.** The game gives them half the number in its handling: a stock '90 Elegy
+  sends 10% to the front, not 20%, and a Sultan 24%. A number set in 0.31.0 therefore means about twice as much now.
+- Cars that do not drive all four wheels are left alone, and the mod says so.
+- **Fixed: the rear slide feel cut out in deep drifts.** It looked at the forward speed only; now at the whole speed.
+- The log says what the wheels had, when the game changes it, and how fast each tyre spins under full gas.
+- Not tried in the game yet.
+
+## 0.31.0 – front drive per car, drift and launch
+
+- **New: Front drive in this car** (Handling page). How much of the drive goes to the front wheels, 0 to 100%, for this car only.
+  Stock again when you get out. A car whose handling other cars share is left alone.
+- **New page: Drift & launch.**
+- **Rear slide** and **Gear shifts**, felt in the wheel (both on at 50%): a tug toward the countersteer when the rear steps out
+  and one back when it grips; a thump on every gear, and a grind when a gear does not go in.
+- **Handbrake by pull** (off by default): the handbrake brakes by how far you pull it.
+- **Line lock, Two-step and Slow motion** (off by default): buttons that work while held. Set them on the Controls page.
+- Backfires are not in: no name for the game's own backfire effect was found, and the mod does not guess one.
+- None of this has been tried in the game yet.
+
+## 0.30.1 – rain stays on jaxe
+
+- **Fixed: rain faded in and out about every 8 seconds.** jaxe's Dynamic Weather Fix (on by default) ends a slow weather change
+  unless it is asked to stay. The mod did not ask; now it does.
+- That same fix lets go of any kept weather after 15 to 120 seconds. The mod looks every second and puts the rain back at once,
+  before the sky has changed. Over a weather a script keeps, it still blends.
+- The log says what the game kept and was blending to when the rain was let go.
+
+## 0.30.0 – 3D tyre smoke
+
+- **New: tyre smoke with volume**, Handling page, off by default. Off, Light, Normal or Thick, and a brightness.
+- Smoke comes from the game's own tyre data: how far each tyre slides or spins, on tarmac, touching the ground.
+- Drawn with plain DirectX 12 in jaxe's FSR step, so it is not tied to NVIDIA. It needs FSR as the upscaler in the launcher.
+- Nothing is drawn, and FSR's call is passed on untouched, while it is off or 14 seconds after the last smoke.
+- The log says when it connects, the first picture with smoke, what it costs the graphics card, and why it is not drawn.
+- Not tried in the game or on a real graphics card yet. The game's own tyre smoke is still there too, other cars do not push
+  the smoke, and FSR is not told how the smoke moves, so it may smear a little.
+
+## 0.29.2 – rain works on this game
+
+- **Fixed: "rain is not available in this game version".** The mod believed the game had at most 128 weather types and gave up
+  above that. It has 168 (counted in the running game by Kerosene).
+- **Rain is picked by the game's own names**: drizzle, rain or heavy rain (AM_Drizzle, AM_Rain, AM_HeavyRain). The plain RAIN is
+  swapped by the game for another type, which the mod would have taken for a script changing the weather, every 8 seconds.
+- The mod asks the game which weather it keeps and which it blends to before it puts rain back, and before it hands the
+  weather back. A weather a script set meanwhile is left alone.
+- The log says what the wet road did: the game's own road and puddle wetness before and after. When rain is refused, it says
+  how many weathers the game counted.
+
+## 0.29.1 – paddles work in the H-shifter modes
+
+- **Fixed: the paddles did nothing in manual while an H-shifter mode was on.** Pulls were thrown away in both H modes, so a
+  shifter with five gears could not get an 8-gear car past 5th. Now whichever was moved last picks the gear: a paddle pull
+  takes over from the gear the car is in, and moving the shifter takes it back. The paddles never need the clutch.
+- **Both paddles together no longer drop the car into neutral** when an H-shifter mode is on: it keeps its gear and the
+  paddles shift.
+- **It says when no clutch pedal is set up**, on screen and in the log, when "H-shifter with clutch" is picked or refuses a
+  gear.
+- With the lever in R, the first paddle pull goes to first.
+- The log names every shift ("shift up pulled: 5 to 6 of 8") and who picks the gear.
+
+## 0.29.0 – controls page, dashboards, weather, flat tyres
+
+- **Controls page rebuilt** as one grid of every control in groups, each set up on its own, lit while pressed, with every held
+  button on any device named below. It replaces the Controls list and the Car buttons page; the directions moved to Devices.
+- **Setup waits longer**: 30 seconds for one button, 20 in a guided run. A pedal is done when it is back up, a steering end when
+  it is held still. The page stays open during setup.
+- **Fixed: the button that started a setup (usually A) could not be bound**, since it was already held when the step began. It
+  counts again once let go, and letting it go is no longer taken for the press.
+- **Skipping keeps the old button.**
+- **Input kept from the game**: everything during setup; the buttons, the mouse and the camera while the menu is open (driving
+  and walking go on). It ends by itself if the mod stops answering.
+- **Six dashboards** and six colour sets, drawn by the mod itself with smooth edges and glow, in a window of their own.
+- **Headlights and blinkers call the game directly** (they were controller taps). New: hazards, folding roof, cabin light,
+  nitrous (the game's own nitrous action). Blinkers cancel after the turn.
+- **Weather control**: rain through the game's weather, picked by the rain amounts in its own weather table (its
+  rain function does nothing in this build, by VISE's analysis); a held wet road.
+- **Flat tyres and bare rims in the force feedback**; forces rest on the car's roof.
+- **Cheats**, off by default: drift tyres, nitrous in any car; by switch, wheel button or code.
+- Lock, power and traction loss moved to the new Handling page, with the weather and cheats.
+- Removed: the bundled hotkeys and paddles setups (each is set on its own now), the controller-tap route for the lights.
+
+## 0.27.24 – works beside mods that hook the same spots
+
+- **Force feedback works again with jaxe v2026.12.23.3.** That jaxe hooks the same game function the mod uses for
+  its once-a-frame update (`PLAYER_PED_ID`). The mod stood down, so it read nothing from the car and force feedback
+  had nothing to work with. That hook only reads, so it now goes in front of the other mod's and hands every call on
+  to it: both run, and nothing the game or the other mod sees changes.
+- **The rule for every hook:** a hook that only reads passes the call on (the frame update, the camera call, XInput).
+  A hook that changes something (raw steering, the gearbox, the game's actions, the pad writer) checks the game's
+  bytes first and stands down if anything else is there.
+- **The log names who was there:** the other mod's file when its code is in one, or says it is not sure (code on a
+  page outside every module).
+- Car camera fix from 0.27.19 (as 0.27.23).
+- Code comments: version history taken out (it lives here), empty "Research" menu header removed.
 
 ## 0.27.22 – H-shifter commit on clutch release
 
@@ -444,7 +632,7 @@
 - **Menu: every tab reachable.** Seven tabs ran off the right edge of the menu, so FFB tuning (where Frame smoothing
   is) and the pages after it could be off screen. Tabs now get smaller when they do not fit, and the strip scrolls so
   the page you are on always shows, with < and > when there are more to a side.
-- **Menu: full tips.** The help under the selected row had room for three lines and long tips were cut. Now five
+- **Menu: full tips.** The help under the selected row had room for three lines and long tips were cut. Now six
   lines, in slightly smaller type for the longest ones.
 
 ## 0.22.1

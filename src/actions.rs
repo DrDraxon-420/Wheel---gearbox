@@ -1,4 +1,4 @@
-//! The wheel's controller, as the game's own actions (0.27.0). The wheel still makes a controller state (`mapper::
+//! The wheel's controller, as the game's own actions. The wheel still makes a controller state (`mapper::
 //! build_pad`: its buttons, hat, pedals and sticks as set up), but it no longer reaches the game as an XInput pad:
 //! each controller input presses the game actions a real pad's input drives, straight in the game's action values.
 //! That works on every loader (vodka, larp and jaxe alike: none of them has to ask XInput for a pad), next to a real
@@ -13,14 +13,15 @@ use crate::pad::Pad;
 use crate::profile::{ActionButton, Profile};
 
 /// How a car button acts: a game action's value (the horn: the game reads it there), or a press in the game's own
-/// controller (0.27.7: the game takes most car functions only from its controller). `hold_ms` 0 is a tap (a short
-/// press, however long the rim button is held); more is a hold of at least that long.
+/// controller, held at least `hold_ms`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Press {
     Action,
     Pad { bit: u16, hold_ms: u32 },
-    /// A vehicle native toggled on each press (0.27.9; bits of `native::tick::car`, kept as plain numbers here).
+    /// Run by the game side on each press (`native::carfx::button` bits, or the radio and ignition's).
     Native(u32),
+    /// Watched by the device loop itself (slow motion: one press on, the next off).
+    Switch,
 }
 
 /// A car button the page offers: its id (the game's action id, or 0x1000 up for a controller press), what the log
@@ -44,10 +45,15 @@ const fn pad(id: u16, name: &'static str, label: &'static str, help: &'static st
     GameAction { id, name, label, help, press: Press::Pad { bit, hold_ms } }
 }
 
-/// How long a tap holds the controller button.
-pub const TAP_MS: u64 = 120;
+const fn switch(id: u16, name: &'static str, label: &'static str, help: &'static str) -> GameAction {
+    GameAction { id, name, label, help, press: Press::Switch }
+}
 
-// Keep these separate from the existing window and beam bits.
+pub const SLOW_ID: u16 = 0x2032;
+
+/// The game's nitrous action (truekeys' table: INPUT_VEH_CAR_BOOST).
+pub const NITROUS_ID: u16 = 0x129;
+// bits 8 to 13; 0 to 7 are `native::carfx::button`'s
 pub const IGNITION_ID: u16 = 0x2010;
 pub const RADIO_TOGGLE_ID: u16 = 0x2011;
 pub const RADIO_PREV_ID: u16 = 0x2012;
@@ -60,32 +66,40 @@ pub const RADIO_PREV: u32 = 1 << 10;
 pub const RADIO_NEXT: u32 = 1 << 11;
 pub const RADIO_VOLUME_DOWN: u32 = 1 << 12;
 pub const RADIO_VOLUME_UP: u32 = 1 << 13;
+/// The change camera button: `native::input` takes it out before the car's functions get the rest.
+pub const CAMERA_ID: u16 = 0x2033;
+pub const CAMERA: u32 = 1 << 14;
 pub const VOLUME_MASK: u32 = RADIO_VOLUME_DOWN | RADIO_VOLUME_UP;
 pub const CABIN_MASK: u32 = IGNITION | RADIO_TOGGLE | RADIO_PREV | RADIO_NEXT | VOLUME_MASK;
 
-/// The car buttons (0.27.7: the few that matter; everything else stays on the rim's controller buttons).
+/// The car buttons. The bits of the natives are `native::carfx::button`'s, and the ones above.
 pub const LIST: &[GameAction] = &[
     act(0x0b1, "VEH_HORN", "Horn", "The horn, as long as the button is held."),
-    // 0.27.10: lights and indicators as the controller's taps (tested: the game's own toggles, its own state)
-    pad(0x1001, "pad B tap", "Headlights", "A tap of the controller's B in a car: the game's headlight switch.", 0x2000, 0),
-    native(0x2002, "SET_VEHICLE_FULLBEAM", "High beam", "The high beam on, then off (the game's native).", 16),
-    pad(0x1002, "pad D-pad left tap", "Indicator left", "A tap of the controller's D-pad left in a car.", 0x0004, 0),
-    pad(0x1003, "pad D-pad right tap", "Indicator right", "A tap of the controller's D-pad right in a car.", 0x0008, 0),
-    native(0x2005, "ROLL_DOWN_WINDOW", "Front windows", "The two front windows down, then up (the game's native).", 4),
-    native(RADIO_TOGGLE_ID, "RADIO_TOGGLE", "Radio on / off", "Toggle the actual vehicle radio; restore its last station.", RADIO_TOGGLE),
-    native(RADIO_PREV_ID, "RADIO_PREVIOUS", "Radio previous station", "Select the previous available radio station, with wraparound.", RADIO_PREV),
-    native(RADIO_NEXT_ID, "RADIO_NEXT", "Radio next station", "Select the next available radio station, with wraparound.", RADIO_NEXT),
-    native(RADIO_VOLUME_DOWN_ID, "RADIO_VOLUME_DOWN", "Radio volume down", "Lower the game media/radio setting by one step (10%).", RADIO_VOLUME_DOWN),
-    native(RADIO_VOLUME_UP_ID, "RADIO_VOLUME_UP", "Radio volume up", "Raise the game media/radio setting by one step (10%).", RADIO_VOLUME_UP),
-    native(IGNITION_ID, "IGNITION", "Ignition button", "Start or stop the engine. Enable Ignition above. At rest: brake to start, or clutch in manual.", IGNITION),
-    pad(0x1004, "pad D-pad left hold", "Radio / car menu", "The controller's D-pad left held (at least 0.7 s) in a car: the radio and car menu.", 0x0004, 700),
+    act(NITROUS_ID, "VEH_CAR_BOOST", "Nitrous", "Fires the nitrous while held, on a car that has it. The rim's or controller's left stick click still does horn and nitrous together, as in the game."),
+    native(0x1001, "SET_VEHICLE_LIGHTS", "Headlights", "The headlights on or off.", 1),
+    native(0x2002, "SET_VEHICLE_FULLBEAM", "High beam", "The high beam on, then off.", 16),
+    native(0x1002, "INDICATOR_LEFT", "Blinker left", "The left blinker. Goes off by itself after the turn (Display page), or on another press.", 2),
+    native(0x1003, "INDICATOR_RIGHT", "Blinker right", "The right blinker. Goes off by itself after the turn (Display page), or on another press.", 8),
+    native(0x2020, "HAZARDS", "Hazards", "Both blinkers together.", 32),
+    native(0x2021, "CONVERTIBLE_ROOF", "Roof", "Folds the roof down or up, on a car that has one that folds.", 64),
+    native(0x2005, "ROLL_DOWN_WINDOW", "Windows", "The two front windows down, then up.", 4),
+    native(0x2022, "SET_VEHICLE_INTERIORLIGHT", "Cabin light", "The light inside the car.", 128),
+    native(IGNITION_ID, "IGNITION", "Ignition", "Starts or stops the engine, with Ignition button on (Gearbox page). At rest: brake to start, or clutch in manual.", IGNITION),
+    native(RADIO_TOGGLE_ID, "RADIO_TOGGLE", "Radio on / off", "The car's radio on or off, back on its last station.", RADIO_TOGGLE),
+    native(RADIO_PREV_ID, "RADIO_PREVIOUS", "Station back", "The previous radio station, round to the last after the first.", RADIO_PREV),
+    native(RADIO_NEXT_ID, "RADIO_NEXT", "Station next", "The next radio station, round to the first after the last.", RADIO_NEXT),
+    native(RADIO_VOLUME_DOWN_ID, "RADIO_VOLUME_DOWN", "Volume down", "The game's radio volume down a step (10%).", RADIO_VOLUME_DOWN),
+    native(RADIO_VOLUME_UP_ID, "RADIO_VOLUME_UP", "Volume up", "The game's radio volume up a step (10%).", RADIO_VOLUME_UP),
+    native(CAMERA_ID, "CHANGE_CAMERA", "Change camera", "The next camera, in a car: normal, drift camera, first person, and round again.", CAMERA),
+    switch(SLOW_ID, "SLOW_MOTION", "Slow motion", "Slow motion, in a car: one press on, the next press off. Switch it on first: Drift & handbrake page."),
+    pad(0x1004, "pad D-pad left hold", "Radio menu", "The controller's D-pad left held (at least 0.7 s): the radio and car menu.", 0x0004, 700),
 ];
 
 pub fn by_id(id: u16) -> Option<&'static GameAction> {
     LIST.iter().find(|x| x.id == id)
 }
 
-/// The controller presses the held car buttons make now (taps last [`TAP_MS`], holds at least their time).
+/// The controller presses the held car buttons make now (at least their time).
 #[derive(Debug, Default)]
 pub struct Presets {
     down_at: Vec<(u16, std::time::Instant)>,
@@ -106,7 +120,7 @@ impl Presets {
             let Some(GameAction { press: Press::Pad { bit, hold_ms }, .. }) = by_id(id) else { return false };
             let ms = now.saturating_duration_since(at).as_millis() as u64;
             let still = held.contains(&id);
-            let on = if *hold_ms == 0 { ms < TAP_MS } else { ms < u64::from(*hold_ms) || still };
+            let on = ms < u64::from(*hold_ms) || still;
             if on {
                 bits |= bit;
             }
@@ -248,6 +262,9 @@ pub const LOOK_UD: u16 = 0x007;
 /// camera (their real values, not ours).
 pub const WATCH: [u16; 8] = [VEH_ACCELERATE, VEH_BRAKE, VEH_MOVE_LR, VEH_HANDBRAKE, MOVE_LR, MOVE_UD, LOOK_LR, LOOK_UD];
 
+/// Of those, the ones that still work with the menu open.
+pub const DRIVE_AND_WALK: [u16; 6] = [VEH_ACCELERATE, VEH_BRAKE, VEH_MOVE_LR, VEH_HANDBRAKE, MOVE_LR, MOVE_UD];
+
 /// XInput button bits and the actions each presses.
 const BUTTONS: [(u16, &[(u16, f32)]); 14] = [
     (0x0001, groups::UP),
@@ -304,6 +321,10 @@ pub fn from_pad(pad: &Pad, mode: Mode) -> Vec<(u16, f32)> {
         if pad.buttons & 0x0200 != 0 {
             add(&[(0x0a3, 1.0)], 1.0);
         }
+        // the left stick's click: the horn, and nitrous where the car has it
+        if pad.buttons & 0x0040 != 0 {
+            add(&[(0x0b1, 1.0), (NITROUS_ID, 1.0)], 1.0);
+        }
         // B: the headlights (VEH_HEADLIGHT_NEXT, "the pad's B tap" in truekeys' notes)
         if pad.buttons & 0x2000 != 0 {
             add(&[(0x353, 1.0)], 1.0);
@@ -356,7 +377,8 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), LIST.len(), "listed twice");
-        assert!(LIST.len() < crate::tune::VISIBLE, "the page must not scroll");
+        let used = LIST.iter().filter_map(|x| if let Press::Native(b) = x.press { Some(b) } else { None });
+        assert!(used.clone().all(|b| b.count_ones() == 1) && used.clone().fold(0, |a, b| a | b).count_ones() == used.count() as u32, "a bit each");
     }
 
     #[test]
@@ -386,8 +408,7 @@ mod tests {
         let ms = |n: u64| t + Duration::from_millis(n);
         let mut p = Presets::default();
         assert_eq!(p.bits(&[0x2005], ms(0)), 0, "a native is no controller press");
-        assert_eq!(p.bits(&[0x1001], ms(0)), 0x2000, "the lights: a tap of B");
-        assert_eq!(p.bits(&[0x1001], ms(500)), 0, "however long it is held");
+        assert_eq!(p.bits(&[0x1001], ms(0)), 0, "nor are the lights any more");
         // the radio: held at least 0.7 s even for a quick press, longer while held
         let mut p = Presets::default();
         assert_eq!(p.bits(&[0x1004], ms(0)), 0x0004);
