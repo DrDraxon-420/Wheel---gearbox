@@ -115,7 +115,7 @@ mod tests {
 
     #[test]
     fn a_row_has_a_cell_for_every_column_whatever_is_missing() {
-        let car = Car { at: [1.0, 2.0, 3.0], heading: 0.5, yaw: f32::NAN, forward: 10.0, side: -2.0 };
+        let car = Car { at: [1.0, 2.0, 3.0], heading: 0.5, yaw: f32::NAN, forward: 10.0, side: -2.0, ..Car::default() };
         let mut r = Row { who: "you", along: 12.0, car: &car, front: 0.1, hands: Hands::default(), gear: 2, rpm: 3000, recorded: None };
         let columns = HEADER.split(',').count();
         assert_eq!(text(5, None, &r).split(',').count(), columns);

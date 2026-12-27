@@ -44,7 +44,7 @@ instructions (+0x14, +0x1b, +0x31). Every read checks the part's owner (+0x8, lo
 Per wheel object: +0x8 drive share, +0x14 spin (rad/s), +0xa0 contact count (0 = in the air), +0xb60 sideways slip
 (sideways over forward speed), +0xb64 forward slip, +0xb90/+0xb94 the contact patch's sideways and forward speed
 (m/s), +0x1160 the car, +0x1188 the wheel itself, +0x1198 flags (0x10 driven), +0x1290 radius (m), +0x12bc steering
-angle (radians, positive LEFT; the inner wheel turns more), mount position about +0x990 (x) and +0x994 (y).
+angle (radians, positive LEFT, see 0.44.1 under Tandem partner; the inner wheel turns more), mount position about +0x990 (x) and +0x994 (y).
 
 Also from DriveLab (0.17.1): the car's model is the u32 at (vehicle object +0x20) + 0x68, a Jenkins one-at-a-time
 hash of the lower-case model name (`src/cars.rs` names 181 of them from DriveLab's spec files); the per-car settings
@@ -95,8 +95,8 @@ readings and one reading ahead, and the force goes to the wheel up to 125 times 
 Every frame the game writes its own steering for the player's car into the car's requested inputs, through the same
 function the mod's steering goes through (game+0x5299ca0); that value (countersteering on its own while you slide)
 won about half the time. The mod hooks the function: the game's own steering for your car is zeroed while the wheel
-drives it directly, and the wheel's value rides in one write per frame (learnt by return address). The log's `assist
-gap` line counts it; `flicker check` counts glitches.
+drives it directly, and the wheel's value rides in one write per frame (learnt by return address; the log names it once). The counters of this (`assist gap`, `slide steering`, `flicker check`) went in
+0.50.0: 0 dips in slides and the last step takes it all; the wheel's own reading jumps are in the `health` line.
 
 ## Gradual clutch
 
@@ -122,7 +122,7 @@ air) counts for one second more. The tests are a rim with weight on six kinds of
 `native/last_step.rs`, 0.38.0; since 0.42.0 always on with Raw steering, no switch (he: "it felt better"). game+0x5135ca0 (first bytes `41 57 41 56 41 55 41 54`) turns a car's steering into front
 wheel angles: rcx = the car's wheel part (slot 50, owner at +8), xmm1 = steering (-1..1, left positive), xmm3 = what the game's steering
 help adds, fifth argument = who steers (0 nobody, 1 and 2 a driver, 3 the game sets the angle). It runs for every car, several times
-a frame. The hook only touches the player's car, only in 1 and
+a frame. The hook only touches parts listed in `CARS` (the player's car; the second place is the tandem partner's since 0.42.0), only in 1 and
 2, only with a value under 100 ms old, and sets xmm1 to the wheel and xmm3 to 0. The device thread writes the value itself. Raw
 steering keeps running underneath and takes over when this stands aside. After it the game still limits how fast road wheels turn (10
 rad/s) and gives each its own angle. Auto-drive: the words at +0x9c and +0xa8 in the input part go from not 0 to 0.
@@ -191,7 +191,7 @@ deg/s capped 0.1 Nm; collision ×1, acceleration 75 m/s², jerk log 3.3 to 5.3, 
 - **Cleaner menu**, understandable at a glance: a short Force feedback page (on/off, model, reverse, wheelbase torque,
   strength, full-force acceleration, this car, and four quick sliders: road feel, damping, surface, collision); the
   detail on its own "FFB tuning" page; only the chosen model's settings shown; a one-line summary at the top
-  ("V3 · 3.9 Nm · 15 m/s²"); Steering page hides what does not apply (sensitivity and ranges under 1:1).
+  ("V3 · 3.9 Nm · 15 m/s²"); Steering page hides what does not apply (the ranges under 1:1).
 - **Steering range:** car default 630 degrees (the user found 540-720 the sweet spot; 900 too much range, the game
   wants quicker input). A per-car range override under "This car". The range mode already maps any car's lock to
   the set rim range (no per-car tuning needed); 1:1 is the per-car alternative.
@@ -199,12 +199,10 @@ deg/s capped 0.1 Nm; collision ×1, acceleration 75 m/s², jerk log 3.3 to 5.3, 
   grip (the SDK's `_0xA95E2621` material has friction +0x50, rolling friction +0x60, a tyre profile +0x1C), so the
   wheel object or its tyre data likely points at the current material. Then ikt-style per-surface texture and his
   loose-surface settings (strength 1.0, fade end 2.25).
-- Watch: the centre check still counts 3-5 swings a second at speed (not felt on the R3; check on stronger bases).
 - **Liveliness at speed (Comet S2):** first ask the user to restore damping cap 0.10 and rack friction 0.20 (they had
   0.05 / 0.05 in the 0.21.0 log). If still lively: optional "damping at speed" (more viscous damping above a set
   speed), our own addition, off by default. ikt's V3 has no speed term; his V2 damper went the other way (max standing,
-  min at speed). The Comet's tyre curve peaks at ~5.5 deg against the Elegy's ~16.5: its rack builds ~3x faster.
-- **Log gap:** the "force feedback settings" line only prints for the previous model; log the V3 settings too.
+  min at speed). The Comet's tyre curve peaks at ~5.5 deg against the Elegy's ~16.5: its rack builds ~3x faster. (The 16.5 was a wrong reading, see 0.53.1: the Elegy's is about 6.)
 
 ## 0.21.2 done
 - Delay fill (game cornering stiffness × front load × steering since the last game reading, near centre) and scrub
@@ -357,28 +355,206 @@ deg/s capped 0.1 Nm; collision ×1, acceleration 75 m/s², jerk log 3.3 to 5.3, 
   `veh_exhaust_backfire` in the asset `core`, started on the bone `exhaust`. Not tried by us; it may have no sound.
 - **To check in game**, each is logged: "wheel feel so far ...", "handbrake: follows the lever", "slow motion: on".
 
-## Shelved: clutch kick, boost and anti-lag (0.34.0 to 0.36.0, not in this source)
+## Shelved: clutch kick, imitated boost and anti-lag (0.34.0 to 0.36.0, not in this source; the real pressure came back in 0.45.0, see Turbo pressure)
 - **Why**: DrDraxon dropped them on 2026-12-26 after five test runs. In the end it is only added power, which his trainer does too. The source
   went back to 0.33.0. The code and its own notes are in the 0.36.0 source zip (`src/kick.rs`, `src/boost.rs`, `src/native/kick.rs`,
   `src/native/boost.rs`).
 - **Revs**: within 0.1 s of the clutch coming back the game drops the revs to about what the road speed gives (7170 to 2229 in 5th). The spin of
   the engine never reaches the tyres, so a real clutch kick is not possible this way, and holding revs up with the clutch in is pointless.
-- **Turbo pressure**: none found in VISE's docs or in the car data the mod reads (live memory was not searched). The boost was the mod's own number.
+- **Turbo pressure**: none found in VISE's docs or in the car data the mod reads (live memory was not searched). Found since by wheel-bridge (2026-12-27): engine object +0x44, see "Other mods, second look". The boost was the mod's own number.
 - **Power native** (SET_VEHICLE_CHEAT_POWER_INCREASE): can be changed every game update, the car follows it. Rear tyres in 5th, +100% for about a
   second: +13 to +15 m/s. In 3rd with +200%: at the rev limiter in 0.2 s.
 - **Rear grip** (wheel +0xB00, ground grip): the game puts its own back about once a frame; written from the gearbox hook (about 120 a second)
   ours was there 3 of 4 times, at about 0.1 ms an update with plain writes. 80% less grip alone gave only +5 to +7 m/s at the rear tyres.
   +0xB00 also falls slowly for all wheels on a wetter road.
 
-## Drift score (0.37.0)
-Rules, plain and tested: `src/score.rs`. Game side: `src/native/score.rs`, from the tick; only reads. Screen: `overlay::live`, a line of its own beside the messages.
-This is the public version: a feature still being tested lives in the test version's source, not here.
+## Other mods, second look (2026-12-27, read only, nothing run by us; facts, our own code)
+Sources: github.com/maruyamajin/wheel-bridge at 5f8866d (GPL-3.0-or-later, needs ViceHook, tested by its author on VODKA), github.com/LoronsoDev/gta6-vise-mods at 84b6147 (MIT, needs VISE). Credit them if any of this is used.
+- **Engine object** (ours: part 18 +0xF0, same +0x34 / +0x70 / +0x74): throttle +0x30, torque N m +0x3C, boost gauge -1..1 +0x44 (in every car, only a turbo makes torque with it: over 1.02 of the rated torque without nitro = turbo), temperature +0x68,
+  rated torque +0x78, nitro's extra power +0xBC, rev limit factor +0xD0. Part 18: nitro left +0xA4, tank +0xD0, fuel +0xD4. Their `docs/research/CAR-OBJECT.md`, seven cars. Whether a written boost would stay is not known.
+- **Weight in a slide**: `src/TrueSteer.h` `tailOut` (rear slip against front slip) and `SlideShare` (0.10 s in, 0.45 s out). Ours: `ffb3.rs`, `understeer` cannot tell a slide from the front washing wide. Data: slip over 1.5 x 6.5 deg in 578 of 593 of his slide readings, front Fy about 5,000 N.
+  An own way: in the tail-out case let the fade end at a higher minimum, keep the game's own tyre force as it is.
+- **Boost, second look (2026-12-27)**: no code of theirs writes +0x44. Torque over rated at full gas: 0.55 on an empty gauge, 1.39 on a full one (Elegy with turbo). Engine +0xBC is what SET_VEHICLE_CHEAT_POWER_INCREASE ends up in
+  (VISE `docs/re-deep/vehicle-physics-controls-1.0.2.1.md`): nitro and our power number are the same lever. No turbo strength field seen in their engine bytes, turbo car against non-turbo. Our `carmap.rs` `drivetrain()` already reads 0x98 bytes of this object.
+  Not known: does a written +0x44 stay, does torque follow it, does the Sultan have a turbo.
+- **His drifts, partner-data.csv** (229 and 593 readings with 10+ deg of slide): median body slide 44 and 29 deg, front wheels 10 and 13 deg of countersteer, front axle's travel 29 deg further out, so front slip is about 29 deg nearly all the time: the tyres always push out,
+  the same size wherever he turns. Worked out on 3.9 Nm, full at 18: 0.18 / 0.26 Nm at 35%, 0.36 / 0.52 at 70%, plus friction 0.20 and damping 0.10 on a quick swing in (friction is only let go when the rim moves the way the force pushes).
+- **Their pull on the same readings** (rough copy: full tyre load and grip factors assumed, their default strengths): about 0 where he holds the wheel, 0.55 to 0.87 Nm 10 deg further in at Counter-steer 35%; at 85% 0.6 or more in both places. Their damper (50% of the wheel's own) comes on top.
+  If more is wanted later: a lower force while the rim turns in with the tail out (idea, not tried, may shake).
+- **Suspension and load (2026-12-27, his two partner-data.csv)**: in slides the low load band at 100% is 0.08 / 0.11 Nm (median), same sign as the rack, and is not cut by Minimum strength; the mid band is 0.02 Nm. Front share of the load 40 to 55%,
+  follows braking and gas (correlation -0.6 to -0.8 with acceleration); the tyre force already follows the front load (0.55 to 0.7). Idea, not written: rack x (front load / its resting value) as weight transfer, `+0x2c4` travel speed per wheel as knocks, no steady left-right load.
+  wheel-bridge: `src/SuspFeel.h` (one wheel over 0.4 m/s faster than the other = kick to its side, both over 0.25 = thump), `SimFeel.h` `Transfer` (from the change in speed, off by default). Shakes are fixed bursts: landing 10 Hz 0.28 s, nitro 20 Hz 0.24 s.
+- **Hands**: `src/DriverPose.h` (`armTo`, `holdRim`, `Paddles`, `Feet`, fingers): one hand at a time lets go and takes hold again; both open when the wheel spins by itself. Could go on top of `hands.rs`.
+- **Natives** (gta6-vise-mods): SET_VEHICLE_BRAKE_LIGHTS 0x50DA6AD7E0691AF6 (car, bool, every frame while wanted). GPS route: _HAS_ROUTE_IN_GPS_SLOT 0xA62271C0366ECBA9, _GET_POINTS_COUNT 0x5A9D873E78161EBA, _GET_POINT 0xD60E129B40A3CD50; the slot number is not
+  checked by the game, only pass slots set in the mask at [game+0x7BC7E88]+0xC; the junction flags are in the slot's own data (their AutoIndicators.cpp).
+
+## Turbo pressure (0.45.0 to 0.49.0; 0.48.0 ran in game 2026-12-27, 0.49.0 not)
+- Engine object: dynamics part (slot 18) +0xF0 -> engine (`carmap::engine_of`, owner link and range checked, 4 times a second). Read plainly in the gearbox hook, at the entry of the player's gearbox update
+  (`native/turbo.rs`; every read again checks the part's owner and engine pointer): +0x30 throttle, +0x34 rad/s, +0x3C torque, +0x44 gauge -1..1, +0x78 rated torque, +0x80 revs at its peak, +0xBC extra power. Offsets from wheel-bridge's CAR-OBJECT.md.
+- In game (0.46.0, 0.48.0): the game steps on from the written gauge, by 0.04 to 0.05 an update, and never puts its own back. Over 1.0 it does not keep: 1.5 written, 1.0 read. So more than full pressure can only be added power.
+- Rules in `turbo.rs` (pure), as of 0.49.0. Anti-lag keeps a level of its own; +0x44 is written whenever the game's is lower, never over 1. Full gas (95%), clutch out: up by 8 a second x revs over those of the torque peak (0.25 to 1), from 0;
+  the game does 4 to 5 at good revs, next to nothing at 1000 rpm. Clutch in and gas over 30%: up by 4 a second x revs, to 0.6 x gas. Everything else, half gas included: down by 1 over the bleed-off time (1 to 30 s, 6). Under 0.02 the game has it back.
+- Turbo yes: torque over 1.02 x rated, gauge over 0.1, +0xBC at 0, three updates in a row. Turbo no: 60 updates at full gas, gauge over 0.8, revs 0.7 to 1.15 of the peak, never over.
+- Added boost: psi / 14.5 x gauge (0..1) x gas, in steps of 1%, added to the menu's power in `tick::power` (SET_VEHICLE_CHEAT_POWER_INCREASE, 4.0 at most together). `power_of` (the partner's copy) gives the menu's part only.
+- 1 bar at gauge 1 is an assumption (wheel-bridge's too); nothing in the game says psi.
+- Landings, nitrous (`jolts.rs`, called in input.rs after either force model): fronts' contact share 0 for 0.12 s, falling over 1.5 m/s, both down within 0.3 s; `landing_feel.active()` while it plays. Nitrous: IS_NITROUS_ACTIVE, asked every tick only while the setting is on.
+
+## Kerbs, water and weight transfer (0.46.0; ran in game 2026-12-27, he is happy with it)
+- **Water per tyre**: wheel +0x139c (u32) = the name of what it stands in, `joaat("Puddle")` 0x600D74FE is a rain puddle, 0xCADD9676 "water"; +0x13d8 (f32) = metres of open water. From kipavy's `docs/research/research-weather-water-detach.md`,
+  who saw both in the running game (VODKA, 2026-12-16: fronts first in rain puddles, 0.04 to 2.2 m in the sea). Same wheel object as ours (+0x128, +0x13c, +0xbbc agree). A puddle has no depth there; a 64x64 puddle map round the player
+  (game+0x84DB974, 15 m) has one, but which way it lies is not proven, so it is not used. On jaxe the name comes up too (his 0.46.0 log, 4 puddles), and the ground grip +0xB00 stays the same in a puddle (0.98 before and in it).
+- **Travel speed** (`road_feel::Travel`): time since the last CHANGE of +0x2c4, not since the last look. Up to 0.45.0 a frame's movement (25 to 40 ms) was divided by 8 ms and anything over 3 m/s dropped: kerbs were lost. Only the unused v3_suspension took it.
+  0 with the tyre on the ground is a torn reading. Over 6.5 m/s the game has put the wheel somewhere.
+- **Kerbs and bumps**: speed up minus its 0.25 s average (the body). Left against right over 0.35 m/s: 0.6 Nm per m/s, 1.2 at most, toward the side that hits. Both over 0.30: 0.5 Nm per m/s, 0.8 at most, one way and back. Holds 50 ms, gone at 130.
+  Thresholds from wheel-bridge's drives (fronts differ by 0.3 m/s in 97% of normal driving, 1.5 to 2 at kerbs). The Nm are our choice, to be tuned from his log.
+- **Landing**: `jolts::Landing::settling()` is true from the first wheel down to the end of the thump; knocks are left out then (counted in the log). With Landings at 0 it never is, and the knock takes the landing.
+- **Water in the wheel**: drag 0.5 for a puddle, up to 1 at 0.3 m; tug 1.2 Nm x (right - left) from 20 m/s, 30% of it left after half a second, 0% in a slide; ripples 0.3 Nm. Our choice too.
+- **Weight transfer** (`road_feel::Nose`, in `ffb3.rs` on the rack only): 1 + 2.5 x (front share / its share at steady speed - 1), 0.5 to 1.6. In a slide the part over 1 is taken out. Why 2.5: in his partner-data.csv the share is 0.90 of steady on the gas,
+  1.16 on the brake, 0.93 to 0.98 in the middle of his slides. The old left-right setting (v3_load_low, Body roll) is gone since 0.50.0.
+
+## Tandem partner and drift score (0.37.0 the first step, 0.37.1 its own driver and car, 2026-12-26; 0.37.1 ran in game once)
+**0.55.0, steering help (not run in game)**: `Redrive::step` is new. His recording gives angle (capped near 34 deg), course, turning, speed, pedals, handbrake, gear; his `front` is NOT used any more.
+- His data, 12,000 csv rows of Elegy, Coquette, Sultan, the game's tyre rule: side slip = speed across / max(rim, road speed); slip along = (rim - road) / road; force = grip x load along the two together, full from 6 to 7.5 deg on, no drop after it
+  (grip 0.94 / 1.02 / 1.14). In the all-wheel cars the front rims spin along with the rear ones, so the same push across needs 25 deg and more. Turning weight about 3 m2 x mass, twice a textbook car.
+- Steering: push the fronts must give (to hold against the rears + for the turning that is missing), turned into a slip angle by that rule and the front rims' spin, on top of where the front axle goes. `carmap` wheels are read every update while the mod drives.
+- Two tables, `REAR_DRIVE` and `ALL_WHEELS` (from 3% front drive). Searched on fitted models, tools and models in `partner-tuning/` in the project folder (not in the source, he wants code tests only and tests the driving himself).
+- Gear: his, from standing one by one up to it, a lower one when the revs fall under a fifth to half of the top ones (`gearbox::partner_revs`, top from xmm3 of the gearbox update). Clutch of the recording from about 80% of the recorded speed on.
+- The brake goes off before a wheel locks. Inside of the line without the angle it points where it goes instead of further in.
+- `unstuck::WEDGED`: under 1 m in 2.5 s of backing up = wedged: one try, then put back 10 m further on, and the game's driver does not take over for that.
+- Log: "partner's steering help: ...", "partner's slides: the game's own help wanted to add ..." (`last_step::help_report`, xmm3 of the last steering step, over 15 deg of slide). Open: does the game's own help run for a car with a driver of the game's.
+- Weak spot in the models: his 475 m Elegy lap, the corner about 57 m in, where he is at 74 deg himself.
+
+**Stuck beside the line (0.44.4 in game, 2026-12-27)**: both laps it hit something near x -6672.5, y 2607, 705 m into his 743 m lap, 2.9 and 3.1 m inside his line, where 3 m was allowed (`Freedom` open 2, vary 1). Lap 1 it glanced off, lap 2 it stood on full gas 4 m off the line. Whole run: 0.65 m off in the middle, 2.9 m at 95%.
+**0.44.5** (not run in game): `Freedom` 0.5 and 0.5 on a lap. Simulated: half as far off in the middle (1.2 to 0.8 m), hardly less at the far end (95%: 4.2 to 4.0 m, that is the car sliding, not the allowance), no more drifts lost. A stronger pull to the line gave nothing.
+`src/unstuck.rs`: under 1 m/s for 1.2 s (2.5 s before it has rolled): backs up 5, 8, 11 m, nose to the line beside where it got stuck, handbrake, then steers to a point of the line 5 m ahead, then `Hands::Back`. After three tries `gave_up`, put back on the route.
+Reverse: gas input under 0, as `mapper::direct_write` does for his own car; gear 0, so the limits stay the game's; the engine's gas is NOT put in by the mod then. The foot brake is not used at walking pace: it backs a standing car up. In the csv who = partner_free, ask_gas under 0, gear -1.
+
+**The start line of a lap (0.44.3 in game, 2026-12-27)**: `Recorder::finish` sets the speed of the points before the first one as fast as the end to the end's speed; heading, slide, gas, clutch stay those of the pulling away. Slide jumps from 29 to 0 deg over the seam.
+Lap 1: `front = sure * recorded + axle(v, slide, yaw) + correction`, with sure = 0 the correction is held to 1.3 peaks (8.5 deg): the first row (2.7 m/s, slide -18, yaw -35 deg/s) gives -0.36, exactly what was asked. What began the turn is not in the file.
+**The cure, 0.44.4** (in game 2026-12-27: works, never lost, 100% on the recording): `Recorder` goes on past the start (`round`), compares each new point with the first pass beside it (`beside`: 2 m/s, 10 deg, 3 m, same gear) and ends at the best place, after 150 m at most or 15 m away from the first pass. The lap is cut there, what is left between the two is spread over the last 30 m, and what came before is `Route.run_up` (own open path with 80 m of the lap behind it). The partner drives `run_up` once, then the lap; in the csv `along` is negative until then. Stopped right at the start: no second pass, so it slows down to how it began.
+`Redrive`: under 8 m/s the front wheels point to where the line goes; from 5 to 9 m wide, not coming back, off the gas and down to 80% (4 to 7 m and 65% cost 6 to 9 of 120 simulated drifts, this none). Game's driver when lost: 10 m/s at most while over 4 m off.
+On a made-up lap with a drifted start line the simulated car does show the fault (lost 20 to 28 m into lap 2, 12 m wide, as in game): 1 of 32 with the old recording, 32 of 32 with the new.
+The simulated car can NOT judge his real route: it loses it in nearly every try, with or without a cure, where the game's car does it within 2.6 m. Fit it to partner-data.csv first.
+
+**0.44.3, in your gear** (ran in game 2026-12-27, the gear is held):
+- `How.gear` (1 = first, 0 unknown; neutral keeps the one before) and `How.clutch` (0..1 pressed, the bite as the share it holds back). `Redrive` asks for the gear from 60% of the recorded speed on, until 35%; slower, the automatic picks.
+- `gearbox::partner_gear` / `partner_limit`: both limits on the gear for the length of the partner's gearbox update, never reverse, inside the game's own limits, put back on return. Clutch: drive state 3 or 4 after the
+  update, the game's own back at the next one's entry; `DRIVE_SAVED` has one place for your car and one for the partner's.
+- Past 45 degrees (`DEEP`) half of the rest. Over 24 sets of recordings: 1299 of 1440 tries without, 1337 with it; a hard stop at 45 degrees gave 1330.
+- Taking over again: under 30 degrees recorded over the next 20 m, or 2.5 s on the line.
+- `native/trace.rs`: `partner-data.csv` in the mod's folder. who = you (recording), partner (the mod drives), partner_back, partner_game (the game's driver; gear and rpm are the last seen). Radians, m/s, N; heading, yaw, front, rec_slide and rec_* positive left,
+  side positive right. The front angle of the partner is up to 0.1 s old, ask_left x lock is what went in. Use it to fit the simulated car to the game's: tyre force over slip and load, and torque per gear.
+
+**Why the partner still loses the deepest slides (0.44.2 in game, 2026-12-27; not proven)**:
+- "wheel feel so far: N shift thumps" stays the same through all three of his recordings: one gear, manual. The partner's gearbox is the game's automatic, with its own shift time and torque cut.
+- To hold it in a gear: in `gearbox::update_entered_body` the partner's branch sets the gas only; the limits +0xD8 / +0xDC on the wanted gear for the length of the update, as manual does for your car.
+- Experiment: `tandem-sim/redrive-gears-experiment-0.44.2.rs` (exp_box: gears; exp_rejoin: taking over at any point), a copy of `src/redrive.rs`, not part of the source. Its automatic (shift points, 0.25 s cut) is a guess.
+  One gear too low is worse than one too high. Steering at 4 rad/s instead of 8 changes little, at 2 it fails.
+
+**Why the partner spun (0.44.1 in game, 2026-12-27), fixed in 0.44.2 (not run in game)**:
+- His front wheels in slides over 25 degrees: median 44 degrees off the front axle's direction, countersteer about 0 (78 motion lines, six logs). `Redrive::step` adds that as `recorded`, then limits the correction to `most = 1.3 * kind.peak` (8.5 degrees at a grip peak of 6.5). Around 44 degrees the front tyre is past its peak, so 8.5 degrees change nothing.
+- Fix in 0.44.2: `most = CORRECT * kind.peak + (sure * recorded).abs()` (CORRECT = 1.3); gains as they are. In the search 237 to 498 of 504; in the kept test 19 to 112 of 120, weakest at 10% front drive (10 of 15). A fixed 4.0 x peak gives 493 there; dropping his scrub (clamping `recorded`) makes it worse, so keep it.
+- Tyres: `Route.drift_tyres` (`None` before 0.44.2 = the menu's switch decides). Read twice a second while recording by `carmap::reduced_grip`: part slot 12, +0xFC bit 0x20, owner checked at +8. It sees
+  any mod's drift mode, not only ours. 20% less grip than recorded: 20 of 42 before, 39 with the fix; 30% less: 12 of 42 even with it.
+- `Path::front_agrees` is no test of the sign: a driver who hardly countersteers gives 0.35 to 0.6 with the right sign. The turn check while driving is the real one.
+- The experiment (a recording driver who holds the wheels short, tests exp_slip and exp_fix): `tandem-sim/redrive-spin-experiment-0.44.1.rs`, a copy of `src/redrive.rs`, not part of the source.
+
+**0.44.1, left and right** (ran in game 2026-12-27, the partner is steered by the mod):
+- +0x12bc was taken as positive right; nothing had ever checked it (the lock meter takes the size only). His log: 0.4 left through the last step, 135 of 135 calls in mode 1, wheels at "-26.8" after our minus sign, so
+  +26.8 in the game: 67 degrees of lock, as his own car measures (62 to 70). The last step is the same function for every car and left positive on his own car, so the car did go left and the reading was wrong.
+- `carmap::angle_left`: the sign is measured with the lock on your own car (applied steering against angle), left positive until then; the "steering lock" line says which. `Wheels.front` in native/tandem.rs is left positive now.
+- `Route.front_left`: missing in files of 0.42.0 to 0.44.0, whose `how.front` is swapped; `right_way_round` turns it at loading (the file stays as it is). `front_agrees` = share of points where the front wheels point where the front axle goes, in the log.
+- `reins::Turns`: rolling at 3 to 15 m/s under 6 degrees of slide, wheels over 0.1 rad: 0.4 s in a row the same way as the yaw = right; 0.7 s the other way = the game's driver for the rest. `reins::Stop`: speed over the first press of the brake.
+- Known in game now: the last step runs for a car with the game's driver in mode 1; the gas arrives (0.00 off). Not known: brake, handbrake, whether it holds the slides.
+- Simulation: slides of 44 degrees (his recording's average) as well as 32: 75 of 75 each.
+- Not recorded: the clutch. Gas pressed while he held the clutch is gas for the partner too.
+
+**0.42.0, driving like the recording** (first run in game 2026-12-27, see 0.44.1):
+- `src/redrive.rs`: the recording's inputs as they were, plus corrections. Front wheels: where the front axle goes + what the recording had on top of that + the
+  missing turning. Gas: the recorded, + missing angle, speed and turning. Brake: the recorded, + too much speed. Handbrake: where the recording had it unless the angle is
+  there already, and a pull of up to 0.5 s when a slide should have begun and did not. Gains for a front share of 0, 0.10 and 0.24 (searched in the simulation), mixed between.
+  Pulling away: the recorded slide comes in with the speed (nothing under half of it). Under 2 m/s no brake (it would reverse) and at least 40% gas.
+- Freedom: open route 0.5 m uncorrected; lap 2 m uncorrected and a line that wanders 1 m, speed by 2%. Lost: over 100 degrees, or 12 m off.
+- `native/reins.rs`: the ways in. Steering `last_step::set(1, ..)`; gas at the gearbox's update (`gearbox::set_partner`, xmm1); all four by SET_VEHICLE_CONTROL_INPUT_FLOAT each tick,
+  with every other write of the four inputs into that car's component zeroed in the raw steering hook (`steer::PARTNER_COMP`). Everything ends by itself 100 to 250 ms after the last tick.
+  Checks: steering 40% left for 1.3 s during the count (front wheels' angle; gives the lock), once more for 0.45 s while it rolls; the handbrake at the first pull of
+  0.25 s or more (rear tyres' speed). After a run the inputs are zeroed for 120 ms.
+- The game's driver keeps getting orders (a driver without one brakes), 8 m/s faster than recorded while the mod drives, so nothing of his brakes.
+- Recorded per point (every 2 m since 0.42.0, `how` in drift-route.json): heading, turning, front wheels' angle (left positive), gas, brake, the most handbrake since the last point. Pedals from
+  the wheel (`tick::CTRL`) with direct inputs, else the game's input values. Clutch and gears since 0.44.3 (see above).
+- Simulation (a textbook car, `cargo test it_drives -- --nocapture`): five front shares by fifteen conditions (grip -8 to +6%, power -20 to +30%, one to three updates late, 25 to 60 updates a
+  second, loose, 90 and 105% speed, from standing), all 75 through; mostly 0.5 to 2 m off and 3 to 10 degrees off. The game's car is not that car.
+- The aim for the game's driver: speed²/16 + 0.3 s + 2 m, 10 to 45 m, from the ORDERED speed, less in bends (2.5 m of corner cut at most).
+- Not known in game: which mode the last step gets for a car with the game's driver, whether brake and handbrake arrive, whether the gains fit the game's tyres. The log has a line for each.
+
+**The code.** Rules, plain and tested: `src/score.rs` (points), `src/tandem.rs` (route, checkpoints, where to drive next), `src/redrive.rs`. Game side: `src/native/tandem.rs`, from the tick, through natives and, for the partner's controls, the mod's hooks; no writes into game memory. Menu: page "Score & partner"
+(`tune.rs`, a new row kind `Button`, `Action::Tandem`). Screen: `overlay::live`, two lines of their own beside the messages.
 - **Score**: 100 points a second at the full angle and 45 mph. Runs from 10 to 75 degrees over 7 m/s while a rear tyre slides sideways at 1.2 m/s
   or more; lives through 1.2 s of gap. Lost past 100 degrees, or when 3 m/s go in one update at over 30 m/s² (tyres manage about 12). Game time, so slow
   motion does not pay more. The front share is the larger of the wheels' (+0x8) and half the handling's number, so rain does not move the target
   (a Sultan's wheels read 24% dry, 10% wet; the handling stays 0.48); fronts at 0 count as rear drive whatever the number says, unless the game drives them (0.42.0).
-- **Front drive read as 0% (0.41.0, in game; since 0.42.0 a 0 on driven fronts is not believed and read again)**: wheels' +0x8 gave 0 for the fronts of a parked Sultan with the engine off, once; 24% on another day. The driven flags
+- **Route**: a point every 2 m (4 before 0.42.0) with speed and slide; closes into a lap within 10 m of the start going the same way after 150 m; ends after 5 s standing.
+  A lap's pulling-away speeds are raised to the speed it came round at. Saved by the device thread as `drift-route.json` in the mod's folder.
+- **Partner, "Copy of your car" off**: the car you got out of last (60 m), else the nearest that no script holds (25 m). Driver: who sits in it, else the nearest walking person that is
+  not a mission's, not shop staff (IS_PED_USING_ANY_SCENARIO), not dead. Both are held with SET_ENTITY_AS_MISSION_ENTITY, looked after four times a second (the
+  script it was taken in may end), and given back with SET_ENTITY_AS_NO_LONGER_NEEDED (a pointer to a 16-byte aligned handle, which the game zeroes).
+- **Run on jaxe (0.37.1, 2026-12-26)**: making works. Thread block through the loader's helper (slot 29), car token 45309, person token 43802, car there in 0.1 s, person in 0.3 s, 175 parts all on, both deleted at the first try. Whether they can be seen is not proven: no log line for it.
+- **Made driver and copied car (0.37.1)**: plain part `src/make.rs`, game side `src/native/make.rs`, steps in `native/tandem.rs` (`Making`, `further`, `seat`, `dress`, `clear`).
+  From VISE (MIT): `docs/re-deep/entity-lifecycle-1.0.2.1.md` 2 and 3, `core/include/vise/script_task_tokens.hpp`, `plugins/vise-menu/src/title_tls_decode.hpp`, `scarlett_runtime.cpp`,
+  `garage_menu.cpp`. It says 390 people and cars in 6 minutes, none failed.
+  - Calls: _CREATE_PED_OUTFIT_VARIANT 0x84FAC91ED5FE7B56 and _CREATE_VEHICLE_FROM_SETUP_ASYNC 0xE964952958DEF7B3, 14 cells each, the last the token: the place of the result's
+    type (person 0x50C400F33D4A0D55, car 0xB160382E3F59FF92) in the list of the script that runs now. There is no check in the game: a wrong one crashes it. So it is looked up in
+    that list (about 46,000, 4096 an update), checked again where it was found right before the call, and without it nothing is called.
+  - Way to the list: thread array gs:[0x58], the game's slot, block +0x1478 = script, its vtable +0x20 names the program, program +0x144 count and +0x148 ranges of 24 bytes
+    (module, 0, first, end), module +0x30 records of 0x88 bytes, hash at +0x10. The slot: _tls_index +0x06E08B2C, or a loader's helper called at +0x0381A1EC (VODKA, Tequila, larp
+    rewrite it). What jaxe does there is not known: the log says "the game's thread block is in slot N", or the 9 bytes it found. A script whose list lacks the type is passed over;
+    after 15 s it gives up. VISE then lends the script another program's list by writing into the game: not done here.
+  - The answer is a task: status u8 +0x12 (5 done), error +0x20, the new handle +0x28. Held with +0x0381A110 (4 cells, task) and let go with +0x0205D410 (4 cells, 0), both checked by
+    their first bytes. The game moves it: found again through block +0x1470 heap, +0x1610 slots, +0x161C slot size, index (handle >> 4) & 0xFFFFFF. A task that is no longer wanted is
+    still asked after until it is done, and what comes out is removed.
+  - People arrive hidden: SET_ENTITY_VISIBLE and SET_ENTITY_ALPHA 255. Driver: cs_lc_racer_01 to 06 (Kerosene's list, MIT; looks not seen); else someone from the street.
+  - Looks: GET_MOD_ITEMS_ON_VEHICLE 0xA94B764BC661FD57 (about 140, paint and engine parts too), REMOVE 0xBAF45734DD937C4E and ADD 0xF8D9720AB9633C40, 8 an update from 0.4 s after the
+    car is there, read again 1.5 s later, three rounds at most; then the dirt. Plate and damage are not copied.
+  - Removing: DELETE_PED, then DELETE_VEHICLE once nobody sits in it (pointer to an aligned handle, SET_ENTITY_AS_MISSION_ENTITY first). With you or anyone in it the copy is left to the game.
+- **Driving**: TASK_VEHICLE_DRIVE_STRAIGHT_TO_POINT every 300 ms, at the recorded speed (how far ahead: see 0.42.0 above), braking at 4 m/s² for slower places ahead.
+  Standing: TASK_VEHICLE_TEMP_ACTION 27 every 1.5 s, since a driver without an order brakes harder and harder. Put down 12 m or more from your car with
+  SET_ENTITY_COORDS_NO_OFFSET and SET_ENTITY_HEADING (radians, 0 is +y), 0.3 m up. Waits when you are over 200 m away, until 80 m. Put back when it stands
+  6 s or is 35 m off, three times at most.
+- **Stuck at 14 mph (0.41.0, in game; aim changed in 0.42.0)**: with the point 0.9 s of its own speed ahead (6 m at least) the driver settles where it can stop for a point 6 m away, 13 to 14 mph on
+  five legs of 70 m, whatever speed is ordered. VISE's 10 m/s had the point 1 s ahead of the TARGET's speed. The point's distance must come from the ordered speed.
+- **Front drive read as 0% (0.41.0, in game; since 0.42.0 a 0 on driven fronts is not believed and read again)**: wheels' +0x8 gave 0 for the fronts of a parked Sultan with the engine off, once; 24% on another day and on the copy. The driven flags
   (+0x1198, 0x10) said yes for all four at that moment.
+- **Tests**: `native/tandem.rs` has a small stand-in for the game (its natives, people, cars), so the whole run is tested on Linux. `mod parts` holds what is read from
+  a car's memory; the tests put their own in its place.
+
+**What was found before it was written:**
+Source of the calls: VISE's docs for 1.0.2.1 (MIT), `docs/re-deep/vehicles-driving-traffic`, `ped-flags-anims-tasks`, `entity-lifecycle`. "Seen" = its authors ran it in game.
+- **Drive orders**: TASK_VEHICLE_DRIVE_TO_COORD 0x9A6288581D5D55D0 at 0x044C9120 (ped, vehicle, vec3, speed m/s, mode 0, an unused cell, flags,
+  stop range, straight-line distance). TASK_VEHICLE_DRIVE_STRAIGHT_TO_POINT 0x69A0F5D6F7600D04 at 0x044C9390 (ped, vehicle, vec3, speed, 2.0, 0,
+  false): seen, given again every 300 ms it followed a point round a 15 m circle at 10 m/s, 1.2 m behind. TASK_VEHICLE_TEMP_ACTION
+  0x4CC61ED63BD62311 at 0x044CA420 with 27 brakes to a stop: seen. Traffic's flags are 0x104083 (stops for cars, people, lights): leave out 0x80 for lights.
+- **Driver**: SET_DRIVER_ABILITY 0xFBD03A3C4E6A0057 at 0x04BD6770, SET_DRIVER_RACING_MODIFIER 0xF15B4D68212A50A5 at 0x04BD6890 (ped, float), not
+  seen in use. A seated driver without an order brakes harder and harder: always keep one on.
+- **Reduce grip** (Drift tyres) takes any vehicle, so it works on a partner's car too.
+- **Making a driver or a car**: async calls (_CREATE_PED_OUTFIT_VARIANT, _CREATE_VEHICLE_FROM_SETUP_ASYNC) need a type token of the running
+  script. A wrong token crashes the game. SET_PED_INTO_VEHICLE 0x61E3F9C208A4F29D at 0x04BF8EA0 seats at once. Do not park and reuse entities (crashed 3 of 3).
+  DELETE_VEHICLE crashes on cars the game made unless SET_ENTITY_AS_MISSION_ENTITY came first. GET_VEHICLE_STEERING_ANGLE crashes on a car with no driver.
+- **Our inputs into another car**: SET_VEHICLE_CONTROL_INPUT_FLOAT takes any vehicle. VISE's notes disagree: once only with the override on, later without it
+  while a ped sat at the wheel. The game's driver will write its own inputs beside ours, as it did for the player's car (the last one wins, about half the
+  time), so the raw steering hook (game+0x5299ca0) should carry them: a second component next to PLAYER_COMP, and the gas, brake and handbrake keys.
+  That also acts in the same frame, which matters (below).
+- **Reading the partner**: `traffic.rs` lists nearby cars (place, heading, speed); `carmap::wheels`, `drivetrain` and `handling` take any vehicle object.
+- **Simulation** (`tandem-sim/`, a textbook car, not the game's physics; five bends of 22 to 60 m, about 36 mph). Driver: front wheels to where the
+  front axle is going plus a turn-rate correction, gas by missing angle and speed, a handbrake pull to start each slide. Tuned per car, 25 updates a
+  second, one late, 40 runs each: rear drive 40/40 at a wanted 35 degrees; 10% front 38 to 40; 24% front (Sultan as measured) 26 to 40; a true 48% front 0/40.
+  Angle held in runs that mostly finished: rear drive 31 to 35 (lock 42) and 34 to 49 (lock 75); 10% front 30 to 45; 24% front 22 to 29 at either lock.
+  One tuning across cars of other weight, power and grip: 14, 49 and 32 of 60 (0, 10, 24% front). Two updates late: 4, 18, 14 of 60. 18 a second: 1, 24, 20.
+- **Slides in his logs** (the 5-second motion lines, 10 to 75 degrees, over 7 m/s): rear drive 87 readings, all-wheel drive 82. Average angle and mph: Futo 23 at 36,
+  Cypher 36 at 33, Gauntlet 24 at 34, Elegy 42 at 24, Sultan 29 at 43. Few readings, mixed settings and extra power: a first look, not proof.
+- **Score**: angle over the car's target (40 rear drive, 38 at 10% front, 34 at 24%) times speed up to 45 mph, while the rear tyres slip. Front share from the wheels (+0x8), not
+  the handling's number, which reads twice as high. Read once per car: +0x8 also moves in rain and with the handbrake.
+- **Other race mods**: ViceCircuit (routes, checkpoints, a ghost), Fair Races (caps the game's racers), VISE Street Scene (street races; its source was not read,
+  GitHub was not connected). GTA VI has no script drawing, so checkpoints would be map blips and our overlay.
 
 ## Cabin steering wheel and the driver's hands (looked into 2026-12-26; the wheel written in 0.40.0, ran on jaxe the same day: works, the arms cross on big turns; the hands in 0.43.0: next section)
 - **What 0.40.0 does** (`native/cabin_wheel.rs`): the call at game+0x3d00ca0 goes through a thunk; for the player's car (rcx = its vehicle
@@ -433,6 +609,13 @@ Read from other mods for facts; write our own code and credit them. Addresses ar
 - Ours replaces the "Steering" write, so curve, speed factor and smoothing are already behind us. What is left is the assist offset: the input table takes last step's off and +0x5135ca0 adds this step's back, so only its change gets through. Fits the assist gap in his logs: 0.022 average, 0.047 worst block, 17,966 readings.
 - Theirs: at +0x5135ca0, modes 1 and 2 only, player's car only, value under 100 ms old, xmm1 = the wheel, xmm3 = 0. Mode 3 is the game's own direct setting: leave alone. The game's own auto-drive also goes through here: stand aside (kipavy does).
 - **Delay.** Ours: device thread (120/s) to the frame tick to the next game write. Theirs: device loop (250/s) straight to the last step. Cheap half of it: let the device thread publish `steer::WHEEL` itself. Not measured; log the age of the value when it is used, before and after.
+- **A car he is not driving** (for the tandem partner; read from kipavy's disassembly notes, nobody has steered a second car this way, not run by us):
+  - +0x5135ca0 runs for every car, not only the player's (`research-phase2.md` line 154, A4 from line 120). rcx is the car's component 0x32; the vehicle object is `[rcx+8] & ~0xF`, its handle at +0x9C (`research-gearbox-link.md` 1c). To go the other way: component 0x32 of the handle, as our car map does.
+  - Mode (u32 at entry rsp+0x28): 0 rolls free, 1 and 2 driven, 3 set by script. Which one a car with the game's driver has is written nowhere: both mods only count the player's car. Log it.
+  - Two ways in: cars with a simulation object (`[comp+0xC0]`, made when the car has wheels) through +0x51332f0; cars without one through +0x518d3c0. Nothing says when a far car loses it, or that the function is skipped. The prediction runs call it too, so more than once a frame.
+  - Gas, brake and handbrake: both mods only press the player's own controller (kipavy: triggers; WheelFFB: `lib.rs` 354 to 436, its pad structure), so no use for a second car.
+  - Every car's update (+0x518c6f0) fills steering, throttle (0xEA0151DC) and brake (0x0E83633C) from that car's own input table (component 0x0C). The table adds its sources, so our input lands on top of the game driver's; the last step replaces it.
+  - Throttle at its end is xmm1 of the gearbox update (that car's own gearbox in rcx). No such place found for the brake or the handbrake. kipavy guesses 0x72510704 is the handbrake; the name's hash is 0x281E61A5, the one we use, so that guess is probably wrong. 0xCF46BC1A is `RearSteering`.
 - Written since: steering at the last step (0.38.0), the ease-in and the runaway check (0.39.0), the wheel in the car (0.40.0), the gradual clutch (0.41.0). Each has its own section above. The bullets here describe ours as it was in 0.33.0 to 0.37.1.
 - **Lock check**: his measured locks (69.3 of 75.1, 40.7 of 43.5 degrees) are the average of both fronts; the inner wheel turns more (kipavy: 0.690 and 0.524 rad at a 39.5 degree lock), so they are not a sign of the speed factor.
 - **Force feedback.** kipavy: device spring (setting + speed x setting, keeps at least 40%), aligning torque from the front slip angle with a fixed 7 degree peak, at most 17% of full force, tyres read every 50 ms, impacts every 4 ms, loop 4 ms. WheelFFB: wheel position x speed x suspension load, slide angle on top, rate limited, 250/s. Ours: tyre side forces (+0xB40) and each car's own peak.
@@ -449,13 +632,104 @@ Read from other mods for facts; write our own code and credit them. Addresses ar
 - **Line lock** (SET_VEHICLE_BURNOUT) and **two-step** (clutch held in, gas cut at set revs): never tried in game. Not wanted.
 - Action ids 0x2030 and 0x2031 were theirs: do not reuse them, or an old profile's button would do something else.
 
-## Cameras (0.44.0; ran in game 2026-12-27; the button fixed in 0.44.1, works)
-- `drive_cam.rs` is the thinking (tested, no game): `look` = angle from the nose, minus the slide times a share, plus yaw rate times 0.25 s (at most 12 degrees); nothing below 4 m/s, fades out from 75 to 110 degrees of slide. At most 55 degrees. All easing goes by time, not by frames.
+## Cameras (0.44.0; ran in game 2026-12-27; the button fixed in 0.44.1, not run)
+- `drive_cam.rs` is the thinking (tested, no game): `look` = angle from the nose, minus the slide times a share, plus yaw rate times 0.25 s (at most 12 degrees); nothing below 4 m/s, fades out from 75 to 110 degrees of slide. Outside at most 55 degrees, head at most 32. All easing goes by time, not by frames.
 - `native/camera.rs`: call game+0x7C5EE1 to game+0xB69900. The game's update runs first, then our heading goes in. Object: +0xD8 pointer to the heading, +0xE8 pointer to the answer (heading, pitch, 0, 0), +0xF0 the same again, +0x80 heading spring (+0x10 its goal). Only the heading is written, five places, all looked at first. Heading = atan2(-x, y), radians. The set of places as in WheelFFB; jaxe writes the same ones to hold the camera, except the first pointer's.
 - We redirect the call and pass jaxe's hook by while following, so jaxe's F8 mode does not stop it. WheelFFB hooks the function's start: with both mods in, both write.
-- `native/first_person.rs`: call game+0x420C5A1 to game+0xFBCF70, camera in the caller's rsi (`hook::prepare_call_with_rsi`), not used: the call is only where the view is read and switched. Stands aside when another mod has that call (fp-drivecam, WheelFFB).
+- `native/first_person.rs`: call game+0x420C5A1 to game+0xFBCF70, camera in the caller's rsi (`hook::prepare_call_with_rsi`): right, forward, up, position at +0x20 to +0x50, zoom +0x1b20. Stands aside when another mod has that call (fp-drivecam, WheelFFB).
 - That call runs in first person only (his logs: none in 9 minutes from outside). So since 0.44.1 the view is read and switched from the outside camera's update too (`first_person::from_outside`, first thing in `camera::auto_center`).
-- Normal play = the pointers at game+0x98C14E8 and game+0x99FECE8 are the same (fp-drivecam). Only that source: the 30 s log line counts it.
+- Normal play = the pointers at game+0x98C14E8 and game+0x99FECE8 are the same (fp-drivecam). Only that source.
 - View object: accessor game+0x5073C20 (jaxe and WheelFFB; fp-drivecam's newest has another address, 0x5047900, not used), +0x98 = view, 2 = first person, +0xD4 = 1 while the game wants back into it. Written once per press, on the camera's thread.
 - jaxe reports a first person it did not start as native and leaves it alone; one it holds (V or F10) it writes back every time. A V tap (SendInput) makes it let go; done once, 0.4 s after the press, only when the program runs from a folder with jaxe in its name.
 - Tests under Wine need a clean environment here (`env -i PATH=/usr/bin:/bin HOME=... wine64 <test exe>`), else Wine dies with "free(): invalid pointer".
+
+## The public version (0.56.0-public, a separate source)
+- The same code as the test version 0.56.0. The difference (`0.56.0-public.patch`): the version name, "(experimental)" on the partner's header in the Drifting page, one help text and a test for them, and README, CHANGELOG and TEST-RESULTS written for players.
+- Nothing is taken out any more: Head movement went in on 2026-12-27 ("in FPV its nice"), the partner and route recording as an experiment.
+- To leave the partner out again: `0.54.0-public.patch` has a one-word switch (`tandem::PARTNER`, `partner_rows()`). Head movement cut out: the same patch.
+- README and CHANGELOG go out to players: only what they get, compared with the last version they had.
+
+## Cleanup in 0.48.0 (what went, so nobody looks for it)
+- **Old force model** out of ffb.rs (`Model`, `Tuning`, `Curve`, `Mix`, `SnapStats`, `mass_factor`): last in 0.47.0. ffb.rs now has only the readings, the forces and `FfbDriver`. The one model is `ffb3::ModelV3`; its suspension kick is gone too (0 since profile v15, no menu line).
+- **32 settings** gone, 140 to 108: auto_vehicle_detect, show_messages, ffb_centering, ffb_curve, ffb_curve_amount, ffb_antideadzone, ffb_smoothing, ffb_rate_limit, ffb_lead, ffb_roll, ffb_suspension, ffb_game_tyres, manual_reverse_on_brake, manual_auto_clutch, steer_lock_override, ffb_model, ffb_cornering, ffb_slide, ffb_damper, ffb_damper_min, ffb_bumps, ffb_buildup, ffb_load, ffb_slip_feel, ffb_mass, v3_suspension, v3_suspension_time, clutch_to_left_shoulder, clutch_only_in_manual, steering_gain, steer_ranges, partner_drift_tyres. Unknown names in a file are ignored, so older files load; going back to an older DLL gives these their defaults.
+- **Profile v19**: `steer_ranges` false (Full rim) becomes the three ranges at wheel_rotation / Sensitivity (above 100% only), per-car ranges 0. `Profile::range` and `mapper::steer_at` are the one place for the range and the lock.
+- **Steering through the pad** (Direct inputs off, or not up yet): input.rs sets `lx` from the same steering as the direct path. Not run in game.
+- `ModelV3::take_interval` is the measured time between readings.
+- Readings nobody used are gone from `Telemetry` / `Tyres`: engine, pitch, roll, spin, bump, load. (Pitch is still in `tick::TELEM[5]` for the partner.)
+- FfbDriver still makes spring, damper and vibration effects although the model sends 0 for the first two: left alone, some wheels may count on the effects being there.
+- Brake via pad only stays: ask OnePunchDoge.
+- To find dead code: copy the source, make every `pub mod` in lib.rs a `mod`, drop the bin, `cargo check --lib --target x86_64-pc-windows-msvc`. What is left in that list (haptic, sdl, wizard, pad: 9 warnings) is for wheel-setup.exe.
+- **Wine in a cloud container** (Ubuntu 24.04): install wine64 and gcc-mingw-w64-x86-64; `/usr/lib/wine/wine64` aborts with "free(): invalid pointer" unless started with a small environment: `env -i HOME=/root PATH=/usr/bin:/bin LANG=C.UTF-8 WINEPREFIX=/tmp/wine /usr/lib/wine/wine64 <test exe>`.
+
+## Second cleanup in 0.50.0 (after his 0.48.0 drive with Road feel and Body roll at 0: "It feels better if not the same")
+- **Five settings gone**, with the left-right load bands in `ffb3.rs`: v3_load_mid (Road feel), v3_load_low (Body roll), v3_load_high (Quick detail), v3_load_low_hz10, v3_load_high_hz. No new profile version: unknown names are ignored. The rack, Weight transfer and
+  smoothing are untouched: 0.49.0's model with the bands at 0 against this one, 1.6 million steps with his settings and the defaults, the same to the bit.
+- **Log lines gone with their counters**, and what they had answered: game actions (always 0 reads: jaxe takes the wheel through the game's controller), game controller runs, car camera calls (the mod lets it follow), assist gap / slide steering (0 dips) / flicker check, centre check,
+  direction check (`DirCheck`, +0.01 to +0.15 = "unclear" on a wheel whose direction is right), drift camera "a frame later" (0.00 degrees off), first person counts, gradual clutch 30 s line ("0 of N still as set": the game puts its own back before its next update, and it works all the same in his words; the line per release stays), load part and stand-in in the IKT line, direct: / motion: every 2 and 5 s,
+  ground materials, suspension data, water names and passages, `VICTORY_MANUAL_LOG`.
+- **Stays on purpose**: health, cost, settings, road feel, weight transfer, wheel feel, force safety, watchdog, the force direction test after a steering setup, `detect:`, the partner's lines and partner-data.csv, every once-a-run line that says a fix is in.
+- `carmap::wheels` reads each wheel object once (0x12c0 bytes, 0x13dc for the fronts) instead of in eleven pieces; `decode_wheel` takes those bytes. Gearbox and engine are looked up together, 4 times a second. GET_VEHICLE_STEERING_ANGLE is only asked while the lock is not
+  measured (`measured_lock_deg`), and again after a lock change. `GripMeter` stops at its peak.
+- **Lighter countersteering**: no new setting. Minimum strength (v3_fade_min; he has 70%, and his fronts reached it in six of seven log windows) is what is left with the front tyres past their peak; Weight transfer stops at half, which he already reaches at 100%.
+- Known and not read any more: material number +0x128 (low byte), ground grip +0xb00 (only checked), suspension module 0xC746F5ED (array at +8, 0xF0 each: damping +0x8 / +0xC, limits +0x8C / +0x90).
+
+## The menu's names in 0.51.0
+
+- Only labels, pages and texts changed. The settings file and the log's settings line keep their names (`ffb_water` is Puddles, `wet_road` is Ground wetness, `v3_fade_min` is Weight left in a slide,
+  `v3_full_lat10` is Cornering for full force, `handbrake_pull` is Gradual handbrake). Older parts of these notes, CHANGELOG and STATUS.md use the old names: the table is in CHANGELOG, 0.51.0.
+- `tune::pages()`: a label is used once in the whole menu; `applies` (dimmed rows) goes by the label. Page numbers: `CONTROLS_PAGE` 0, `DEVICES_PAGE` 1, `DISPLAY_PAGE` 13. A page name wider than "Road & car effects" is cut off in the sidebar.
+- A slider's value has room for about 12 characters ("+400% (x5.0)"); longer runs into the bar.
+- Tests that hold it: `every_setting_the_menu_had_is_still_in_it`, `a_page_named_in_a_text_is_in_the_menu` (also the messages over the game), `the_texts_are_short_and_for_a_player`,
+  `puddles_felt_in_the_wheel_and_wet_ground_cannot_be_mixed_up`.
+- **Pictures of every page** without the game: `MENU_OUT=<folder> cargo test menu_pictures -- --ignored` on Windows or under Wine (another font there, so the widths are not exact). Writes .ppm.
+
+## Colour themes (0.52.0)
+
+- `src/theme.rs` holds all of it: `THEMES` (names in `tune::THEMES`, same order) and `DASH_COLOURS`. **New ones go last**: the settings file keeps the number. An older DLL
+  that meets a number it does not know takes its own last one (Blade), and "as menu" for the gauge.
+- `Theme::pages` are the menu pages' own accents, repeated down the sidebar; page 0's is the name block too. Empty: one accent everywhere. White text sits on page 0's, so not a pale one.
+- On the gauge: `accent` is the gear and the upper revs, `on` the lower revs and the gas, `warn` the redline, brake, sliding tyres and warnings. Keep `warn` well apart from both
+  (that is why Christmas's accent is gold, not red). Dashboard palettes 7, 8 and 9 are the Christmas themes' own (Christmas, Candy cane, North Pole; 0.54.0).
+- `theme::lights()`: the Christmas themes, whose sidebar dots stay bright. `overlay::knob_on()`: a dark knob on a nearly white switch.
+- The tests in theme.rs hold readable text, a warning apart from the other colours, and Christmas themes that differ at a glance.
+- Pictures in a theme: `MENU_THEME=<number>` with `menu_pictures`.
+- Ideas shown to him 2026-12-27, not in the source: New Year, Race day, Panda, Amber (color-ideas.png). Their numbers: color-ideas.txt in the project folder.
+
+## Grip peaks kept per car (0.53.0)
+
+- `src/grip.rs`: `Readings` (the file `wheel-gearbox-grip.json`: model hash, name, degrees) and `EaseIn` (how a reading comes into the force). The reading itself is still `carmap::GripMeter`.
+  In the public version too: nothing in it belongs to the partner.
+- A remembered reading (`fresh` false) is used from the first step and the meter still runs; one read this session is final, as before. Two sessions can differ by a degree (5.5 and 6.5 for the
+  same Sultan): the meter counts in whole degrees, so that is one step, not two different cars.
+- `V3Tuning::fade_share` is how much of the fade counts. The peak itself cannot be eased in from infinity: deep in a slide the whole fade would come in a few tenths of a second.
+- `carmap::cars_entered` tells `EaseIn` a new car from a new reading; both run on the device thread, so they cannot disagree.
+- Saved on a thread of its own, to a second file that is then renamed over the first. Not in the profile: every save there overwrites its .bak, and this one happens without the player doing anything.
+- The steering lock is still measured anew every session. With ranges (his setting) it only touches Parked weight; with 1:1 steering the ratio moves by about 6% when it is measured (his Sultan: 75.1 in the handling, 70.3 measured). Not changed: nobody asked.
+- Why: his 0.51.0 log, drove off at 188 s, reading at 249 s, "understeer factor down to 1.00" in the windows before and 0.70 after. "it felt funny during driving for a hot second then settled out". That this was it is a guess.
+
+## The grip reading in 0.53.1
+
+- `GripMeter::find` needs the three degrees below the peak and the two above it read (30 readings each). Before, 5 degrees anywhere were enough: with 5 to 15 skipped it gave 16.5 (his Elegy, 0.51.0 log).
+  Replayed over his three partner-data.csv from hundreds of starting points: 93 of the 95 readings above 8 degrees had such a gap below them. With the check: 5.5 to 8.5.
+- `on_the_curve`: only the road (`WheelObj::rough` false). Not provable from the recordings (they do not hold the ground); it fits the two logs with 3.5 (clutch kicks on grip 0.60 to 0.76) and
+  9.5 (slid onto grip 0.50 to 0.68 four seconds before).
+- His tyres so far: every car between 5.5 and 7.5. After the peak the curve is flat and rises slightly (0.94 at 6 degrees, 0.97 at 30), so "95% of the highest" sits on its shoulder: a degree of scatter is normal.
+- The partner's correction is limited by the same number (`CORRECT` x peak): with 16.5 it had 21 degrees instead of about 8 in the 0.51.0 Elegy log.
+
+## Sim steering (0.56.0, `src/trail.rs`, used in `ffb3.rs` where the rack is worked out; not run in game)
+
+- His ask: "can we try to copy assetto corsa? that one felt the best and im not against forza or AB2". And about the old force in a drift: "what is that light in the wheel in the drift ... is it possible to turn off".
+- Pull = sum over the fronts of (game's side force +0xB40) x lever / mass / Cornering for full force. Lever = (0.33 m x sin(caster) + 30 mm x sqrt(load / quarter weight) x (1 - slip / peak) x (1 - lock)) / 33.2 mm.
+  33.2 mm is the lever at 5 degrees of caster where force x lever is at its most (about 0.72 of the peak angle), so the hardest corner is as heavy as before. More caster is heavier everywhere, on purpose: that is what it does in a car.
+- In a slide at 5 degrees 87% of the hardest corner is left, at 3 degrees 75%, at 8 degrees 95%. Assetto Corsa players know the same: little warning before the front slides, which is why it has an "enhanced understeer effect".
+- What is known of Assetto Corsa: Aristotelis on Steam, Nov 2013 ("AC is simulating directly the forces from the tyres through the suspension", no made-up effects); kerb, slip, road and ABS effects are extras on top; a gyro and a damper calm direct-drive wheels.
+  No description of its sum was found. Forza (support page): mechanical plus pneumatic trail. Published tyre data: tyre lever about 30 mm, its torque at its most at 2 to 4 degrees, gone at full grip. Ours alone peaks at 0.46 of the peak angle, 2.5 to 3.9 degrees.
+- **Our choices, not the game's:** 30 mm, 0.33 m, 5 degrees, the damping. No caster was found in the game's data; nobody has searched memory for it. GTA V's handling had a caster entry (fCastor), so it is worth a look if one ever wants it per car.
+- Backwards the tyre's lever turns round (it trails the way it rolls): without that it would pull harder to the lock in reverse.
+- `fade_share` brings it in like the old fade: until a car's peak is read, lever 1 = the tyres' force as it is.
+- **`trail::calm`**: lever 1.77 straight ahead against 1. On paper (a simple car, readings 30 ms late, 0.1 Nm of friction; not in the source, he wants tests on code only) the rim swung from 72 km/h, before from 90. With 0.003 Nm per degree a second (0.4 at most), times (1 - slip / peak), it is calm at 108. Nothing in a slide.
+  The numbers of that car are not a real rim's. If his wheel swings hands-off, look here first.
+- Replayed over his recordings (3.9 Nm, 15 m/s², 70%, Weight transfer 100%), average rack in Nm, gripping / sliding: Elegy 0.66 / 0.69 before, 0.62 / 0.82 now; Sultan 0.54 / 0.62 to 0.59 / 0.79 and 0.57 / 0.51 to 0.75 / 0.76.
+  The lightest tenth of his slides: 0.33, 0.30, 0.18 before, 0.41, 0.42, 0.38 now. Full force never reached, also not at 10 m/s² (1.1 to 1.2 Nm in a slide, 2.7 at most).
+- Rear slide (his 80%) is a tug of our own at the start of a slide; sims have none, the caster does it. Left on; to be tried off.
+- His tyres change (sport, track, ...). The force over load and the peak are the game's, so other tyres are felt by themselves, but the peak is read once per start of the game: after a tyre change the wheel eases off at the old tyres' angle until the next start.

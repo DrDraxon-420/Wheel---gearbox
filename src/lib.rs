@@ -35,6 +35,7 @@ pub mod sdl;
 pub mod smoke;
 pub mod tandem;
 pub mod theme;
+pub mod trail;
 pub mod tune;
 pub mod turbo;
 pub mod unstuck;

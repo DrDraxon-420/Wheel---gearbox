@@ -14,7 +14,7 @@ use super::natives::{self, Native};
 use super::overlay::{self, Live};
 use super::make::{self, Job, No};
 use super::reins::{self, Pull, Reins, Steers, Stop, Turns, Ways};
-use super::{gearbox, image, log, steer, tick, trace};
+use super::{gearbox, image, last_step, log, steer, tick, trace};
 use crate::make::{Dress, Fit, Kind, Task, RACERS};
 use crate::redrive::{Car, Freedom, Kind as CarKind, Redrive};
 use crate::unstuck::{Spot, Unstuck, Word};
@@ -104,7 +104,7 @@ fn tyres(p: &Path) -> &'static str {
 fn side(p: &Path) -> String {
     p.front_agrees().map_or("too few bends to say whether its front wheels point the right way".into(), |a| {
         // (a driver who hardly countersteers is at about half: it says how he drives, not which way round the angle is)
-        format!("its front wheels point where the car went in {:.0}% of the bends and slides{}", a * 100.0, if a < 0.7 { " (little countersteer: the partner may correct further there)" } else { "" })
+        format!("its front wheels point where the car went in {:.0}% of the bends and slides{}", a * 100.0, if a < 0.7 { " (little countersteer: the partner steers its own way)" } else { "" })
     })
 }
 
@@ -214,7 +214,9 @@ mod parts {
     pub fn look(ent: usize) -> Wheels {
         let Some(w) = carmap::wheels(ent).ok().filter(|w| w.len() >= 4) else { return NO_WHEELS };
         let rear = &w[2..4];
+        let both = |i: usize| (w[i].spin * w[i].radius + w[i + 1].spin * w[i + 1].radius) / 2.0;
         Wheels {
+            rims: Some([both(0), both(2)]).filter(|r| r.iter().all(|v| v.is_finite())),
             rear_rim: rear.iter().map(|x| (x.spin * x.radius).abs()).fold(f32::INFINITY, f32::min),
             front: carmap::angle_left((w[0].steer + w[1].steer) / 2.0),
             rear_slides: rear.iter().any(|x| x.contact > 0 && x.side_speed.abs() >= SLIDES),
@@ -329,9 +331,11 @@ struct Leg {
     deg: f32,
     most_deg: f32,
     most_off: f32,
-    /// The furthest its front wheels were corrected, radians; seconds of it beyond what 0.44.1 allowed.
-    corrected: f32,
-    beyond: f32,
+    /// The steering help: how far its front wheels were from where you had yours, radians times seconds; seconds of it with
+    /// all the push the front tyres have; and seconds in a lower gear than you drove.
+    help: f32,
+    pushed: f32,
+    lower: f32,
     /// Seconds it slowed down, being wide of the line.
     wide: f32,
 }
@@ -339,12 +343,15 @@ struct Leg {
 /// The partner's wheels, a few times a second.
 #[derive(Clone, Copy)]
 struct Wheels {
+    /// The tyres' speed over the road, m/s, front and rear, each the middle of its two.
+    rims: Option<[f32; 2]>,
+    /// The slower one at the rear.
     rear_rim: f32,
     /// The front wheels' angle, radians, positive left.
     front: f32,
     rear_slides: bool,
 }
-const NO_WHEELS: Wheels = Wheels { rear_rim: f32::NAN, front: f32::NAN, rear_slides: false };
+const NO_WHEELS: Wheels = Wheels { rims: None, rear_rim: f32::NAN, front: f32::NAN, rear_slides: false };
 
 /// A partner on its way: its car first, then its driver.
 struct Making {
@@ -643,7 +650,7 @@ unsafe fn record(st: &mut State, car: Ent, dt: f32, now: u64) {
             let row = trace::Row {
                 who: "you",
                 along: r.length(),
-                car: &Car { at, heading: h.heading, yaw: h.yaw, forward, side },
+                car: &Car { at, heading: h.heading, yaw: h.yaw, forward, side, ..Car::default() },
                 front: h.front,
                 hands,
                 gear: i32::from(h.gear),
@@ -1463,8 +1470,10 @@ unsafe fn partner(st: &mut State, car: Ent, now: u64, dt: f32) {
         let look = now.saturating_sub(p.looked) >= 250;
         let gone = if !yes(p.car, Native::DOES_ENTITY_EXIST, &[]) {
             Some("its car is gone")
-        } else if !yes(p.driver, Native::DOES_ENTITY_EXIST, &[]) || (look && yes(p.driver, Native::IS_ENTITY_DEAD, &[])) {
+        } else if !yes(p.driver, Native::DOES_ENTITY_EXIST, &[]) {
             Some("its driver is gone")
+        } else if look && yes(p.driver, Native::IS_ENTITY_DEAD, &[]) {
+            Some("its driver died (a hard crash, or the car burnt)")
         } else if p.car == car {
             Some("you got in its car")
         } else if look && now.saturating_sub(p.taken) > 3000 && driver_of(p.car) != p.driver {
@@ -1565,13 +1574,17 @@ unsafe fn partner(st: &mut State, car: Ent, now: u64, dt: f32) {
         }
         // (before the lap it counts down to it)
         let into = if p.pulls_away { p.follower.along() - joins } else { p.follower.along() };
-        // Ten looks a second at its wheels are enough.
-        if now.saturating_sub(p.wheels_at) >= 100 || p.last.hand > 0.0 {
+        // The mod drives by what its tyres do; for the game's driver ten looks a second are enough.
+        if now.saturating_sub(p.wheels_at) >= 100 || p.last.hand > 0.0 || matches!(p.hands, Hands::Ours(_)) {
             p.wheels_at = now;
             p.wheels = sight::look(p.ent);
         }
         let deg = score::slide_deg(forward, side).abs();
         let angle = if speed > 3.0 { deg } else { 0.0 };
+        // (for the log: what the game's own steering help offers in slides, there and in your car)
+        last_step::slides(last_step::PARTNER, angle > 15.0);
+        let [ahead, across] = [0, 1].map(|i: usize| f32::from_bits(tick::TELEM[i].load(Relaxed)));
+        last_step::slides(last_step::MINE, ahead.hypot(across) > 3.0 && score::slide_deg(ahead, across).abs() > 15.0);
         if let Some(e) = p.keeper.step(Now { dt, forward, side, rear_slides: p.wheels.rear_slides }, p.share) {
             tell(e, "partner", &p.name, p.share, &p.keeper, None);
         }
@@ -1614,12 +1627,15 @@ unsafe fn partner(st: &mut State, car: Ent, now: u64, dt: f32) {
             ));
             if l.ours > 0.0 {
                 log::line(format!(
-                    "partner's countersteer: corrected by up to {:.0} deg, {:.1} s of it further than the {:.0} deg 0.44.1 stopped at; slowed down for {:.1} s because it was wide of the line",
-                    l.corrected.to_degrees(),
-                    l.beyond,
-                    1.3 * peak().to_degrees(),
-                    l.wide
+                    "partner's steering help: its front wheels {:.0} deg from where you had yours on average, {:.1} of {:.1} s with all the push its front tyres have; {:.1} s in a lower gear than you drove; slowed down for {:.1} s because it was wide of the line; {}",
+                    (l.help / l.ours).to_degrees(),
+                    l.pushed,
+                    l.ours,
+                    l.lower,
+                    l.wide,
+                    if p.wheels.rims.is_some() { "its wheel speeds are read" } else { "its wheel speeds could NOT be read" }
                 ));
+                log::line(format!("partner's slides: {}", last_step::help_report()));
                 log::line(format!("partner's gears: {}", gearbox::partner_gears()));
                 log::line(format!("partner's controls: {}", reins::report()));
             }
@@ -1654,12 +1670,15 @@ unsafe fn partner(st: &mut State, car: Ent, now: u64, dt: f32) {
             p.unstuck.restart();
             p.stuck = 0.0;
             p.put_back += 1;
-            // Twice stuck with the mod's hands on it: they do not reach the car well enough.
-            if p.put_back >= 2 && !matches!(p.hands, Hands::Games) {
+            // Twice standing still with the mod's hands on it: they do not reach the car well enough. (Wedged in something is
+            // another matter.)
+            if p.put_back >= 2 && !gave_up && !matches!(p.hands, Hands::Games) {
                 p.hands = Hands::Games;
                 log::line(format!("partner: the game's driver takes over for the rest of this run ({})", reins::report()));
             }
-            let free = route.free_place(p.follower.along(), you.unwrap_or([f32::MAX; 3]));
+            // (a little past what it is wedged in)
+            let past = if gave_up { 10.0 } else { 0.0 };
+            let free = route.free_place(p.follower.along() + past, you.unwrap_or([f32::MAX; 3]));
             match free.filter(|_| p.put_back <= 3) {
                 Some(s) => {
                     log::line(format!("tandem: the partner is put back on the route ({why})"));
@@ -1688,7 +1707,7 @@ unsafe fn partner(st: &mut State, car: Ent, now: u64, dt: f32) {
             on(p.driver, Native::TASK_VEHICLE_DRIVE_STRAIGHT_TO_POINT, &[p.car[0], p.car[1], a, b, bits(speed), bits(2.0), 0, 0]);
         }
         let yaw = on(p.car, Native::GET_ENTITY_ROTATION_VELOCITY, &[]).map_or(f32::NAN, |r| natives::vec3(r)[2]);
-        let its = Car { at, heading: heading_of(p.car), yaw, forward, side };
+        let its = Car { at, heading: heading_of(p.car), yaw, forward, side, rims: p.wheels.rims, revs: gearbox::partner_revs() };
         let room = you.map_or(f32::INFINITY, |y| room_behind(&its, y));
         drive(p, route, &its, (o.off, into, room), dt, now);
         let (gear, rpm) = gearbox::partner_now();
@@ -1798,7 +1817,7 @@ fn who_drives(p: &Partner, route: Option<&Path>, now: u64) -> Hands {
         Steers::Yes(lock) => {
             let free = route.map(Freedom::of).unwrap_or_default();
             log::line(format!(
-                "partner: driven like your recording, {}, {}; {:.0} deg of steering, {:.0}% front drive, grip peak at {:.1} deg",
+                "partner: driven like your recording with steering help, {}, {}; {:.0} deg of steering, {:.0}% front drive, grip peak at {:.1} deg",
                 if free.vary > 0.0 { "up to a metre off your line, another way every lap" } else { "close to your line" },
                 route.map(geared).unwrap_or_default(),
                 lock.to_degrees(),
@@ -1871,7 +1890,7 @@ unsafe fn drive(p: &mut Partner, route: &Path, car: &Car, (off, into, room): (f3
                     Word::Backed(m, s) => format!("partner: backed up {m:.1} m in {s:.1} s, in gear {gear} (-1 is reverse); now over to the line"),
                     Word::Over(true, s) => format!("partner: free, back on the line {into:.0} m into the route after {s:.1} s"),
                     Word::Over(false, s) => format!("partner: not on the line after {s:.1} s ({off:.1} m off it): the game's driver takes it there"),
-                    Word::GaveUp => "partner: it did not get itself free in three tries".into(),
+                    Word::GaveUp => "partner: it did not get itself free".into(),
                 });
                 match w {
                     Word::Stuck(_) => {
@@ -1897,10 +1916,9 @@ unsafe fn drive(p: &mut Partner, route: &Path, car: &Car, (off, into, room): (f3
                 let was = r.wide;
                 let told = r.step(route, along, car, dt, &kind, Freedom::of(route));
                 p.leg.wide += r.wide - was;
-                p.leg.corrected = p.leg.corrected.max(r.off.correction.abs());
-                if r.off.beyond(kind.peak) {
-                    p.leg.beyond += dt;
-                }
+                p.leg.help += r.off.help.abs() * dt;
+                p.leg.pushed += if r.off.push > 0.95 { dt } else { 0.0 };
+                p.leg.lower += if r.off.lower { dt } else { 0.0 };
                 if r.lost(car) {
                     let how = if r.off.slide.abs() > 1.6 { "it spun".into() } else { format!("{:.0} m off its line", r.off.left.abs()) };
                     let (d, h, (gear, rpm)) = (route.how(along), p.last, gearbox::partner_now());
@@ -2113,7 +2131,7 @@ mod tests {
         pub fn look(ent: usize) -> Wheels {
             let w = world();
             let front = if ent == yours() { w.your_front } else { w.front };
-            Wheels { rear_rim: w.rim, front, rear_slides: false }
+            Wheels { rims: None, rear_rim: w.rim, front, rear_slides: false }
         }
         pub fn yours() -> usize {
             YOUR_CAR[0] as usize
@@ -2404,7 +2422,6 @@ mod tests {
         }
     }
 
-    use super::super::last_step;
     use super::super::make::stand_in;
     use world::{world, Thing};
 
@@ -2571,18 +2588,22 @@ mod tests {
         for part in [
             "with your steering, gas, brake and handbrake",
             "steering: REACHES the partner's car: front wheels +0.0 to +25.2 deg for 40% left, so 63 deg at full steering",
-            "partner: driven like your recording, up to a metre off your line",
+            "partner: driven like your recording with steering help, up to a metre off your line",
             " s: REACHES the partner's car: rear tyres",
             "checkpoint 1 of 7",
             "checkpoint 7 of 7, lap 1 done",
             "lap 2 done",
             "driven like your recording 100% of the time, lost 0 times",
             "partner's controls: the last steering step",
+            "the partner's car turns the way it is steered",
+            "partner's steering help: its front wheels ",
+            "its wheel speeds could NOT be read",
+            "partner's slides: the game's own help wanted to add",
         ] {
             assert!(log.contains(part), "no \"{part}\" in\n{log}");
         }
         assert!(!log.contains("put back") && !log.contains("stuck"), "{log}");
-        assert_eq!(log.matches("tandem check:").count(), 2, "once each");
+        assert_eq!(log.matches("tandem check:").count(), 3, "steering, handbrake and which way it turns, once each: {log}");
         {
             let w = world();
             assert!(w.idle < 0.1, "a driver without an order for {} s", w.idle);
@@ -2655,9 +2676,11 @@ mod tests {
             r.thing(world::PARKED, |t| (t.at, t.speed) = (at, 0.0));
         }
         let log = r.log();
-        for part in ["it did NOT back up", "try 3 of 3", "did not get itself free in three tries", "put back on the route (it did not get itself free)"] {
+        for part in ["it did NOT back up", "it did not get itself free", "put back on the route (it did not get itself free)"] {
             assert!(log.contains(part), "no \"{part}\" in\n{log}");
         }
+        // (wedged: pushing on is no use, as in the semi trailer of 2026-12-27)
+        assert!(!log.contains("try 2 of 3"), "{log}");
         ask(Ask::LetGo);
         r.seconds(0.1);
     }
@@ -2762,7 +2785,7 @@ mod tests {
             let log = r.log();
             assert!(log.contains(if yours { "drift tyres, as you recorded it" } else { "normal tyres, as you recorded it" }), "{log}");
             assert_eq!(log.contains("the partner is on drift tyres (the game says so too)"), yours, "{log}");
-            assert!(log.contains("partner's countersteer: corrected by up to"), "{log}");
+            assert!(log.contains("partner's steering help: its front wheels "), "{log}");
         }
     }
 

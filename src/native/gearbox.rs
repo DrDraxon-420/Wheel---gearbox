@@ -636,6 +636,7 @@ unsafe fn update_entered_body(regs: *mut Regs) {
                 PARTNER_SEEN[1].fetch_add(((callhook::saved_xmm_f32(regs, 1) - gas).abs() * 1000.0) as u64, Relaxed);
                 callhook::set_saved_xmm_f32(regs, 1, gas);
             }
+            PARTNER_TOP.store(callhook::saved_xmm_f32(regs, 3).to_bits(), Relaxed);
             partner_gear(regs, gb);
         }
         return;
@@ -1040,6 +1041,8 @@ static PARTNER_CLUTCH: AtomicU32 = AtomicU32::new(0);
 /// Its engaged gear as last seen (1 = first; -1 reverse, 0 not seen), and its engine, rpm.
 static PARTNER_NOW: AtomicI32 = AtomicI32::new(0);
 static PARTNER_RPM: AtomicU32 = AtomicU32::new(0);
+/// Its engine's top speed, rad/s (f32 bits), as the game gives it to its gearbox.
+static PARTNER_TOP: AtomicU32 = AtomicU32::new(0);
 /// For the log: updates with a wanted gear, those that found it engaged, and all changes of gear.
 static PARTNER_GEARS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 /// For the log: updates, and how far the gas that came was from the wanted, in thousandths.
@@ -1094,6 +1097,12 @@ pub fn partner_now() -> (i32, u32) {
     (PARTNER_NOW.load(Relaxed), PARTNER_RPM.load(Relaxed))
 }
 
+/// Its engine's revs as a share of the top ones, once both are known.
+pub fn partner_revs() -> Option<f32> {
+    let (rpm, top) = (PARTNER_RPM.load(Relaxed), f32::from_bits(PARTNER_TOP.load(Relaxed)) * 9.549_297);
+    (rpm > 0 && (2000.0..30_000.0).contains(&top)).then(|| (rpm as f32 / top).min(1.2))
+}
+
 /// What it is told to hold: gear and clutch.
 #[cfg(test)]
 pub fn partner_wants() -> (i32, f32) {
@@ -1112,7 +1121,7 @@ pub fn partner_gears() -> String {
     if held == 0 {
         return format!("not told a gear, the game's automatic picked; {shifts} shifts, in {now} now at {rpm} rpm");
     }
-    format!("in your gear in {:.0}% of {held} updates, {shifts} shifts, in {now} now at {rpm} rpm", 100.0 * there as f64 / held as f64)
+    format!("in the gear it was told in {:.0}% of {held} updates, {shifts} shifts, in {now} now at {rpm} rpm", 100.0 * there as f64 / held as f64)
 }
 
 /// `gas` under 0 backs up: the game's own gearbox finds reverse, `gear` must be 0.
@@ -1120,6 +1129,7 @@ pub fn set_partner(gearbox: u64, gas: f32, gear: i8, clutch: f32) {
     if PARTNER.load(Relaxed) != gearbox {
         // another car: nothing kept from the last one goes into it
         PARTNER_NOW.store(0, Relaxed);
+        PARTNER_RPM.store(0, Relaxed);
         if let Ok(mut s) = DRIVE_SAVED[PARTNERS].lock() {
             *s = None;
         }

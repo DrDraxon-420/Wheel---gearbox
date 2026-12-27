@@ -78,6 +78,8 @@ pub struct V3Tuning {
     pub road: f32,
     /// Weight transfer: how much heavier the rack gets with the nose loaded, and lighter with it lifted. 1 = 100%.
     pub nose: f32,
+    /// Sim steering: the caster angle, radians; `None` steers the way ikt's model does (`fade_*` and `nose`).
+    pub caster: Option<f32>,
 }
 
 impl Default for V3Tuning {
@@ -108,6 +110,7 @@ impl Default for V3Tuning {
             mass: 1500.0,
             road: 0.0,
             nose: 0.0,
+            caster: None,
         }
     }
 }
@@ -138,6 +141,7 @@ impl V3Tuning {
             smoothing: s.v3_smooth_ms.min(100) as f32 / 1000.0,
             road: pct(s.ffb_road.min(200)),
             nose: pct(s.v3_nose.min(200)),
+            caster: s.sim_steering.then(|| (s.caster10.min(150) as f32 / 10.0).to_radians()),
             ..V3Tuning::default()
         }
     }
@@ -164,6 +168,8 @@ pub struct Parts {
     pub understeer: f32,
     /// What the weight on the nose does to the rack: 1 as it is, above heavier, below lighter.
     pub nose: f32,
+    /// The fronts' slip over their grip peak: 1 there, more in a slide (0 until the peak is read).
+    pub slip: f32,
     /// Whether the rack came from the game's own tyre forces (true) or the stand-in.
     pub from_tyres: bool,
 }
@@ -325,7 +331,25 @@ impl ModelV3 {
         // ---- weight transfer: the nose down under braking makes the rack heavier, up on the gas lighter
         let read = tyres.and_then(|ty| ty.front_loads.map(|l| (l[0] + l[1]) / ty.total_load.max(1.0)));
         let nose = self.nose.step(dt, read, self.a_fwd, crate::road_feel::slide(tyres.map_or(0.0, |ty| ty.rear_slip)), t.nose);
-        let rack_frac = -front_lat * understeer * (1.0 - lock) * t.rack * nose / t.full_lat.max(1.0);
+        // ---- sim steering: the same tyre force, on its two levers, instead of that fade and that weight. A car's first
+        // grip reading comes in slowly here too
+        let (front_pull, understeer, nose) = match t.caster {
+            None => (front_lat * understeer * (1.0 - lock) * nose, understeer, nose),
+            Some(caster) => {
+                let quarter = t.mass.max(100.0) * 9.81 / 4.0;
+                let lever = |load: Option<f32>| {
+                    let tyre = crate::trail::Tyre { slip: u, load: load.map_or(1.0, |l| l / quarter), lock };
+                    1.0 + t.fade_share * (crate::trail::lever(tyre, caster, tel.speed_fwd) - 1.0)
+                };
+                let loads = tyres.and_then(|ty| ty.front_loads);
+                let pull = match from_tyres {
+                    Some(f) => (0..2).map(|i| f[i] * lever(loads.map(|l| l[i]))).sum::<f32>() / t.mass.max(100.0),
+                    None => stand_in * lever(None),
+                };
+                (pull, if front_lat.abs() > 0.1 { pull / front_lat } else { 1.0 }, 1.0)
+            }
+        };
+        let rack_frac = -front_pull * t.rack / t.full_lat.max(1.0);
         let rack = rack_frac.clamp(-1.0, 1.0) * full;
 
         // ---- rack friction: always against the rim's motion, released when the main force is what turns the wheel
@@ -365,6 +389,8 @@ impl ModelV3 {
         // his collision duration: 0.1 s
         self.knock = (self.knock - dt / 0.1).max(0.0);
 
+        // sim steering is firmer around the middle: what keeps the rim from swinging there, by itself
+        let viscous = if t.caster.is_some() { viscous + t.fade_share * crate::trail::calm(dps, u, speed) } else { viscous };
         let total = main + viscous + resist + scrub + collision;
         let constant = ((total / full) * t.strength + wall).clamp(-1.0, 1.0);
 
@@ -386,6 +412,7 @@ impl ModelV3 {
             front_lat,
             understeer,
             nose,
+            slip: u,
             from_tyres: from_tyres.is_some(),
         };
         self.out = Forces { constant, spring: 0.0, damper: 0.0, vibration: 0.0, vibration_hz: 0.0 };
@@ -593,6 +620,53 @@ mod tests {
         assert!((first[1499] / full - 0.7).abs() < 0.01, "in after a few seconds: {} of {full}", first[1499]);
         // the next session: the same as it ended up here, from the first slide on
         assert!((later[499] - first[1499]).abs() < 0.001 * full, "{} {}", later[499], first[1499]);
+    }
+
+    /// Fronts at `slip` times their grip peak, pushing `fy` newtons each, `load` newtons on each.
+    fn cornering(slip: f32, fy: f32, load: f32) -> Telemetry {
+        let mut te = tel(25.0, 0.0, 0.0);
+        let ty = te.tyres.as_mut().unwrap();
+        (ty.slip, ty.front_fy, ty.front_loads, ty.total_load) = (slip * V3Tuning::default().slip_peak, Some([-fy; 2]), Some([load; 2]), 4.0 * load);
+        te
+    }
+
+    #[test]
+    fn in_a_slide_the_gas_no_longer_halves_the_pull() {
+        // DrDraxon asked what the light in the wheel in a drift was: Weight transfer took it to 50% on the gas, on top of his
+        // 70% in a slide. The tyres' force has the lighter nose in it already
+        let his = V3Tuning { fade_min: 0.7, nose: 1.0, viscous: 0.0, resist: 0.0, ..Default::default() };
+        let sim = V3Tuning { caster: Some(crate::trail::CASTER_DEG.to_radians()), ..his };
+        let share = |t: &V3Tuning| {
+            let mut m = ModelV3::new();
+            let steady = run(&mut m, cornering(0.0, 0.0, 3600.0), wheel(0.0), 0.0, 5.0, t).constant;
+            assert!(steady.abs() < 0.001);
+            // on the gas in a slide: the nose 20% lighter against the back, the tyres' force with it
+            let mut te = cornering(4.0, 3000.0, 2900.0);
+            let ty = te.tyres.as_mut().unwrap();
+            (ty.rear_slip, ty.total_load) = (0.5, 14400.0);
+            let f = run(&mut m, te, wheel(0.1), 45.0, 1.0, t).constant;
+            f / (6000.0 / 1500.0 / 15.0)
+        };
+        let (was, now) = (share(&his), share(&sim));
+        assert!(was < 0.4 && (0.8..0.95).contains(&now), "{was} {now}");
+    }
+
+    #[test]
+    fn sim_steering_eases_off_before_the_front_lets_go_and_never_jumps() {
+        let t = V3Tuning { caster: Some(crate::trail::CASTER_DEG.to_radians()), viscous: 0.0, resist: 0.0, nose: 1.0, ..Default::default() };
+        let force = |slip: f32| {
+            let s = slip.min(1.0);
+            run(&mut ModelV3::new(), cornering(slip, 3700.0 * (1.5 * s - 0.5 * s * s * s), 3700.0), wheel(-0.1), -45.0, 0.2, &t).constant
+        };
+        let all: Vec<f32> = (0..=60).map(|i| force(i as f32 / 20.0)).collect();
+        let (at, most) = all.iter().enumerate().fold((0, 0.0f32), |a, (i, f)| if *f > a.1 { (i, *f) } else { a });
+        assert!((10..19).contains(&at) && all[20] < 0.92 * most, "hardest at {} of the peak: {all:?}", at as f32 / 20.0);
+        assert!((all[60] - all[20]).abs() < 0.001, "steady however deep: {all:?}");
+        assert!(all.windows(2).all(|w| (w[1] - w[0]).abs() < 0.15 * most), "{all:?}");
+        // until a car's peak is read there is no angle to go by: the tyres' force as it is, and the levers come in slowly
+        let unread = V3Tuning { slip_peak: f32::INFINITY, fade_share: 0.0, ..t };
+        let f = run(&mut ModelV3::new(), cornering(1.0, 3000.0, 3700.0), wheel(-0.1), -45.0, 0.2, &unread).constant;
+        assert!((f - 4.0 / 15.0).abs() < 0.001, "{f}");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# Wheel + Gearbox 0.54.0
+# Wheel + Gearbox 0.56.0 (public version)
 
 Sim wheel support for GTA VI on jaxe (Xbox Series build 1.0.2.1): force feedback from the car's own tyres, a manual
 gearbox (jackonick's Manual 6, built in) with paddles and a clutch pedal, 1:1 steering, and a gear / rpm / speed gauge.
@@ -6,45 +6,60 @@ Works with a wheel and pedals, or with a controller alone.
 
 One DLL in jaxe's `mods` folder: no script extender, no patched jaxe.
 
-## New in 0.54.0
+## New in 0.56.0
 
-- **Two more Christmas looks** beside Christmas (Display, **Menu theme** or **Gauge colours**): **Candy cane**, deep red with white stripes and a little mint, and **North Pole**, a
-  blue night with ice and northern lights. Red still means redline, brake or trouble on the gauge.
+- **Sim steering** (Force feedback, off until you switch it on): the wheel pulls the way it does in Assetto Corsa and other sims. In a slide it pulls
+  steadily into the countersteer, and it eases off just before the front tyres let go.
+- **Caster** (Force feedback, only with Sim steering), 0 to 12 degrees, 5 to start with. Higher is heavier with a harder pull into the
+  countersteer, lower is lighter with a clearer warning before the front slides.
+- Too light or too heavy overall? **Cornering for full force** still sets that. While Sim steering is on, Weight transfer, Weight left in a slide and
+  Goes light after do nothing; they keep their values. If the wheel starts to swing on a straight with your hands off, raise Damping or lower Caster.
+- **Head movement** (Camera & slow-mo, off until you switch it on): in first person the driver's head turns into corners and slides, and moves with the braking and
+  the gas. 100% is a good start; lower it if it makes you queasy.
+- **A drift partner, experimental** (Drifting page): record a route by driving it, and a second car with a driver of its own drifts it after your recording.
+  Read "The drift partner" below before you try it, and please say what goes wrong.
 
-## New in 0.53.0
+## New since 0.30.0
 
-- **The mod remembers how each car's tyres grip.** It reads from the game where a car's front tyres lose their grip, and lets the wheel go light in a
-  slide past that point. The reading takes some driving, and it was gone with every restart; now it is kept, so a car you have driven feels right from the first corner.
-  Nothing to set. A car's very first reading comes in over 5 seconds instead of at once.
+Everything here is off until you switch it on, unless it says otherwise.
 
-## New in 0.52.0
+**The menu**
+- **Sorted anew, with plainer names and shorter explanations.** Setting up comes first, then how it feels, then the car, then the
+  extras, and **Help** at the bottom. What belongs to the car you are in is on one page, **This car**. Your settings and buttons stay.
+  Looking for a setting under its old name? The CHANGELOG has the old and the new names, under 0.51.0.
+- **Three Christmas looks** (Display, **Menu theme** or **Gauge colours**): Christmas, Candy cane and North Pole. Red still means redline, brake
+  or trouble on the gauge.
 
-- **Christmas colours** (Display, **Menu theme**): pine green, gold and red, with a string of lights down the side of the menu. The gauge takes the
-  same colours while **Gauge colours** is on "as menu"; for the six dashboards they are also there on their own. Green rises to gold, and red still means redline, brake or trouble.
+**In the wheel**
+- **More direct steering** (on, part of Raw steering): your wheel's position goes in at the game's last steering step.
+- **Kerbs and bumps** (Road & car effects): a knock to the side whose front wheel is pushed up. **Puddles** tug at the wheel, then let go.
+- **Weight transfer** (Force feedback): the steering gets heavier under braking and lighter on the gas.
+- **Rear slide and gear shifts** (Road & car effects, on at 50%), with a grind when a gear does not go in. **Landings** thump, **Nitrous kick** shudders.
+- **Each car's grip is remembered** (on). The mod reads from the game where a car's front tyres lose their grip and lets the wheel go light in
+  a slide past that point. That takes some driving once per car; after that the car has it from the first corner, also after a restart.
+- **Force safety** (Wheel & pedals): forces come back over a second after a pause, and are cut when they run away with the wheel.
 
-## New in 0.51.0
+**The car**
+- **Gradual clutch** (Gearbox): the pedal lets the drive in bit by bit; slip it, or drop it for a clutch kick.
+- **Gradual handbrake** (Drifting): it brakes by how far you pull it. For a handbrake on an axis.
+- **Anti-lag** (Turbo & cheats): the turbo builds pressure about twice as fast, also at low revs, and keeps it when you lift, letting it
+  bleed off over 6 seconds or whatever **Bleed-off time** says (1 to 30). Never more than the car's own full pressure. Gas with the clutch
+  in builds some as well, up to about 9 psi, so a clutch kick at low speed has boost.
+- **Added boost** (Turbo & cheats), 1 to 45 psi: extra engine power that builds and falls with the car's own boost gauge, in any car.
+  About 7% a psi: 5 is +34%, 15 is +103%, 30 is +207%, 45 is +310%.
+- **The steering wheel inside the car** turns with yours (Steering), and the driver's **hands slide** on it.
 
-- **The menu is sorted anew, with plainer names and shorter explanations.** Setting up comes first, then how it feels, then the car,
-  then the extras, and **Help** at the bottom. All settings that belong to the car you are in are on one page, **This car**, and all
-  bumps, tugs and thumps are on one page, **Road & car effects**. Nothing drives differently, and your settings and buttons stay.
-- Coming from an older version and looking for a setting? The old and the new names are in the CHANGELOG.
-
-## New in 0.45.0
-
-- **Anti-lag** (Turbo & cheats, off by default): the turbo builds pressure about twice as fast, also at low revs, and keeps it when you
-  lift, letting it bleed off over 6 seconds or whatever **Bleed-off time** says (1 to 30). Never more than the car's own full pressure. Gas
-  with the clutch in builds some as well, up to about 9 psi, so a clutch kick at low speed has boost.
-- **Added boost** (Turbo & cheats, off by default), 1 to 45 psi: extra engine power that builds and falls with the car's own boost gauge, in
-  any car. About 7% a psi: 5 is +34%, 15 is +103%, 30 is +207%, 45 is +310%.
-- **Landings** and **Nitrous kick** (Road & car effects, both off by default): a thump in the wheel when both front wheels come down after a
-  jump, and a short shudder as the nitrous fires.
+**Drifting and cameras**
+- **Drift score** (Drifting, on), balanced for rear and all-wheel drive.
+- **Drift camera** (Camera & slow-mo) that looks where the car is going, and a **Change camera** button (Controls): normal, drift, first person.
+- **Slow motion** button (Camera & slow-mo): one press on, the next press off.
 
 ## New in 0.30.0
 
 - **3D tyre smoke** (Weather & smoke, **Tyre smoke**, off by default): tyres that slide or spin on tarmac make smoke with volume. It
   swirls, drifts, is pushed by the car and hides behind it. Light, Normal or Thick, and a brightness of its own. It is not
   tied to one make of graphics card. It needs jaxe with **FSR as the upscaler** in the launcher; with XeSS, DLSS or no
-  upscaler there is no smoke, and the log says so. **Not tried in the game yet.** The game's own tyre smoke stays on beside it.
+  upscaler there is no smoke, and the log says so. The game's own tyre smoke stays on beside it.
 
 ## New in 0.29.0
 
@@ -80,7 +95,7 @@ One DLL in jaxe's `mods` folder: no script extender, no patched jaxe.
 
 **Neutral:** with the pedal released, no held shifter button commits N immediately, including in clutch-required mode. If the clutch is held and the lever stays in N, N is committed at clutch release. In clutch-required mode a new gear otherwise requires a complete clutch cycle; in no-clutch-required mode a shift without the pedal still works. The HUD and `wg_effective_gear_v1` publish the same committed logical H gear on a verified gearbox update, never the transient internal ratio. An unavailable gear is N. The game's existing physical gear caps remain in place; a logical selection may differ from the physical ratio while the game restricts the available range. Existing Enhanced Motion encoding (UINT32_MAX N, 0 R) is unchanged. See SIMHUB-HANDOFF.md.
 
-**Build:** run BUILD-TEST.cmd on Windows (Rust/Cargo installed). This checks the unit tests and calls make-release.ps1. The updated package contains source, not a precompiled DLL. In-game verification is still required.
+**Build:** run BUILD-TEST.cmd on Windows (Rust/Cargo installed). This checks the unit tests and calls make-release.ps1.
 
 ## Quick start
 
@@ -105,6 +120,9 @@ manual; hold View and press Start for the menu.
   knock on collisions. Everything in Nm against your wheelbase's rated torque, so it feels the same on a 4 Nm or an
   8 Nm base. Forces fade out while the game is paused. **Force safety** (off until switched on) brings them back over a second
   after a pause, and cuts them for a moment when they drive the wheel to the end of its travel, as with a force direction set wrong.
+- **Sim steering** (off until switched on). The same tyre forces, turned into a pull the way Assetto Corsa and other sims do it: through the
+  suspension's lever (**Caster**, a setting) and the tyre's own, which is gone just before the front slides. A steady pull into the
+  countersteer however deep the slide, and a wheel that eases off before the front lets go. Written from public descriptions, no code of theirs.
 - **Settings per car.** The menu shows the car you are in by name; give it its own force, steering angle (50 to
   250% of stock, up to 77 degrees: more for drift cars), steering range or ratio, engine power and wheelspin, and they come back whenever you
   drive that model.
@@ -136,7 +154,7 @@ manual; hold View and press Start for the menu.
 - **1:1 steering and soft lock** (optional): the rim turns the front wheels by the car's own ratio, with a wall of
   force where its steering lock ends.
 - **The steering wheel inside the car turns with yours** (off until switched on), degree for degree instead of the game's third of
-  a turn. The driver's hands do not follow that far: past about 135 degrees the arms look wrong.
+  a turn. Past about 135 degrees the driver's arms cross, unless **Hands slide on the wheel** is on too.
 - **Steering lock from the car.** The mod measures how far the front wheels really turn on your first turn, so 1:1
   steering and the soft lock fit every car, drift builds included.
 - **Gauge:** four plain styles and six dashboards, anywhere on screen at any size, or off (F2). Nine themes for the menu
@@ -154,18 +172,15 @@ scrolls. You can tune while driving; changes save by themselves. The bar at the 
 - **Wheel & pedals**: turn a control round that works backwards, reverse force direction, force safety, what is connected.
 - **Steering**: wheel rotation, how far you turn in cars, on bikes and in boats (or one ratio for all cars), soft lock, the steering wheel you
   see in the car, and how your wheel reaches the game. Settings the mode does not use are dimmed.
-- **Force feedback**: on/off; strength; weight transfer, damping, friction and parked weight; what is left when the front tyres slide.
+- **Force feedback**: on/off; strength; Sim steering and its caster; weight transfer, damping, friction and parked weight; what is left when the front tyres slide.
 - **Force details**: smoothing, and the fine points of damping, friction and parked weight. Fine to leave alone.
 - **Road & car effects**: kerbs and bumps, rough ground, puddles; the rear sliding, gear shifts, landings, collisions, flat tyres, nitrous.
 - **This car**: force, range, ratio, steering angle, engine power and wheelspin, kept for the car you are in.
 - **Gearbox**: manual, paddles, H-shifter, clutch, and the shift buttons on a controller.
 - **Everyday driving**: speed limiter and cruise, blinkers, ignition, walking with the pedals.
-- **Drifting**: drift tyres, gradual handbrake, drift score, and the drift partner. The score is angle times speed while the
+- **Drifting**: drift tyres, gradual handbrake, drift score, and the drift partner (see below). The score is angle times speed while the
   rear tyres slide, with the full angle set by how much the car drives its front wheels, so rear drive and all-wheel drive
-  earn alike; a spin or a crash loses the run. The partner: record a route by driving it once (for a lap, drive on past the start until it says recorded), the mod makes a copy of your car with
-  a driver of its own (or takes a car that stands there), and it drives the route the way you drove it: your steering, gas,
-  brake, handbrake, clutch and gear, corrected as it goes, a little differently every lap. Stuck against something, it backs up and drives back to the line. Where the mod cannot work that car's controls, the game's own driver
-  follows the line. It gets the tyres you recorded on, normal or drift. Menu only, no wheel buttons.
+  earn alike; a spin or a crash loses the run.
 - **Turbo & cheats**: anti-lag, added boost, nitrous in any car, insane reverse.
 - **Weather & smoke**: rain, how wet the ground is, 3D tyre smoke.
 - **Camera & slow-mo**: drift camera, head movement in first person, the slow motion button.
@@ -174,6 +189,29 @@ scrolls. You can tune while driving; changes save by themselves. The bar at the 
 
 **First:** set **Wheelbase maximum torque** to your wheelbase's rated torque (Moza R3 3.9, R5 5.5, CSL DD 8...), then
 see the **Help** page.
+
+## The drift partner (experimental)
+
+A second car that drifts a route after your recording. Your angle, speed, gas, brake, handbrake, clutch and gear are the suggestion; it steers by itself
+and keeps to your line, a little different every lap. Meant for any car you can drift, rear or all-wheel drive. Everything is on the **Drifting**
+page, there are no wheel buttons for it.
+
+1. **Record a route**: press it, close the menu and drive. For a lap, drive on past your start until it says recorded. One route is kept.
+2. **Partner's car**: puts a copy of your car with a driver of its own 10 metres in front of you, so leave room there. With **Copy of your car** off
+   it takes a car that stands nearby.
+3. **Partner drives**: be near the start of the route. It counts to four and goes.
+
+What to expect of it:
+
+- **It does not see walls, traffic or parked trailers**, only your line. Leave it a metre of room on both sides, and pick a quiet place.
+- **It can still spin or run wide**, most of all as it sets off. Pull away calmly when you record.
+- Stuck against something, it tries to get itself free, and if it cannot it is put back on the route.
+- It gets the tyres you recorded on, normal or drift, and the engine power set in the menu, but not Added boost or what a trainer added.
+- Where the mod cannot work a car's controls, the game's own driver follows the line, without drifting.
+- **Tried on jaxe only**, in a Sultan, a Gauntlet Hellfire and a Coquette. Nobody has tried it on larp or larp-vr yet.
+
+**It does not appear, or something goes wrong?** Send `wheel-gearbox.log` and `partner-data.csv` (both in `bin\mods\wheel_gearbox\`), with the car, your loader,
+and what you saw. The csv is written only while you record and while the partner drives, 8 MB at most, and begun anew with every start of the game.
 
 ## Hotkeys
 

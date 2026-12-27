@@ -171,6 +171,8 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
                 num!("Overall strength", "How strong everything is. The bar at the bottom shows the force now. If it often turns red, the wheel is at its limit and loses detail: lower this.", ffb_strength, 0, 100, 5, "%"),
                 num!("Cornering for full force", "How hard you have to corner before the wheel pushes back fully. Higher = lighter steering, lower = heavier. 15 is a good start; 9.8 is a corner at 1 g.", v3_full_lat10, 30, 400, 5, "~1 m/s²"),
                 header("How the steering feels"),
+                switch!("Sim steering", "The wheel pulls the way it does in Assetto Corsa and other sims: steady into the countersteer, and easing off just before the front slides. Weight transfer and the two slide settings below do nothing while it is on.", sim_steering),
+                num!("Caster", "Only with Sim steering. How far the front suspension leans back. Higher = heavier, and it pulls harder into the countersteer. Lower = lighter, with a clearer warning before the front slides. 5 is a good start.", caster10, 0, 120, 5, "~1°"),
                 num!("Weight transfer", "The steering gets heavier when you brake and the nose goes down, and lighter when you accelerate. In a slide it only ever makes it lighter. 100% is a good start.", v3_nose, 0, 200, 10, "%", "off"),
                 num!("Damping", "Slows down quick movements of the wheel. Raise it a little if the wheel shakes or feels nervous at speed; too much feels like thick oil.", v3_viscous, 0, 100, 1, "~3 Nm", "off"),
                 num!("Steering friction", "A small steady resistance while you turn, like a real steering column. It lets go when the tyres turn the wheel by themselves.", v3_resist, 0, 150, 5, "~2 Nm", "off"),
@@ -325,11 +327,11 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
                 switch!("Drift tyres", "Less grip, so the car slides easily. The grip is back when you switch it off or get out. Also a wheel button (Controls page), or on a controller: left, right, left, right, LB, RB, LB, RB.", drift_tyres),
                 num!("Gradual handbrake", "A handbrake lever brakes by how far you pull it, instead of all or nothing: a little to set the angle, all the way to lock the rear wheels. The number is the force at a full pull, against the car's own. 100% is a good start. Needs Direct inputs.", handbrake_pull, 0, 300, 10, "%", "off"),
                 switch!("Drift score", "Points for angle and speed while the rear slides. Changing direction keeps the run going; a spin or a crash loses it. Front, rear and all-wheel drive are scored fairly against each other.", drift_score),
-                header("Drift partner"),
+                header("Drift partner (experimental)"),
                 button("1. Record a route", "Press, close the menu and drive the route the way the partner should. For a lap, drive on past your start until it says recorded. Standing still for 5 seconds, or pressing this again, ends it. A new route replaces the old one.", Ask::Record),
                 switch!("Copy of your car", "The partner drives a copy of your car: same paint, parts and engine power. Off: it takes a car that stands nearby.", partner_copy),
                 button("2. Partner's car", "Puts the partner's car and its driver 10 metres in front of you: leave room there. With Copy of your car off it takes the car you got out of last, or else the nearest one.", Ask::Car),
-                button("3. Partner drives", "Be near the start of the route. It counts to four, then the partner drives it the way you did, a little different each lap. Leave it a metre of room on both sides: it does not see walls. Press again to stop it.", Ask::Go),
+                button("3. Partner drives", "Be near the start of the route. It counts to four, then the partner drifts it after your recording. It steers by itself and keeps to your line, a little different each lap. Leave it a metre of room on both sides: it does not see walls or traffic. It can still spin. Press again to stop it.", Ask::Go),
                 num!("Partner speed", "How fast it drives, against your recording. Stay close to 100%: a slide only works near the speed it was driven at, so it keeps between 85 and 110% while it copies you.", partner_speed, 50, 130, 5, "%"),
                 button("Let the partner go", "Takes the partner's car and driver away. If they came from the street, the game gets them back.", Ask::LetGo),
             ],
@@ -420,8 +422,8 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
                 guide("Numb, no feeling for the road", "Road & car effects page: raise Kerbs and bumps and Rough ground. Force feedback page: a little less Damping."),
                 guide("Too much buzzing on rough roads", "Road & car effects page: lower Rough ground, then Kerbs and bumps."),
                 guide("Kerbs and crashes too hard", "Road & car effects page: lower Kerbs and bumps, and Collisions (50 to 25%)."),
-                guide("Too light or too heavy in a slide", "Force feedback page: Weight left in a slide. Lower (70 to 50%) makes countersteering lighter, higher keeps more weight. Weight transfer also makes a slide lighter."),
-                guide("No warning before the front slides", "Force feedback page: lower Goes light after (150 to 125%)."),
+                guide("Too light or too heavy in a slide", "Force feedback page: Weight left in a slide. Lower (70 to 50%) makes countersteering lighter, higher keeps more weight. Weight transfer also makes a slide lighter. With Sim steering on: Caster instead."),
+                guide("No warning before the front slides", "Force feedback page: lower Goes light after (150 to 125%). With Sim steering on: lower Caster."),
                 guide("Too heavy when parked", "Force feedback page: lower Parked weight. Or Force details page: lower Parked: at most (1.00 to 0.60 Nm)."),
                 guide("Steering too slow or too quick", "Steering page: Range: cars. Lower is quicker; 540 to 720 works well. Only one car: Range in this car on the This car page."),
                 guide("Only one car feels wrong", "Get in it and open the This car page. What you set there is kept for that car alone."),
@@ -512,6 +514,8 @@ fn applies(label: &str, s: &Settings) -> bool {
         "Ratio: all cars" | "Ratio in this car" => s.steer_one_to_one,
         "Hands slide on the wheel" => s.cabin_wheel,
         "Bleed-off time" => s.hold_boost,
+        "Caster" => s.sim_steering,
+        "Weight transfer" | "Weight left in a slide" | "Goes light after" => !s.sim_steering,
         _ => true,
     }
 }
@@ -1032,6 +1036,23 @@ mod tests {
     }
 
     #[test]
+    fn sim_steering_dims_what_it_replaces_and_keeps_their_values() {
+        let mut p = Profile::default();
+        (p.settings.v3_nose, p.settings.v3_fade_min) = (100, 70);
+        let mut m = Menu::default();
+        let row = |m: &mut Menu, p: &Profile, label: &str| m.view(p).rows.into_iter().find(|r| r.label == label).unwrap();
+        go_to(&mut m, &mut p, 0, "Sim steering");
+        assert!(row(&mut m, &p, "Caster").inactive);
+        m.nav(&mut p, Nav::Right);
+        assert!(p.settings.sim_steering && !row(&mut m, &p, "Caster").inactive);
+        for label in ["Weight transfer", "Weight left in a slide", "Goes light after"] {
+            assert!(row(&mut m, &p, label).inactive, "{label}");
+        }
+        assert_eq!(row(&mut m, &p, "Caster").value, "5.0°");
+        assert_eq!((p.settings.v3_nose, p.settings.v3_fade_min), (100, 70), "there again when it is switched off");
+    }
+
+    #[test]
     fn the_steering_mode_dims_what_does_not_apply() {
         let mut p = Profile::default();
         let mut m = Menu::default();
@@ -1284,8 +1305,17 @@ mod tests {
         assert!(!s.ffb_safety && !s.cabin_wheel && s.clutch_bite == 0);
         assert!(!s.drift_camera && s.moving_first_person == 0);
         assert_eq!((s.v3_nose, s.ffb_kerbs, s.ffb_water), (0, 0, 0));
+        assert!(!s.sim_steering);
         let old: Profile = serde_json::from_str("{\"settings\":{\"ffb\":true}}").unwrap();
         assert_eq!(old.settings, s, "and in a profile from before");
+    }
+
+    #[test]
+    fn the_menu_says_that_the_partner_is_experimental_and_sees_nothing() {
+        let pages = pages();
+        let drifting = &pages.iter().find(|p| p.0 == "Drifting").unwrap().1;
+        assert!(drifting.iter().any(|i| i.label == "Drift partner (experimental)"));
+        assert!(drifting.iter().find(|i| i.label == "3. Partner drives").unwrap().help.contains("does not see walls or traffic"));
     }
 
     #[test]
@@ -1348,7 +1378,7 @@ mod tests {
     #[test]
     fn every_setting_the_menu_had_is_still_in_it() {
         // 0.50.0's, before the pages were regrouped and renamed: a setting goes out only on purpose
-        const HAD: &str = "added_psi bleed_secs blinker_cancel cabin_wheel clutch_bite clutch_threshold cruise_accel cruise_decel dash_colours direct_brake_pad_only direct_inputs drift_camera drift_camera_share drift_score drift_tyres ffb ffb_flat ffb_flip ffb_kerbs ffb_landing ffb_nitrous ffb_rear ffb_road ffb_safety ffb_shift ffb_strength ffb_water foot_pedals_walk foot_wheel_turns gauge_pos gauge_size gauge_style h_shifter handbrake_pull hands_slide hold_boost insane_reverse limit_offset manual_ignition moving_first_person nitrous_any overlay pad_clutch pad_shift_down pad_shift_up paddles_direct partner_copy partner_speed rain rain_level raw_steering slow_motion slow_percent smoke smoke_bright soft_lock speed_kmh speed_limit start_manual steer_one_to_one steer_range_bike steer_range_boat steer_range_car steer_ratio theme v3_collision v3_fade_end v3_fade_min v3_full_lat10 v3_nose v3_resist v3_resist_deadband v3_resist_from v3_resist_full v3_scrub v3_scrub_break v3_scrub_full10 v3_scrub_relax v3_scrub_stiff v3_scrub_zero10 v3_smooth_ms v3_viscous v3_viscous_max v3_wheelbase_nm10 wet_road wheel_rotation";
+        const HAD: &str = "added_psi bleed_secs blinker_cancel cabin_wheel caster10 clutch_bite clutch_threshold cruise_accel cruise_decel dash_colours direct_brake_pad_only direct_inputs drift_camera drift_camera_share drift_score drift_tyres ffb ffb_flat ffb_flip ffb_kerbs ffb_landing ffb_nitrous ffb_rear ffb_road ffb_safety ffb_shift ffb_strength ffb_water foot_pedals_walk foot_wheel_turns gauge_pos gauge_size gauge_style h_shifter handbrake_pull hands_slide hold_boost insane_reverse limit_offset manual_ignition moving_first_person nitrous_any overlay pad_clutch pad_shift_down pad_shift_up paddles_direct partner_copy partner_speed rain rain_level raw_steering sim_steering slow_motion slow_percent smoke smoke_bright soft_lock speed_kmh speed_limit start_manual steer_one_to_one steer_range_bike steer_range_boat steer_range_car steer_ratio theme v3_collision v3_fade_end v3_fade_min v3_full_lat10 v3_nose v3_resist v3_resist_deadband v3_resist_from v3_resist_full v3_scrub v3_scrub_break v3_scrub_full10 v3_scrub_relax v3_scrub_stiff v3_scrub_zero10 v3_smooth_ms v3_viscous v3_viscous_max v3_wheelbase_nm10 wet_road wheel_rotation";
         let mut has: Vec<String> = Vec::new();
         for (_, items) in pages() {
             for item in items {

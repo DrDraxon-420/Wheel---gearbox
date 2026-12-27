@@ -352,6 +352,8 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
     let mut v3_steps = 0u32;
     let mut v3_lat_peak = 0.0f32;
     let mut v3_us_min = 1.0f32;
+    // the rack with the front tyres gripping and sliding: sum of |Nm| and steps, each
+    let mut rack_by_grip = [(0.0f32, 0u32); 2];
     let mut v3_clipped = 0u32;
     // steps with the game's own tyre forces
     let mut v3_tyre_steps = 0u32;
@@ -1520,6 +1522,11 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                         v3_lat_peak = v3_lat_peak.max(p.front_lat.abs());
                         v3_us_min = v3_us_min.min(p.understeer);
                         v3_tyre_steps += u32::from(p.from_tyres);
+                        // (straight ahead there is nothing to weigh: a corner starts at a fifth of the grip peak)
+                        if p.slip > 0.2 && motion.is_some_and(|(t, _)| t.speed_fwd.abs() > 5.0) {
+                            let g = &mut rack_by_grip[usize::from(p.slip >= 1.0)];
+                            *g = (g.0 + p.rack.abs(), g.1 + 1);
+                        }
                         if f.constant.abs() >= 0.999 {
                             v3_clipped += 1;
                         }
@@ -1707,10 +1714,22 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 let names = ["rack", "damping", "rack friction", "scrub", "collision", "total"];
                 let parts: Vec<String> = names.iter().zip(v3_sum.iter().zip(v3_peak)).map(|(name, (sum, peak))| format!("{name} {:.2}/{peak:.2}", sum / n)).collect();
                 log::line(format!(
-                    "IKT model (Nm average/peak, driving): {}; the rack from the game's tyre forces in {:.0}% of steps; front sideways up to {v3_lat_peak:.1} m/s², understeer factor down to {v3_us_min:.2}, full force {:.1}% of the time",
+                    "IKT model (Nm average/peak, driving): {}; the rack from the game's tyre forces in {:.0}% of steps; front sideways up to {v3_lat_peak:.1} m/s², {} down to {v3_us_min:.2}, full force {:.1}% of the time",
                     parts.join(", "),
                     v3_tyre_steps as f32 * 100.0 / n,
+                    if profile.settings.sim_steering { "sim steering's levers" } else { "understeer factor" },
                     v3_clipped as f32 * 100.0 / n,
+                ));
+            }
+            let [grip, slide] = std::mem::take(&mut rack_by_grip);
+            if grip.1 + slide.1 > 0 {
+                let st = &profile.settings;
+                let avg = |(sum, n): (f32, u32)| if n > 0 { format!("{:.2} Nm average over {n} steps", sum / n as f32) } else { "never".to_string() };
+                log::line(format!(
+                    "steering force ({}): front tyres gripping in a corner {}, sliding {}",
+                    if st.sim_steering { format!("Sim steering, caster {:.1} deg", st.caster10 as f32 / 10.0) } else { "Sim steering off".to_string() },
+                    avg(grip),
+                    avg(slide),
                 ));
             }
             v3_sum = [0.0; 6];
@@ -1725,8 +1744,9 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 let st = &profile.settings;
                 let car = profile.car(super::carmap::current_model());
                 let now = format!(
-                    "settings: wheelbase {:.1} Nm, strength {}% (this car {}%), full force at {:.1} m/s², reverse {}; fade end {}% min {}%; weight transfer {}%, kerbs {}%, water {}%; damping {:.3} Nm per deg/s up to {:.2} Nm; resistance {:.2} Nm {}..{} deg/s, dead zone {:.2} Nm; scrub {}% ({:.2} Nm/deg, break {:.2} Nm, {:.2} m, {:.1}..{:.1} m/s); smoothing {} ms; surface {}%, collision {}%; steering {}, wheel {} deg, car range {} deg{}",
+                    "settings: wheelbase {:.1} Nm, strength {}% (this car {}%), full force at {:.1} m/s², reverse {}; sim steering {}; fade end {}% min {}%; weight transfer {}%, kerbs {}%, water {}%; damping {:.3} Nm per deg/s up to {:.2} Nm; resistance {:.2} Nm {}..{} deg/s, dead zone {:.2} Nm; scrub {}% ({:.2} Nm/deg, break {:.2} Nm, {:.2} m, {:.1}..{:.1} m/s); smoothing {} ms; surface {}%, collision {}%; steering {}, wheel {} deg, car range {} deg{}",
                     st.v3_wheelbase_nm10 as f32 / 10.0, st.ffb_strength, car.force, st.v3_full_lat10 as f32 / 10.0, if st.ffb_flip { "ON" } else { "off" },
+                    if st.sim_steering { format!("ON, caster {:.1} deg (fade and weight transfer not used)", st.caster10 as f32 / 10.0) } else { "off".to_string() },
                     st.v3_fade_end, st.v3_fade_min, st.v3_nose, st.ffb_kerbs, st.ffb_water,
                     st.v3_viscous as f32 / 1000.0, st.v3_viscous_max as f32 / 100.0, st.v3_resist as f32 / 100.0, st.v3_resist_from, st.v3_resist_full, st.v3_resist_deadband as f32 / 100.0,
                     st.v3_scrub, st.v3_scrub_stiff as f32 / 100.0, st.v3_scrub_break as f32 / 100.0, st.v3_scrub_relax as f32 / 100.0, st.v3_scrub_full10 as f32 / 10.0, st.v3_scrub_zero10 as f32 / 10.0,

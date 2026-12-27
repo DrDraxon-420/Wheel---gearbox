@@ -1,11 +1,205 @@
 # Changelog
 
-## 0.44.2 – public version
+## 0.56.0 – Sim steering, Head movement, and a drift partner to try
+
+**Sim steering.** One switch on the Force feedback page, off until switched on. Off, the force is the same as before.
+
+- **New: Sim steering.** The front tyres' force, which was always the game's own, now pulls through the two levers it has in a real car and in Assetto Corsa:
+  the suspension's (caster), which stays in a slide and turns the wheel into the countersteer, and the tyre's own, which is gone just before the front lets go.
+- **New: Caster**, 0 to 12 degrees, 5 to start with. Higher = heavier and a harder pull into the countersteer. Lower = lighter, and a clearer warning before the front slides.
+- **What it replaces while it is on:** Weight transfer, Weight left in a slide, Goes light after. They are dimmed and keep their values.
+- **A firmer middle, and what keeps it calm:** the wheel is firmer around straight ahead. A little extra damping there, only while the front tyres grip, is meant to keep it from
+  swinging with the hands off. In a slide it runs as free as before.
+- The log says every 30 seconds how strong the pull was with the front tyres gripping and sliding, with Sim steering on or off, so the two can be compared.
+- Assetto Corsa's own code is closed. This is written from what its makers and others say about it, and from tyre textbooks.
+- Tried in the game on a 3.9 Nm Moza R3. Not tried on any other wheel yet.
+
+**Head movement.** On the Camera & slow-mo page, off until switched on.
+
+- **New: Head movement.** In first person the driver's head turns into corners and slides, leans with the turn and moves a little under braking and gas. It rests while you look
+  around, look back or aim. The number is how strong it is. It writes the direction and place of the game's first person camera; switched off, it writes nothing.
+- The idea is from WheelFFB (gorys4121) and fp-drivecam (reqlay); the code is our own.
+
+**The drift partner, experimental.** On the Drifting page. How to use it and what it cannot do: README, "The drift partner".
+
+- **New: record a route** by driving it once. It keeps your line, speed, angle, pedals, clutch and gear, and lasts between sessions.
+- **New: a partner that drifts it.** The mod has the game make a copy of your car and a driver for it, and steers that car itself, like a controller with steering help.
+  Your recording is the suggestion, staying on your line comes first.
+- Stuck, it gets itself free or is put back on the route. It never backs into your car. **Let the partner go** removes car and driver.
+- **New: `partner-data.csv`** beside the log, only while you record or the partner drives: what both cars did, for finding out why it lost the car.
+- It does not see walls, traffic or parked trailers, and it can still spin. Tried on jaxe only.
+
+
+## 0.54.0 – two more Christmas looks
+
+Only colours. Everything of 0.53.1 is in it, and nothing drives differently.
+
+- **Candy cane:** deep red panels, the pages in red and white stripes. On the gauge the revs go from mint to white, then red.
+- **North Pole:** a blue night, the pages in the colours of the northern lights. On the gauge the revs go from green to ice blue, then red.
+- Both are in Menu theme and in Gauge colours, after Christmas. Nobody gets them without picking them.
+- The knob of a switch is dark where the switch is nearly white. Blade and Christmas look as before.
+
+## 0.53.1 – the grip reading, right
+
+- **Fixed: a car's grip peak could be read far too high.** The log said 16.5 degrees for an Elegy, a recording of that drive shows about 6. When a quick slide went past
+  the angles in between, the mod took the first one it had seen after the gap. Now every degree around the peak has to be read first. The fault is older than 0.53.0, but 0.53.0 kept
+  the number for the next drive.
+- **Fixed: grass and sand no longer count.** They grip less at every angle and bent the road's curve; two odd readings of a Sultan (3.5 and 9.5 degrees) came after driving on them.
+- A reading takes longer now, and driving only on loose ground gives none. A wrong number kept by 0.53.0 goes with the next reading.
+- Tried on three recordings from hundreds of starting points: 5.5 to 8.5 degrees, nearly all 5.5 to 7.5. It was 5.5 to 20.5.
+
+## 0.53.0 – each car's grip, remembered
+
+- **New: the grip peak read from a car's front tyres is kept for the next drive.** The wheel goes light past it in a slide, and until it was read, nothing went light: a minute
+  of driving in one log, with the rear out over nine times, after every start. A car that has been read once now has it from the first corner.
+- The car is still read again after every start, and the newest reading is kept: a car can have other tyres by then. When the two differ, the wheel goes over to the new one
+  in a few seconds.
+- **Changed: a car's very first reading comes in over 5 seconds.** It came in at once, in the middle of the slide that gave it.
+- Kept in a small file of its own, `wheel-gearbox-grip.json`, beside the settings. The settings file is not touched. Deleting it is safe: the cars are read anew.
+- No new setting. With a reading in place the force is worked out as before.
+
+## 0.52.0 – Christmas colours
+
+Only colours. Nothing drives differently, and every setting stays as it is: whoever wants Christmas picks it.
+
+- **Menu theme, Christmas:** pine green panels, a red name block, snow-white text, and the pages as a string of lights (red, green, gold, ice blue, orange).
+- **The gauges in it:** the revs go from green to gold, then red; the gear is gold. Red is kept for the redline, the brake, sliding tyres and warnings.
+- **Gauge colours, Christmas:** the same for the six dashboards, with any menu theme.
+- Blade was known to the code as "the last theme". A theme after it would have taken its page colours; it has a name of its own now. Its menu is the same as in
+  0.51.0, pixel for pixel.
+
+## 0.51.0 – a menu that explains itself
+
+Only names, places and explanations. Every setting of 0.50.0 is there with the same steps and limits, nothing drives differently, and saved settings and buttons
+stay: they are kept under names of their own, not under what the menu calls them.
+
+- **Fifteen pages in a new order:** setting up (Controls, Wheel & pedals), how it steers and feels (Steering, Force feedback, Force details, Road & car
+  effects), the car (This car, Gearbox, Everyday driving, Drifting), the extras (Turbo & cheats, Weather & smoke, Camera & slow-mo, Display), Help.
+- **What belongs to the car you are in is on one page** (was on three), and so is everything that bumps, tugs or thumps (was on four).
+- **Every explanation is written again:** what you notice, what lower and higher do, and where to start. No more names of other mods, formulas or old settings in them.
+- **Water is Puddles, Wet road is Ground wetness,** and each says where the other one is.
+- A row the car has no value of its own for says "usual" and what that is; before, the text ran into its slider.
+- The chosen value on a yellow or green page is dark on light, so it can be read. Help entries no longer show arrows that did nothing.
+
+| Before | Now | Page now |
+| --- | --- | --- |
+| Water | **Puddles** | Road & car effects |
+| Wet road | **Ground wetness** | Weather & smoke |
+| Surface | **Rough ground** | Road & car effects |
+| Strength | **Overall strength** | Force feedback |
+| Tyre force | **Cornering for full force** | Force feedback |
+| Minimum strength | **Weight left in a slide** | Force feedback |
+| Fade end | **Goes light after** | Force feedback |
+| Tyre scrub | **Parked weight** | Force feedback |
+| Stiffness, Breakaway torque, Relaxation length | **Parked: builds up**, **at most**, **lets go after** | Force details |
+| Full-strength speed, Zero-strength speed | **Parked: full below**, **gone above** | Force details |
+| Frame smoothing | **Force smoothing** | Force details |
+| Damping cap | **Damping at most** | Force details |
+| Friction release | **Friction lets go above** | Force details |
+| Range per vehicle / Fixed ratio | **Same range / Same ratio** | Steering |
+| Car, Bike, Boat | **Range: cars**, **bikes**, **boats** | Steering |
+| Steering ratio | **Ratio: all cars** | Steering |
+| Steering ratio in this car | **Ratio in this car** | This car |
+| Steering lock in this car | **Steering angle** | This car |
+| Engine power in this car | **Engine power** | This car |
+| Traction loss in this car | **Wheelspin** | This car |
+| Handbrake by pull | **Gradual handbrake** | Drifting |
+| Anti-lag bleed-off | **Bleed-off time** | Turbo & cheats |
+| Slow motion (the switch) | **Slow motion button** | Camera & slow-mo |
+| Pad: shift up, shift down, clutch | **Shift up button**, **Shift down button**, **Clutch button** | Gearbox |
+| Limit offset, Cruise slows | **Over or under the limit**, **Cruise slows down** | Everyday driving |
+| Gauge overlay, Dashboard colours | **Show the gauge**, **Gauge colours** | Display |
+| Controls: Dashboard | **Gauge style** | Controls |
+
+Same name, other page: Force in this car and Range in this car (This car), Rear slide, Gear shifts, Landings, Nitrous kick, Collisions and Flat tyres (Road & car
+effects), Drift tyres and Drift score (Drifting), Anti-lag, Added boost, Nitrous in any car and Insane reverse (Turbo & cheats), Rain and Tyre smoke
+(Weather & smoke), Drift camera (Camera & slow-mo), Ignition button, Blinkers cancel, Speed limit, Walk with pedals and Turn with wheel (Everyday driving),
+the Invert lines, Reverse force direction and Force safety (Wheel & pedals), the tuning guide (Help).
+
+## 0.50.0 – second cleanup
+
+Everything of 0.49.0 is in it. Nothing new in the menu, and every setting that is still there keeps its value.
+
+- **Gone from the menu: Road feel, Body roll, Quick detail and the two crossovers.** Driven without them, nothing was missing. Kerbs and bumps,
+  Surface and Weight transfer do that work. With those five at 0 the force is the same as before, to the last digit.
+- **Gone inside: checks whose question is answered.** What the car's steering does against the wheel (dips, flicks, the assist's share), how
+  often the game reads the wheel's presses, where the camera is a frame later, whether the rim follows the force (never clear in a real
+  drive; the hands-off check after a steering setup stays), which way the force swings near centre, what name and grip a puddle has, what
+  number a road surface has, and the suspension data. With them nearly half of the lines in the log.
+- **Lighter on the way:** a wheel is read from the game in one go instead of eleven, the gearbox is looked up 4 times a second instead of over 100,
+  the game's tyre curve is no longer gathered once its grip peak is known, and the game is no longer asked for its steering angle once the
+  car's steering lock is measured.
+- **Fixed: "weight transfer: from 0%" in the log.** That was no car, not a light nose.
+- The tuning guide says how to make countersteering lighter: Minimum strength, on FFB tuning.
+
+## 0.49.0 – anti-lag that spools faster and bleeds off slowly
+
+- **Changed: with Anti-lag on the turbo builds faster,** about twice as fast as the game's at good revs. Low down, where the game hardly builds any,
+  it takes about half a second to full. Gas with the clutch in builds twice as fast as before too, still only to about 9 psi.
+- **Changed: the pressure bleeds off slowly** when you are not at full gas, from full to nothing in 6 seconds. Before, it was held for 5 seconds
+  and then gone at once.
+- **New: Anti-lag bleed-off** (Experiments page), 1 to 30 seconds.
+- **Fixed: half gas in a drift dropped the pressure.** The hold ended once the gas was a third in for 0.3 seconds, and only full gas builds.
+- **Changed: Added boost goes in steps of 1 psi.**
+- Removed: the one try whether the engine takes more than full pressure (it does not: the game keeps 14.5 psi at most), the 30 second torque
+  line and the counting of kept writes. The line about a lift is shorter: what was there, what was left, how long to full.
+
+## 0.48.0 – cleaned up
+
+Everything of 0.47.0 is in it. Nothing new in the menu, and every setting that is still there keeps its value.
+
+- **Gone from the menu: Sensitivity** (it cancelled itself out, and above 100% it stopped the car short of full lock) and **Full rim** as a steering
+  mode (set the range to your Wheel rotation: the same thing; a profile that was on it is changed over by itself).
+- **Gone inside:** the old force feedback model, which the menu could not reach any more, the old suspension kick that Kerbs and bumps replaced,
+  and 32 of the 140 saved settings, which did nothing. The force itself is worked out as before.
+- **Fixed: the check for a reversed force direction never ran.** It sat inside the old model. The log now says every so often whether the rim moves
+  with the force ("direction check").
+- **Fixed: "a game reading every 35 ms" in the log was a fixed number.** It is measured now.
+- **Fixed: with Direct inputs off the range did not steer.** The soft lock held the rim at the range while the car was still steered over the
+  whole rim. Fixed ratio and the ranges now count there too.
+
+## 0.47.0 – a clutch kick builds boost
+
+- **Changed: Anti-lag builds boost with the clutch in.** Gas on the clutch fills the gauge, faster with more revs, at about half the speed of
+  an engine under load and only to about 9 psi of the car's 14.5. What was there already is kept, as before. Before this a kick at walking
+  pace began with an empty gauge and ended with one.
+- **After the clutch comes out that boost stays for a second** and then fades, unless the car makes more itself. At the low revs of
+  such a kick the game would let it go at once.
+- Off the clutch nothing changes. Without Anti-lag nothing builds. In a car without a turbo it needs Added boost, as before.
+- The log's line about a kick now says what the clutch built and what was left half a second later.
+- The one try whether the engine takes more than full pressure never got its turn in the last drive; it now needs a shorter pull.
+
+## 0.46.0 – kerbs, water and the weight on the nose, felt in the wheel
+
+- **New: Kerbs and bumps** (Road & parked feel page, off until switched on). A quick knock as a front wheel is pushed up, to the side that
+  hits, harder the faster it goes up. A speed bump under both wheels gives a jolt with no side. The body rolling or diving does not count.
+- **New: Water** (same page, off). The game keeps what each tyre stands in. A front tyre in a puddle tugs the wheel to its side, then mostly
+  lets go; under both tyres there is no pull, only uneven water. In a slide no pull stays.
+- **New: Weight transfer** (Force feedback page, off). The steering gets heavier as the nose loads up under braking and lighter as it lifts on
+  the gas. It never pushes by itself, and in a slide it only ever makes the wheel lighter.
+- **Renamed: the old Weight transfer is Body roll** and sits on Road & parked feel (was Parked feel). It works as before and keeps its value.
+- **Fixed: hard kerbs were thrown away as reading errors.** The mod took a whole frame's movement of the wheel for 8 ms of it, so a kerb read
+  about four times too fast.
+- One landing does not hit twice: while the landing thump plays, the knocks leave it alone.
+- The log says how many knocks and puddles there were, and whether the game itself gives less grip in a puddle.
+
+## 0.45.0 – turbo pressure, anti-lag, added boost, landings and the nitrous in the wheel
+
+- **New: Anti-lag** (Experiments page, off until switched on). The game keeps a turbo pressure of its own. Off the gas or on the clutch the
+  mod holds it where it was, for 5 seconds at most, and lets go when you are back at full gas. No more power than the car has. It does
+  nothing in a car without a turbo.
+- **New: Added boost** (same page, off, 5 to 45 psi). Extra engine power that follows the car's own boost gauge: it builds at full gas,
+  drops when you lift and stays there with Anti-lag on. Works in every car. On top of Engine power in this car.
+- **New: Landings and Nitrous kick** (Drift & handbrake page, both off). A thump when both front wheels come down, harder the higher the
+  jump was, and a short shudder as the nitrous fires.
+- The log says whether a car has a turbo, what every lift did to the pressure, with and without Anti-lag, whether the game keeps the
+  value it is given, and how the torque goes with the pressure. In a turbo car with Added boost on it also tries once, for a quarter
+  second, whether the engine takes more than the gauge's own full pressure.
+
+## 0.44.2 – slow motion on one press
 
 - **Changed: the Slow motion button** switches on with one press and off with the next, so there is nothing to hold while you drive.
   Getting out of the car ends it too.
-- The drift score's switch is on the Drift & handbrake page.
-- Settings saved by a test version load; what this version does not have is dropped.
 
 ## 0.44.0, 0.44.1 – cameras
 
@@ -117,7 +311,6 @@ Made from 0.33.0. The clutch kick, boost and anti-lag of 0.34.0 to 0.36.0 are no
 - **Handbrake by pull** (off by default): the handbrake brakes by how far you pull it.
 - **Line lock, Two-step and Slow motion** (off by default): buttons that work while held. Set them on the Controls page.
 - Backfires are not in: no name for the game's own backfire effect was found, and the mod does not guess one.
-- None of this has been tried in the game yet.
 
 ## 0.30.1 – rain stays on jaxe
 
@@ -134,7 +327,7 @@ Made from 0.33.0. The clutch kick, boost and anti-lag of 0.34.0 to 0.36.0 are no
 - Drawn with plain DirectX 12 in jaxe's FSR step, so it is not tied to NVIDIA. It needs FSR as the upscaler in the launcher.
 - Nothing is drawn, and FSR's call is passed on untouched, while it is off or 14 seconds after the last smoke.
 - The log says when it connects, the first picture with smoke, what it costs the graphics card, and why it is not drawn.
-- Not tried in the game or on a real graphics card yet. The game's own tyre smoke is still there too, other cars do not push
+- The game's own tyre smoke is still there too, other cars do not push
   the smoke, and FSR is not told how the smoke moves, so it may smear a little.
 
 ## 0.29.2 – rain works on this game

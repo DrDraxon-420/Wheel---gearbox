@@ -15,6 +15,8 @@ const PULLING_AWAY: f32 = 2.5;
 const BACK: [f32; TRIES as usize] = [5.0, 8.0, 11.0];
 const BACKWARDS: f32 = 3.5;
 const BACK_TIME: f32 = 4.0;
+/// Not even this far, metres, after so many seconds: it is wedged and will not come out that way.
+const WEDGED: (f32, f32) = (1.0, 2.5);
 /// Then over to the line, m/s and seconds at most.
 const OVER: f32 = 5.0;
 const OVER_TIME: f32 = 6.0;
@@ -60,6 +62,8 @@ pub struct Unstuck {
     along: f32,
     beside: P3,
     waited: bool,
+    /// The last time it tried to back up it did not move.
+    wedged: bool,
 }
 
 /// Where the car is.
@@ -96,6 +100,7 @@ impl Unstuck {
                 // (the same place a lap later begins again)
                 if (s.along - self.along).abs() > ELSEWHERE {
                     self.tries = 0;
+                    self.wedged = false;
                 }
                 if self.still < if self.rolled { STUCK } else { PULLING_AWAY } {
                     self.waited &= self.still > 0.0;
@@ -106,7 +111,8 @@ impl Unstuck {
                     return (None, first.then_some(Word::Waits));
                 }
                 self.tries += 1;
-                if self.tries > TRIES {
+                // (neither back nor forward: a second go at it changes nothing)
+                if self.tries > TRIES || (self.wedged && self.tries > 1) {
                     return (None, Some(Word::GaveUp));
                 }
                 (self.along, self.beside) = (s.along, s.path.at(s.along));
@@ -117,7 +123,9 @@ impl Unstuck {
                 let t = t + dt;
                 let gone = (car.at[0] - from[0]).hypot(car.at[1] - from[1]);
                 let enough = gone >= BACK[(self.tries.clamp(1, TRIES) - 1) as usize].min(s.room + gone - 1.0);
-                if enough || t > BACK_TIME {
+                let wedged = gone < WEDGED.0 && t > WEDGED.1;
+                if enough || wedged || t > BACK_TIME {
+                    self.wedged = wedged;
                     self.doing = Doing::Over(0.0);
                     self.still = 0.0;
                     return (Some(Hands { hand: 1.0, ..Hands::default() }), Some(Word::Backed(gone, t)));
@@ -263,17 +271,27 @@ mod tests {
     }
 
     #[test]
-    fn a_car_that_cannot_be_freed_is_given_up_after_three_tries() {
+    fn a_car_that_cannot_be_freed_is_given_up() {
         // no reverse in this one
         let mut w = World::new(4.0, 0.0, &[[-4.0, 32.45]]);
         w.reverse = false;
         let mut u = Unstuck { rolled: true, ..Unstuck::default() };
         let words = w.run(&mut u, 90.0, f32::INFINITY);
         assert_eq!(words.last(), Some(&Word::GaveUp), "{words:?}");
-        assert_eq!(words.iter().filter(|w| matches!(w, Word::Stuck(_))).count(), 3, "{words:?}");
         assert!(words.iter().any(|w| matches!(w, Word::Backed(m, _) if *m < 0.5)));
         u.restart();
         assert!(!u.busy());
+    }
+
+    /// In game 2026-12-27 (0.54.0) it drove into a semi trailer: no way back or forward, but it pushed for nine seconds and
+    /// was on its second try when its driver was gone.
+    #[test]
+    fn wedged_in_a_trailer_it_gives_up_after_one_try_both_ways() {
+        let mut w = World::new(4.0, 0.0, &[[-4.0, 32.45], [-4.0, 27.55]]);
+        let mut u = Unstuck { rolled: true, ..Unstuck::default() };
+        let words = w.run(&mut u, 7.0, f32::INFINITY);
+        assert_eq!(words.len(), 3, "within seven seconds: {words:?}");
+        assert!(matches!(words[..], [Word::Stuck(1), Word::Backed(..), Word::GaveUp]), "{words:?}");
     }
 
     #[test]

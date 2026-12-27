@@ -262,6 +262,10 @@ pub struct Settings {
     pub v3_fade_min: u32,
     /// How much heavier the steering gets with the nose loaded and lighter with it lifted, percent.
     pub v3_nose: u32,
+    /// Sim steering: the tyres' force on the caster's and the tyre's own lever (`crate::trail`), and the caster, tenths of a
+    /// degree. On, `v3_fade_end`, `v3_fade_min` and `v3_nose` do nothing.
+    pub sim_steering: bool,
+    pub caster10: u32,
     /// Thousandths of a newton-metre per degree a second.
     pub v3_viscous: u32,
     pub v3_viscous_max: u32,
@@ -418,6 +422,8 @@ impl Default for Settings {
             v3_fade_end: 150,
             v3_fade_min: 25,
             v3_nose: 0,
+            sim_steering: false,
+            caster10: (crate::trail::CASTER_DEG * 10.0) as u32,
             v3_viscous: 5,
             v3_viscous_max: 10,
             v3_resist: 20,

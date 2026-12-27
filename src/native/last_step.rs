@@ -43,6 +43,37 @@ pub const PARTNER: usize = 1;
 /// The partner's calls: steered here, and by who the game says steers (0, 1, 2, 3, anything else).
 static PARTNERS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
+/// What the game's own steering help wanted to add, before it was taken out: the partner's car, and yours. Calls while the
+/// car slides, the sum of its sizes and the largest, in thousandths of full steering.
+static HELP: [[AtomicU64; 3]; 2] = [const { [const { AtomicU64::new(0) }; 3] }; 2];
+/// Whether each of the two cars slides now, told by who steers it.
+static SLIDES: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+
+pub fn slides(who: usize, on: bool) {
+    SLIDES[who].store(on, Relaxed);
+}
+
+fn helps(who: usize, help: f32) {
+    if SLIDES[who].load(Relaxed) && help.is_finite() {
+        let size = (help.abs() * 1000.0).min(1e6) as u64;
+        let [n, sum, most] = &HELP[who];
+        n.fetch_add(1, Relaxed);
+        sum.fetch_add(size, Relaxed);
+        most.fetch_max(size, Relaxed);
+    }
+}
+
+/// What the game's help offered in slides since the last call: average and most, shares of full steering.
+fn help(who: usize) -> String {
+    let [n, sum, most] = [0, 1, 2].map(|i: usize| HELP[who][i].swap(0, Relaxed));
+    if n == 0 { "not seen in a slide".into() } else { format!("{:.3} on average, {:.3} at most", sum as f64 / 1000.0 / n as f64, most as f64 / 1000.0) }
+}
+
+/// Whether the game's own steering help runs for a car with a driver of the game's, beside yours, for the log.
+pub fn help_report() -> String {
+    format!("the game's own help wanted to add, in slides, of full steering: {}; in your car: {}", help(PARTNER), help(MINE))
+}
+
 /// The partner's counts since the last call, for the log.
 pub fn partner_report() -> String {
     let n: [u64; 6] = std::array::from_fn(|i| PARTNERS[i].swap(0, Relaxed));
@@ -104,6 +135,8 @@ pub unsafe extern "C" fn before(regs: *mut Regs) {
         PARTNERS[1 + (mode as usize).min(4)].fetch_add(1, Relaxed);
         PARTNERS[0].fetch_add(u64::from(left.is_some()), Relaxed);
     }
+    // SAFETY: the function's fourth argument, as the thunk saved it.
+    helps(who, unsafe { hook::saved_xmm_f32(regs, 3) });
     if let Some(v) = left {
         // SAFETY: the thunk loads the registers from these slots when this returns.
         unsafe {
@@ -345,7 +378,11 @@ mod hooked {
         assert_eq!(game(mine, 0.25, 0.0, 0.125, 3), 0.375, "set by the game itself");
         assert_eq!(game(theirs, 0.25, 0.0, 0.125, 1), 0.375, "another car");
         set(1, theirs, 0.75, tick::now_ms());
+        slides(PARTNER, true);
         assert_eq!(game(theirs, 0.25, 0.0, 0.125, 2), 0.75);
+        slides(PARTNER, false);
+        assert_eq!(game(theirs, 0.25, 0.0, 0.5, 2), 0.75);
+        assert!(help_report().contains("0.125 on average, 0.125 at most; in your car: not seen"), "{}", help_report());
         assert_eq!(game(mine, 0.25, 0.0, 0.125, 2), -0.5);
         let_go(MINE);
         assert_eq!(game(mine, 0.25, 0.0, 0.125, 1), 0.375, "let go");
