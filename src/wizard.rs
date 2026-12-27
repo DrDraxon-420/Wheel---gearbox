@@ -249,15 +249,6 @@ impl Wizard {
         Wizard { steps, idx: 0, run: None, profile: existing.unwrap_or_default(), settle: DEFAULT_SETTLE, rest: Vec::new(), changed: false }
     }
 
-    /// The two shift paddles (paddles of their own, no longer the pad's B and X).
-    pub fn paddles(existing: Option<Profile>) -> Self {
-        let steps = vec![
-            Kind::Paddle(true),
-            Kind::Paddle(false),
-        ];
-        Wizard { steps, idx: 0, run: None, profile: existing.unwrap_or_default(), settle: DEFAULT_SETTLE, rest: Vec::new(), changed: false }
-    }
-
     /// The other rim buttons.
     pub fn buttons(existing: Option<Profile>) -> Self {
         let steps = vec![
@@ -328,7 +319,8 @@ impl Wizard {
     }
 
     /// Seconds between a prompt and the start of measuring (more when the user has to close a menu first).
-    pub fn with_settle(mut self, seconds: f64) -> Self {
+    #[cfg(test)]
+    fn with_settle(mut self, seconds: f64) -> Self {
         self.settle = seconds.max(0.0);
         self
     }
@@ -773,7 +765,7 @@ mod tests {
         let mut existing = Profile::default();
         // a rim button on 13 as B from before: the paddle taught on 13 takes it
         existing.buttons.push(ButtonBinding { device: key("wheel"), button: 13, to: PadButton::B });
-        let mut w = Wizard::paddles(Some(existing));
+        let mut w = Wizard { profile: existing, ..Wizard::with_steps(vec![Kind::Paddle(true), Kind::Paddle(false)]) };
         drive(&mut w, |idx, dt| rig(0, 32767, 32767, 0, -32768, (dt > 1.5).then_some(if idx == 0 { 13 } else { 12 })));
         let p = w.into_profile();
         let find = |up: bool| p.paddles.iter().find(|b| b.up == up).map(|b| b.button);

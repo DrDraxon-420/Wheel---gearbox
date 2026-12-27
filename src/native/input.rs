@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Media::{timeBeginPeriod, timeEndPeriod};
+use windows_sys::Win32::Media::timeBeginPeriod;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
@@ -14,12 +14,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindow
 use super::actions::Block;
 use super::{carfx, gearbox, handling, log, overlay, tick, xinput};
 use crate::profile::parse_key;
-use crate::ffb::{FfbDriver, Model, Tuning, Wheel};
+use crate::ffb::{FfbDriver, Wheel};
 use crate::tune::{Action, Menu, Nav};
 use crate::extras::{Cheat, Codes, FlatFeel};
 use crate::wizard::Wizard;
 use crate::paddles::{Paddle, Paddles};
-use crate::mapper::{build_pad, read_controls, DeviceSnapshot, Mode};
+use crate::mapper::{build_pad, read_controls, steer_at, DeviceSnapshot, Mode};
 use crate::pad::PadButton;
 use crate::profile::{AxisRole, Profile};
 use crate::sdl::Sdl;
@@ -201,8 +201,12 @@ fn publish(profile: &Profile) {
     super::smoke::AMOUNT.store(s.smoke, Relaxed);
     super::smoke::BRIGHT.store(s.smoke_bright, Relaxed);
     carfx::DRIFT.store(s.drift_tyres, Relaxed);
-    super::score::SCORE_ON.store(s.drift_score, Relaxed);
+    super::tandem::SCORE_ON.store(s.drift_score, Relaxed);
+    super::tandem::COPY.store(s.partner_copy, Relaxed);
+    super::tandem::SPEED.store(s.partner_speed, Relaxed);
     carfx::NITROUS_ANY.store(s.nitrous_any, Relaxed);
+    carfx::NITROUS_FELT.store(s.ffb_nitrous > 0, Relaxed);
+    super::turbo::set(s.hold_boost, s.bleed_secs, s.added_psi);
     carfx::BLINKER_CANCEL.store(s.blinker_cancel, Relaxed);
 }
 
@@ -259,6 +263,8 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
     };
     let save_path = active.clone().unwrap_or_else(|| data_dir.join(PROFILE_FILE));
     publish(&profile);
+    super::tandem::load(&data_dir);
+    super::carmap::load_grip(&data_dir);
 
     // Without SDL3 there is no wheel, but a controller still has the gearbox, the gauge and the menu.
     let mut sdl = match load_sdl(&data_dir, &dll_dir, &exe_dir) {
@@ -279,7 +285,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         profile.settings.key_direct, profile.settings.key_manual, profile.settings.key_overlay, profile.settings.key_ffb, profile.settings.key_mode, profile.settings.key_wheel
     ));
 
-    // SAFETY: balanced with timeEndPeriod (never reached: the thread lives as long as the game); ~1 ms sleeps.
+    // SAFETY: never ended with timeEndPeriod: the thread lives as long as the game; ~1 ms sleeps.
     unsafe { timeBeginPeriod(1) };
 
     let mut keys = Keys { prev: Vec::new() };
@@ -339,24 +345,18 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
     let mut last_watch = Instant::now();
     let mut loops = 0u64;
     let mut ffb: Option<FfbDriver> = None;
-    let mut ffb_model = Model::new();
     let mut ffb_v3 = crate::ffb3::ModelV3::new();
     // the IKT model's parts over 30 s, for the log: sum of |Nm| per part, peaks, steps
-    let mut v3_sum = [0.0f32; 7];
-    let mut v3_peak = [0.0f32; 7];
+    let mut v3_sum = [0.0f32; 6];
+    let mut v3_peak = [0.0f32; 6];
     let mut v3_steps = 0u32;
     let mut v3_lat_peak = 0.0f32;
     let mut v3_us_min = 1.0f32;
-    let mut v3_share = (f32::INFINITY, f32::NEG_INFINITY);
     let mut v3_clipped = 0u32;
-    // the load part against the rack: his telemetry has them together (+0.56); against each other = sides swapped
-    let mut v3_corr = [0.0f64; 3];
-    // the game's tyre forces against the stand-in: steps from tyres, and their agreement (sum xy, xx, yy)
+    // steps with the game's own tyre forces
     let mut v3_tyre_steps = 0u32;
     let mut v3_settings_logged = String::new();
-    let mut v3_vs = [0.0f64; 3];
     // Health, for the 30-second log: model steps, how many had a fresh reading, the oldest reading used.
-    let mut steer_writers_logged = false;
     let mut health_steps = 0u32;
     let mut health_fresh = 0u32;
     let mut health_oldest = Duration::ZERO;
@@ -390,11 +390,9 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
     let mut car_lock: Option<f32> = None;
     let mut lock_tuner = handling::LockTuner::default();
     let mut wheel_jumps = 0u32;
-    let mut force_side: Option<bool> = None;
-    let mut force_flips = 0u32;
-    let mut centre_time = 0.0f32;
     let mut wheel_jump_max = 0.0f32;
     let mut car_probe = super::carmap::Probe::default();
+    let mut grip_ease = crate::grip::EaseIn::default();
     let mut traction = handling::TractionTuner::default();
     let mut handbrake = handling::HandbrakeTuner::default();
     let mut slow_prev = false;
@@ -402,13 +400,17 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
     let mut shift_feel = crate::drift::ShiftFeel::default();
     let mut rear_feel = crate::drift::RearFeel::default();
     let mut feel_logged = (0u32, 0u32, 0u32, 0u32);
+    let mut landing_feel = crate::jolts::Landing::default();
+    let mut nitrous_feel = crate::jolts::Nitrous::default();
+    let mut road_feel = crate::road_feel::RoadFeel::default();
+    let mut road_check = Instant::now();
+    // weight transfer: the lightest and heaviest it made the wheel, for the log
+    let mut nose_range = (1.0f32, 1.0f32);
+    let mut jolts_logged = (0u32, 0u32);
     let mut feel_check = Instant::now();
     let mut power_asked: (u32, Instant) = (0, Instant::now());
-    // Whether the force turns the rim the way it pushes: settles "Reverse force direction" from the wheel.
-    let mut dir_check = crate::ffb::DirCheck::default();
 
     // The force feedback settings, logged when they change (logs did not say what a tester had set).
-    let mut settings_logged = String::new();
     // The game paused (its pause flag, 0.17.1): forces fade out, and start again when it carries on.
     let mut was_paused = false;
     let mut dir_test: Option<(Instant, Option<f32>, Option<f32>)> = None;
@@ -446,6 +448,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
             menu.set_devices(devices.clone());
             menu.set_lock(f32::from_bits(overlay::LOCK_DEG.load(Relaxed)));
             menu.set_car(super::carmap::current_model());
+            menu.set_tandem(super::tandem::rows());
         }
 
         // An in-game setup: the wizard reads every device; its prompts lead on the banner, its results show as
@@ -655,7 +658,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         if hot_pressed.contains(&crate::profile::hotkey::DASH) {
             profile.settings.gauge_style = (profile.settings.gauge_style + 1) % crate::tune::GAUGE_STYLES.len() as u32;
             changed = true;
-            overlay::message(format!("dashboard: {}", crate::tune::GAUGE_STYLES[profile.settings.gauge_style as usize]), 1.5);
+            overlay::message(format!("gauge style: {}", crate::tune::GAUGE_STYLES[profile.settings.gauge_style as usize]), 1.5);
         }
         if edges[0] {
             profile.settings.direct_inputs = !profile.settings.direct_inputs;
@@ -806,34 +809,20 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         let wheel_live = wheel_on && handed.is_none();
         super::camera::WHEEL_DRIVING.store(wheel_live && mode == Mode::Car && setup.is_none(), Relaxed);
         let controls = read_controls(&profile, &devices).filter(|_| setup.is_none() && wheel_live).map(|mut c| {
-            // 1:1 steering: the rim turns the front wheels by the steering ratio; past the car's lock the soft lock
-            // holds the rim. Otherwise full rim = full lock, as before.
+            // How far the rim turns to the car's lock: 1:1 steering takes the car's own lock and the steering ratio, the
+            // ranges this vehicle type's range. Past it the soft lock holds the rim.
             let s = &profile.settings;
-            let norm = (c.steer / s.steering_gain.max(0.1)).clamp(-1.0, 1.0);
-            rim_deg_now = norm * s.wheel_rotation as f32 / 2.0;
-            if s.steer_one_to_one {
-                let rim_deg = norm * s.wheel_rotation as f32 / 2.0;
+            rim_deg_now = c.steer * s.wheel_rotation as f32 / 2.0;
+            let half = if s.steer_one_to_one {
                 let ratio = profile.strength_and_ratio(super::carmap::current_model()).1;
-                let soft_deg = (lock_rad.to_degrees() * ratio.max(1) as f32).max(10.0);
-                c.steer = (rim_deg / soft_deg).clamp(-1.0, 1.0);
-                wheel_beyond = if s.soft_lock && rim_deg.abs() > soft_deg { (rim_deg.abs() - soft_deg) / soft_deg * rim_deg.signum() } else { 0.0 };
-                past_deg = wheel_beyond * soft_deg;
-            } else if s.steer_ranges {
-                // IKT's soft lock: this vehicle type's range of rim is full lock; past it the wall
-                let per_car = profile.car(super::carmap::current_model()).range;
-                let range = match super::carmap::vehicle_kind() {
-                    2 => s.steer_range_bike,
-                    3 => s.steer_range_boat,
-                    _ if per_car > 0 => per_car,
-                    _ => s.steer_range_car,
-                };
-                let half = (range.min(s.wheel_rotation).max(30) as f32) / 2.0;
-                c.steer = (rim_deg_now / half).clamp(-1.0, 1.0);
-                wheel_beyond = if s.soft_lock && rim_deg_now.abs() > half { (rim_deg_now.abs() - half) / half * rim_deg_now.signum() } else { 0.0 };
-                past_deg = wheel_beyond * half;
+                (lock_rad.to_degrees() * ratio.max(1) as f32).max(10.0)
             } else {
-                (wheel_beyond, past_deg) = (0.0, 0.0);
-            }
+                profile.range(super::carmap::vehicle_kind(), super::carmap::current_model()) as f32 / 2.0
+            };
+            let past;
+            (c.steer, past) = steer_at(rim_deg_now, half);
+            wheel_beyond = if s.soft_lock { past } else { 0.0 };
+            past_deg = wheel_beyond * half;
             // A jump in the wheel's own reading between two reads 8 ms apart: a sensor or USB glitch, not a hand.
             if (c.steer - game_input).abs() > if c.steer.abs() < 0.15 { 0.06 } else { 0.25 } {
                 wheel_jumps += 1;
@@ -933,7 +922,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         let in_car = setup.is_none() && mode == Mode::Car && wheel_on;
         let slow = in_car && !menu.open && crate::actions::held(&profile, &devices).contains(&crate::actions::SLOW_ID);
         if slow && !slow_prev && !s.slow_motion {
-            overlay::message("slow motion is off: switch it on, Drift & handbrake page", 3.0);
+            overlay::message("the slow motion button is off: switch it on in the menu, Camera & slow-mo page", 3.0);
         }
         slow_prev = slow;
         if super::drift::gave_up() {
@@ -942,6 +931,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         super::drift::want(slow_switch.step(slow, in_car && s.slow_motion), s.slow_percent);
         // The cameras, and the way back out of first person.
         super::camera::DRIFT_SHARE.store(if s.drift_camera { s.drift_camera_share.clamp(1, 100) } else { 0 }, Relaxed);
+        super::first_person::STRENGTH.store(s.moving_first_person.min(150), Relaxed);
         camera_switch.step(mode == Mode::Car, game_focused(), tick::now_ms());
         // The handbrake by how far it is pulled (with the pedals written straight into the car).
         let by_pull = if s.direct_inputs { s.handbrake_pull.min(300) } else { 0 };
@@ -1111,13 +1101,21 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         // The wheel's pad: never the clutch as LB (the gearbox takes the pedal directly), never the paddles in a car
         // when they shift directly.
         // (nothing reaches the game from the wheel while a setup binds it)
-        let wheel_pad = build_pad(&profile, &devices, mode, tick::DIRECT_ACTIVE.load(Relaxed), false).filter(|_| setup.is_none() && wheel_on).map(|mut p| {
+        let direct = tick::DIRECT_ACTIVE.load(Relaxed);
+        let wheel_pad = build_pad(&profile, &devices, mode, direct).filter(|_| setup.is_none() && wheel_on).map(|mut p| {
             // H-shifter in R: the pedals on the controller swap too (the throttle is the game's reverse, its
             // left trigger; the brake its right). The direct throttle was already backward, but the throttle pedal also
             // pressed the right trigger, "accelerate", which the game took as braking while rolling back: the fronts
             // locked.
             if mode == Mode::Car && gearbox::h_reverse() == Some(true) {
                 std::mem::swap(&mut p.left_trigger, &mut p.right_trigger);
+            }
+            // steering through the controller (Direct inputs off, or not up yet) follows the range or 1:1 too: the soft
+            // lock held the rim at the range while the stick was still counted over the whole rim
+            if mode == Mode::Car && !direct {
+                if let Some(c) = &controls {
+                    p.lx = crate::pad::stick(c.steer);
+                }
             }
             // the paddles when they do not shift (on foot, in menus, or "Paddles shift directly" off): the pad's B and X,
             // as they always were
@@ -1258,7 +1256,9 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                     publish(&profile);
                     save_due = Some(Instant::now() + Duration::from_millis(800));
                 }
-                if let Some(a) = out.action {
+                if let Some(Action::Tandem(a)) = out.action {
+                    super::tandem::ask(a);
+                } else if let Some(a) = out.action {
                     // The page stays open and leads; nothing reaches the game until it is done.
                     let existing = Some(profile.clone());
                     setup = Some(match a {
@@ -1268,6 +1268,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                         Action::SetupButtons => Wizard::buttons(existing),
                         Action::SetupShifter => Wizard::shifter(existing),
                         Action::One(slot) => Wizard::one(existing, slot),
+                        Action::Tandem(_) => unreachable!("handled above"),
                     });
                     log::line(format!("setup: {a:?} started"));
                 }
@@ -1317,7 +1318,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                     // At rest either trigger may start/reverse a vehicle. Physical pedal state above is unchanged.
                     if tick::forward_speed().abs() < 0.8 { pad.left_trigger = 0; pad.right_trigger = 0; }
                 }
-                // the clutch pedal as LB is the gearbox's in a manual car (Manual 6's rule), never the game's LB
+                // LB is the clutch in a manual car (Manual 6's rule), never the game's LB
                 if mode == Mode::Car && gearbox::is_installed() && gearbox::is_manual() {
                     pad.buttons &= !PadButton::LeftShoulder.bit();
                 }
@@ -1414,7 +1415,6 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                     Ok((driver, text)) => {
                         log::line(text);
                         ffb = Some(driver);
-                        ffb_model.reset();
                         guard.restart();
                         ffb_tries = 0;
                         ffb_last_step = Instant::now();
@@ -1490,30 +1490,15 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 let dt = now_i.saturating_duration_since(ffb_last_step).as_secs_f32();
                 ffb_last_step = now_i;
                 let motion = if !paused {
-                    tick::telemetry().map(|(mut t, age)| {
-                        // The front tyres straight from the car map, read here on the device thread every 8 ms
-                        // . Through the game's script tick they came 20 to 28 times a second, up to 130 ms
-                        // old: the force lagged the car.
-                        t.tyres = super::carmap::front_tyres();
-                        let g = gearbox::reading();
-                        if g.driving && g.rpm > 0 {
-                            t.engine = Some(crate::ffb::Engine { revs: g.revs, rpm: g.rpm as f32 });
-                        }
-                        (t, age)
-                    })
+                    // (with the front tyres as the car map has them, read on this thread every 8 ms: through the game's
+                    // script tick they came 20 to 28 times a second, up to 130 ms old, and the force lagged the car)
+                    tick::telemetry()
                 } else {
                     None
                 };
                 // The game's steering input is right-positive here; the model's wheel sign is the same.
                 let wheel = Wheel { input: game_input, lock_rad, beyond: wheel_beyond };
-                let mut tuning = Tuning::from_settings(&profile.settings);
-                let mass = super::carmap::current_mass().map_or(1.0, |m| crate::ffb::mass_factor(m, profile.settings.ffb_mass as f32 / 100.0));
-                tuning.strength = (tuning.strength * profile.strength_and_ratio(super::carmap::current_model()).0 * mass).min(1.0);
-                // the grip peak from the game's own tyre data, when found
-                if let Some(p) = super::carmap::tyre_peak_slip() {
-                    tuning.slip_peak = p;
-                }
-                let forces = if profile.settings.ffb_model == 0 {
+                let mut forces = {
                     let mut v3t = crate::ffb3::V3Tuning::from_settings(&profile.settings);
                     v3t.strength = (v3t.strength * profile.strength_and_ratio(super::carmap::current_model()).0).min(1.0);
                     if let Some(m) = super::carmap::current_mass() {
@@ -1521,47 +1506,36 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                     }
                     // the grip peak from the game's own tyre curve; until read, no understeer fade (the game's force
                     // already falls past its peak; a guessed peak made the force jump 25% to 100% through drifts)
-                    v3t.slip_peak = super::carmap::tyre_peak_slip().unwrap_or(f32::INFINITY);
+                    (v3t.slip_peak, v3t.fade_share) = grip_ease.step(dt, super::carmap::cars_entered(), super::carmap::tyre_peak_slip());
                     let f = ffb_v3.step(dt, motion, wheel, rim_deg_now, &v3t);
                     let p = ffb_v3.parts;
+                    nose_range = (nose_range.0.min(p.nose), nose_range.1.max(p.nose));
                     if motion.is_some_and(|(t, _)| t.speed_fwd.abs() > 1.0) {
-                        let v = [p.rack, p.load, p.viscous, p.resist, p.scrub, p.collision, p.total];
-                        for i in 0..7 {
+                        let v = [p.rack, p.viscous, p.resist, p.scrub, p.collision, p.total];
+                        for i in 0..v.len() {
                             v3_sum[i] += v[i].abs();
                             v3_peak[i] = v3_peak[i].max(v[i].abs());
                         }
                         v3_steps += 1;
                         v3_lat_peak = v3_lat_peak.max(p.front_lat.abs());
                         v3_us_min = v3_us_min.min(p.understeer);
-                        v3_share = (v3_share.0.min(p.share), v3_share.1.max(p.share));
-                        if p.from_tyres {
-                            v3_tyre_steps += 1;
-                            v3_vs[0] += (p.front_lat * p.stand_in) as f64;
-                            v3_vs[1] += (p.front_lat * p.front_lat) as f64;
-                            v3_vs[2] += (p.stand_in * p.stand_in) as f64;
-                        }
-                        v3_corr[0] += (p.rack * p.load) as f64;
-                        v3_corr[1] += (p.rack * p.rack) as f64;
-                        v3_corr[2] += (p.load * p.load) as f64;
+                        v3_tyre_steps += u32::from(p.from_tyres);
                         if f.constant.abs() >= 0.999 {
                             v3_clipped += 1;
                         }
                     }
                     f
-                } else {
-                    ffb_model.step(dt, motion, wheel, &tuning)
                 };
                 // Flat tyres and bare rims on top; on its roof the car has little to say.
-                let mut forces = forces;
                 if let Some((t, _)) = motion {
-                    let rough = t.tyres.and_then(|t| t.surface).map_or(0.0, |s| s.rough);
+                    let rough = t.tyres.and_then(|t| t.rough).unwrap_or(0.0);
                     let extra = flat_feel.step(dt, carfx::tyres(), if t.in_air { 0.0 } else { t.speed_fwd }, rough, profile.settings.ffb_flat as f32 / 100.0);
                     forces.constant = (forces.constant + extra * (profile.settings.ffb_strength.min(100) as f32 / 100.0)).clamp(-1.0, 1.0);
                     if carfx::STATE.load(Relaxed) & carfx::state::ROLLED != 0 {
                         forces.constant *= 0.25;
                     }
                 }
-                // Gear shifts and the rear sliding, on top of either model.
+                // Gear shifts and the rear sliding, on top.
                 {
                     let s = &profile.settings;
                     let share = s.ffb_strength.min(100) as f32 / 100.0;
@@ -1573,7 +1547,42 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                         Some((t, _)) => rear_feel.step(dt, t.tyres.filter(|_| !t.in_air).map(|t| t.rear_slip), t.speed_fwd, t.speed_side, t.yaw_rate, s.ffb_rear.min(200) as f32 / 100.0),
                         None => rear_feel.step(dt, None, 0.0, 0.0, 0.0, 0.0),
                     };
-                    forces.constant = (forces.constant + (shift.push + rear.push) * share).clamp(-1.0, 1.0);
+                    // The front wheels landing and the nitrous firing.
+                    let landing = landing_feel.step(dt, motion.map(|(t, _)| t.tyres.map_or(if t.in_air { 0.0 } else { 1.0 }, |y| y.ground)), motion.map_or(0.0, |(t, _)| t.speed_up), s.ffb_landing.min(200) as f32 / 100.0);
+                    let fires = motion.is_some().then(|| carfx::STATE.load(Relaxed) & carfx::state::NITROUS != 0);
+                    let nitrous = nitrous_feel.step(dt, fires, s.ffb_nitrous.min(200) as f32 / 100.0);
+                    let jolts = (landing_feel.count, nitrous_feel.count);
+                    if jolts != jolts_logged {
+                        // the first of each kind and then every tenth
+                        if jolts.0 != jolts_logged.0 && (jolts.0 == 1 || jolts.0 % 10 == 0) {
+                            log::line(format!("wheel feel: landing {} thumped (fell at {:.1} m/s after {:.2} s in the air)", jolts.0, landing_feel.last.0, landing_feel.last.1));
+                        }
+                        if jolts.1 != jolts_logged.1 && (jolts.1 == 1 || jolts.1 % 10 == 0) {
+                            log::line(format!("wheel feel: nitrous shot {} kicked", jolts.1));
+                        }
+                        jolts_logged = jolts;
+                    }
+                    // Kerbs, bumps and water, in Nm against the base; a landing's hit is the landing thump's, when that is on.
+                    let road = {
+                        let t = motion.map(|(t, _)| t);
+                        let tyres = t.and_then(|t| t.tyres);
+                        let amounts = crate::road_feel::Amounts { kerbs: s.ffb_kerbs.min(200) as f32 / 100.0, water: s.ffb_water.min(200) as f32 / 100.0 };
+                        let slide = crate::road_feel::slide(tyres.map_or(0.0, |y| y.rear_slip));
+                        let nm = road_feel.step(dt, tyres.and_then(|y| y.fronts), t.map_or(0.0, |t| t.speed_fwd), slide, landing_feel.settling(), amounts);
+                        nm / (s.v3_wheelbase_nm10.clamp(5, 300) as f32 / 10.0)
+                    };
+                    if road_check.elapsed() >= Duration::from_secs(30) {
+                        road_check = Instant::now();
+                        let n = road_feel.take_tally();
+                        if n != Default::default() {
+                            log::line(format!("road feel: {}", crate::road_feel::tell(&n, s.ffb_kerbs, s.ffb_water)));
+                        }
+                        let (lo, hi) = std::mem::replace(&mut nose_range, (1.0, 1.0));
+                        if s.v3_nose > 0 && hi - lo > 0.01 {
+                            log::line(format!("weight transfer: the steering went from {:.0}% (nose light) to {:.0}% (nose loaded) of itself", lo * 100.0, hi * 100.0));
+                        }
+                    }
+                    forces.constant = (forces.constant + (shift.push + rear.push + landing.push + nitrous.push + road) * share).clamp(-1.0, 1.0);
                     if shift.vibration * share > forces.vibration {
                         (forces.vibration, forces.vibration_hz) = (shift.vibration * share, shift.hz);
                     }
@@ -1586,7 +1595,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 }
                 // The force safety: the last look before the wheel gets it.
                 if profile.settings.ffb_safety {
-                    let wall = if profile.settings.ffb_model == 0 { crate::ffb3::wall(wheel_beyond, profile.settings.v3_wheelbase_nm10.clamp(5, 300) as f32 / 10.0) } else { crate::ffb::wall(wheel_beyond) };
+                    let wall = crate::ffb3::wall(wheel_beyond, profile.settings.v3_wheelbase_nm10.clamp(5, 300) as f32 / 10.0);
                     let live = motion.filter(|(_, age)| *age <= crate::ffb::STALE_AFTER).map(|(t, _)| t);
                     let look = crate::guard::Look {
                         live: live.is_some(),
@@ -1652,9 +1661,6 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                         }
                     }
                 }
-                if profile.settings.ffb {
-                    dir_check.push(forces.constant, wheel.input);
-                }
                 if let Some((_, age)) = motion {
                     health_steps += 1;
                     if age <= crate::ffb::STALE_AFTER {
@@ -1663,17 +1669,6 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                     health_oldest = health_oldest.max(age);
                 }
                 overlay::FORCE.store(forces.constant.to_bits(), Relaxed);
-                // Near centre at speed: how often the force swings from one side to the other (an oscillation
-                // there feels like a flickering stick).
-                let moving = motion.is_some_and(|(t, _)| t.speed_fwd > 5.0);
-                if moving && game_input.abs() < 0.1 && forces.constant.abs() > 0.03 {
-                    let side = forces.constant > 0.0;
-                    if force_side.is_some_and(|s| s != side) {
-                        force_flips += 1;
-                    }
-                    force_side = Some(side);
-                    centre_time += dt;
-                }
                 let center = profile.axes.get(&AxisRole::Steering).and_then(|b| b.center).unwrap_or(0);
                 super::watchdog::stage(4);
                 driver.apply(&forces, center, force_flip(&profile), now_i);
@@ -1682,6 +1677,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
 
         super::watchdog::stage(5);
         // Menu changes saved once they stop for a moment.
+        super::tandem::save(&data_dir);
         if save_due.is_some_and(|t| Instant::now() >= t) {
             save_due = None;
             match profile.save(&save_path) {
@@ -1699,113 +1695,44 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         perf.2 += busy;
         perf.3 = perf.3.max(busy);
         if perf.0.elapsed() >= Duration::from_secs(30) {
-            if let Some(r) = super::actions::report() {
-                log::line(r);
-            }
-            log::line(format!("game controller: the game's pad update ran {} times", super::padwriter::runs()));
-            let (calls, held, followed) =
-                (super::camera::CALLS.swap(0, Relaxed), super::camera::HELD.swap(0, Relaxed), super::camera::FOLLOWED.swap(0, Relaxed));
-            if calls > 0 {
-                log::line(format!("car camera: the game's auto-center ran {calls} times while the wheel drove, {held} of them held (not following); the mod let {followed} follow"));
-            }
             let secs = perf.0.elapsed().as_secs_f64();
             let ticks = tick::TICK_COUNT.swap(0, Relaxed);
             let tick_sum = tick::TICK_US_SUM.swap(0, Relaxed);
             let tick_max = tick::TICK_US_MAX.swap(0, Relaxed);
-            let (gap_sum, gap_n) = (tick::GAP_SUM.swap(0, Relaxed), tick::GAP_N.swap(0, Relaxed));
-            if gap_n > 0 {
-                log::line(format!(
-                    "assist gap while sliding: {:.3} average over {gap_n} samples (0 = the game steers exactly as the wheel); raw steering: the wheel rode in the game's own steering write {} times, other game writes zeroed {} times, the mod wrote steering itself {} times",
-                    gap_sum as f64 / 1000.0 / gap_n as f64,
-                    super::steer::REPLACED.swap(0, Relaxed),
-                    super::steer::ZEROED.swap(0, Relaxed),
-                    super::steer::OURS_WRITES.swap(0, Relaxed),
-                ));
-            }
-            for r in [super::last_step::report(secs), super::cabin_wheel::report(secs), super::driver_hands::report(), super::camera::report(secs), super::first_person::report(), gearbox::slip_report()].into_iter().flatten() {
+            for r in [super::last_step::report(secs), super::cabin_wheel::report(secs), super::driver_hands::report(), super::camera::report(secs), super::first_person::report(secs)].into_iter().flatten() {
                 log::line(r);
             }
-            // The game code writing steering, once it is learned (once a run).
-            if !steer_writers_logged && super::steer::CARRIER.load(Relaxed) != 0 {
-                steer_writers_logged = true;
-                let base = super::image::base() as u64;
-                let carrier = super::steer::CARRIER.load(Relaxed);
-                let list: Vec<String> = (0..4)
-                    .filter_map(|i| {
-                        let w = super::steer::WRITERS[i].load(Relaxed);
-                        (w != 0).then(|| {
-                            let tag = if w == carrier { " (carries the wheel)" } else { "" };
-                            format!("game+{:#x} {} writes{tag}", w.wrapping_sub(base), super::steer::WRITER_COUNTS[i].load(Relaxed))
-                        })
-                    })
-                    .collect();
-                log::line(format!("raw steering: the game writes steering from {}", list.join(", ")));
-            }
-            // The car's steering in slides: a dip is it falling toward centre while the wheel holds (what you see as
-            // the wheels flicking back).
-            let slide_ticks = tick::SLIDE_TICKS.swap(0, Relaxed);
-            if slide_ticks > 0 {
-                let dips = tick::DIPS.swap(0, Relaxed);
-                let at = tick::DIP_AT.swap(0, Relaxed);
-                log::line(format!(
-                    "slide steering: {slide_ticks} ticks sliding with the wheel turned; the car's steering dipped toward centre {dips} times ({} of them back within 0.15 s, longest {} ms, deepest {:.2}: sent {:+.2}, the game read {:+.2}); the game's own steering got through raw steering {} times",
-                    tick::DIP_SHORT.swap(0, Relaxed),
-                    tick::DIP_LONGEST.swap(0, Relaxed),
-                    f32::from_bits(tick::DIP_MAX.swap(0, Relaxed) as u32),
-                    f32::from_bits(at as u32),
-                    f32::from_bits((at >> 32) as u32),
-                    super::steer::PASSED.swap(0, Relaxed),
-                ));
-            }
-            // Where a flicker comes from: the wheel's reading jumping, or the game steering away from the wheel.
-            let flicks = tick::FLICKS.swap(0, Relaxed);
-            if centre_time > 1.0 {
-                log::line(format!(
-                    "centre check: near centre at speed for {centre_time:.0} s, the force swung side to side {force_flips} times ({:.1} a second; a calm wheel is under about 1)",
-                    force_flips as f32 / centre_time
-                ));
-            }
-            force_flips = 0;
-            centre_time = 0.0;
             if v3_steps > 0 {
                 let n = v3_steps as f32;
-                let names = ["rack", "load", "damping", "rack friction", "scrub", "collision", "total"];
-                let parts: Vec<String> = (0..7).map(|i| format!("{} {:.2}/{:.2}", names[i], v3_sum[i] / n, v3_peak[i])).collect();
+                let names = ["rack", "damping", "rack friction", "scrub", "collision", "total"];
+                let parts: Vec<String> = names.iter().zip(v3_sum.iter().zip(v3_peak)).map(|(name, (sum, peak))| format!("{name} {:.2}/{peak:.2}", sum / n)).collect();
                 log::line(format!(
-                    "IKT model (Nm average/peak, driving): {}; the rack from the game's tyre forces (+0xB40) in {:.0}% of steps, against the stand-in {:+.2}, the stand-in {:.0}% as big; front sideways up to {v3_lat_peak:.1} m/s², understeer factor down to {v3_us_min:.2}, front share of the load {:.2}..{:.2} (0.50 = not read), full force {:.1}% of the time; load with the rack {:+.2} (his drive +0.56; below 0 = the front wheels' sides are swapped)",
+                    "IKT model (Nm average/peak, driving): {}; the rack from the game's tyre forces in {:.0}% of steps; front sideways up to {v3_lat_peak:.1} m/s², understeer factor down to {v3_us_min:.2}, full force {:.1}% of the time",
                     parts.join(", "),
                     v3_tyre_steps as f32 * 100.0 / n,
-                    v3_vs[0] / (v3_vs[1] * v3_vs[2]).sqrt().max(1e-9),
-                    (v3_vs[2] / v3_vs[1].max(1e-9)).sqrt() * 100.0,
-                    v3_share.0,
-                    v3_share.1,
                     v3_clipped as f32 * 100.0 / n,
-                    v3_corr[0] / (v3_corr[1] * v3_corr[2]).sqrt().max(1e-9)
                 ));
             }
-            v3_sum = [0.0; 7];
-            v3_peak = [0.0; 7];
+            v3_sum = [0.0; 6];
+            v3_peak = [0.0; 6];
             v3_steps = 0;
             v3_lat_peak = 0.0;
             v3_us_min = 1.0;
-            v3_share = (f32::INFINITY, f32::NEG_INFINITY);
             v3_clipped = 0;
-            v3_corr = [0.0; 3];
             v3_tyre_steps = 0;
-            v3_vs = [0.0; 3];
             {
-                // the settings in use, whenever they change (the V3 model's too)
+                // the settings in use, whenever they change
                 let st = &profile.settings;
                 let car = profile.car(super::carmap::current_model());
                 let now = format!(
-                    "settings: wheelbase {:.1} Nm, strength {}% (this car {}%), full force at {:.1} m/s², reverse {}; fade end {}% min {}%; load low {}% at {:.1} Hz, mid {}% to {} Hz, high {}%; damping {:.3} Nm per deg/s up to {:.2} Nm; resistance {:.2} Nm {}..{} deg/s, dead zone {:.2} Nm; scrub {}% ({:.2} Nm/deg, break {:.2} Nm, {:.2} m, {:.1}..{:.1} m/s); smoothing {} ms; surface {}%, collision {}%; steering {}, wheel {} deg, car range {} deg{}",
+                    "settings: wheelbase {:.1} Nm, strength {}% (this car {}%), full force at {:.1} m/s², reverse {}; fade end {}% min {}%; weight transfer {}%, kerbs {}%, water {}%; damping {:.3} Nm per deg/s up to {:.2} Nm; resistance {:.2} Nm {}..{} deg/s, dead zone {:.2} Nm; scrub {}% ({:.2} Nm/deg, break {:.2} Nm, {:.2} m, {:.1}..{:.1} m/s); smoothing {} ms; surface {}%, collision {}%; steering {}, wheel {} deg, car range {} deg{}",
                     st.v3_wheelbase_nm10 as f32 / 10.0, st.ffb_strength, car.force, st.v3_full_lat10 as f32 / 10.0, if st.ffb_flip { "ON" } else { "off" },
-                    st.v3_fade_end, st.v3_fade_min, st.v3_load_low, st.v3_load_low_hz10 as f32 / 10.0, st.v3_load_mid, st.v3_load_high_hz, st.v3_load_high,
+                    st.v3_fade_end, st.v3_fade_min, st.v3_nose, st.ffb_kerbs, st.ffb_water,
                     st.v3_viscous as f32 / 1000.0, st.v3_viscous_max as f32 / 100.0, st.v3_resist as f32 / 100.0, st.v3_resist_from, st.v3_resist_full, st.v3_resist_deadband as f32 / 100.0,
                     st.v3_scrub, st.v3_scrub_stiff as f32 / 100.0, st.v3_scrub_break as f32 / 100.0, st.v3_scrub_relax as f32 / 100.0, st.v3_scrub_full10 as f32 / 10.0, st.v3_scrub_zero10 as f32 / 10.0,
                     st.v3_smooth_ms,
                     st.ffb_road, st.v3_collision,
-                    if st.steer_one_to_one { format!("1:1 at {}:1", profile.strength_and_ratio(super::carmap::current_model()).1) } else if st.steer_ranges { "range per vehicle".to_string() } else { "full rim".to_string() },
+                    if st.steer_one_to_one { format!("1:1 at {}:1", profile.strength_and_ratio(super::carmap::current_model()).1) } else { "range per vehicle".to_string() },
                     st.wheel_rotation, st.steer_range_car,
                     if car.range > 0 { format!(" (this car {})", car.range) } else { String::new() }
                 );
@@ -1813,72 +1740,6 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                     log::line(&now);
                     v3_settings_logged = now;
                 }
-            }
-            let mix = ffb_model.take_mix();
-            if mix.steps > 0 {
-                let n = mix.steps as f32;
-                log::line(format!(
-                    "force mix: rack (front tyres) {:.0}% average, {:.0}% peak; load made it up to {:.0}% heavier and {:.0}% lighter; bumps {:.1}% average, {:.0}% peak (the rack should lead, load shape it, bumps stay small)",
-                    100.0 * mix.rack_sum / n,
-                    100.0 * mix.rack_max,
-                    100.0 * mix.heavier_max,
-                    100.0 * mix.lighter_max,
-                    100.0 * mix.bumps_sum / n,
-                    100.0 * mix.bumps_max
-                ));
-                let st = &profile.settings;
-                let now_settings = format!(
-                    "force feedback settings: model {}, wheelbase {:.1} Nm, steering {} ratio {}:1, strength {}%, mass {}%, reverse {}, front tyre force {}%, grip loss {}%, build-up {}%, damper at speed {}% standing {}%, weight transfer {}%, road {}%, bumps {}%, lock-up {}%",
-                    if st.ffb_model == 0 { "IKT" } else { "previous" }, st.v3_wheelbase_nm10 as f32 / 10.0,
-                    if st.steer_one_to_one { "1:1" } else { "full rim = full lock" }, profile.strength_and_ratio(super::carmap::current_model()).1, st.ffb_strength, st.ffb_mass, if st.ffb_flip { "ON" } else { "off" }, st.ffb_cornering, st.ffb_slide, st.ffb_buildup, st.ffb_damper_min, st.ffb_damper, st.ffb_load, st.ffb_road, st.ffb_bumps, st.ffb_slip_feel
-                );
-                if now_settings != settings_logged {
-                    log::line(&now_settings);
-                    settings_logged = now_settings;
-                }
-                let (follow, changes) = dir_check.take();
-                if changes >= 300 {
-                    let flip = profile.settings.ffb_flip;
-                    log::line(if follow > 0.15 {
-                        format!("direction check: the rim moves with the force ({follow:+.2} over {changes} changes): Reverse force direction {} is right for this wheel", if flip { "ON" } else { "OFF" })
-                    } else if follow < -0.15 {
-                        format!("direction check: the rim moves AGAINST the force ({follow:+.2} over {changes} changes): Reverse force direction should be {} (it is {} now)", if flip { "OFF" } else { "ON" }, if flip { "ON" } else { "OFF" })
-                    } else {
-                        format!("direction check: unclear ({follow:+.2} over {changes} changes; held tight, or little force)")
-                    });
-                }
-                if mix.lock_secs > 0.0 || mix.spin_secs > 0.0 {
-                    log::line(format!(
-                        "force mix: the rim juddered {:.1} s for a front tyre locking and {:.1} s for one spinning",
-                        mix.lock_secs, mix.spin_secs
-                    ));
-                }
-                if true {
-                    log::line(format!(
-                        "force mix: the rack used the game's front tyre slip in {:.0}% of steps; checked against the car's movement {} times, {:.0}% agree (under about 70% would mean the lock or the sign is wrong)",
-                        100.0 * mix.game_tyre_steps as f32 / n,
-                        mix.checks,
-                        100.0 * mix.agree
-                    ));
-                }
-            }
-            let snaps = ffb_model.take_snaps();
-            if snaps.count > 0 {
-                log::line(format!(
-                    "slide check: the force snapped toward centre {} times while sliding (prediction {}, in-air flag {}, suspension kick {}, the game's reading jumped {})",
-                    snaps.count, snaps.prediction, snaps.air, snaps.kick, snaps.reading
-                ));
-            }
-            if flicks > 0 || wheel_jumps > 0 {
-                let at = tick::FLICK_AT.swap(0, Relaxed);
-                let max = f32::from_bits(tick::FLICK_MAX.swap(0, Relaxed) as u32);
-                log::line(format!(
-                    "flicker check: the wheel's own reading jumped {wheel_jumps} times (largest {wheel_jump_max:.2}); the car's steering was off the wheel while not sliding {flicks} times (by over 0.04 near centre, 0.12 elsewhere) (largest {max:.2}: sent {:+.2}, the game read {:+.2})",
-                    f32::from_bits(at as u32),
-                    f32::from_bits((at >> 32) as u32)
-                ));
-                wheel_jumps = 0;
-                wheel_jump_max = 0.0;
             }
             // Health: is each part doing its job?
             {
@@ -1895,9 +1756,9 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 };
                 let tel_part = if health_steps > 0 {
                     format!(
-                        "telemetry fresh in {:.0}% of steps (a game reading every {:.0} ms, oldest used {} ms)",
+                        "telemetry fresh in {:.0}% of steps ({}oldest used {} ms)",
                         100.0 * health_fresh as f64 / health_steps as f64,
-                        ffb_model.reading_interval() * 1000.0,
+                        ffb_v3.take_interval().map_or(String::new(), |s| format!("a game reading every {:.0} ms, ", s * 1000.0)),
                         health_oldest.as_millis()
                     )
                 } else {
@@ -1906,7 +1767,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 let car = super::carmap::current_model();
                 let tune = profile.car(car);
                 log::line(format!(
-                    "health: {ffb_part}; {tel_part}; raw steering {}, at the last step {}; menu key presses kept from the game {}; paused {pauses} times; car {}{}",
+                    "health: {ffb_part}; {tel_part}; raw steering {}, at the last step {}; menu key presses kept from the game {}; paused {pauses} times{}; car {}{}",
                     if profile.settings.raw_steering { "on" } else { "off" },
                     match (last_step_wanted, profile.settings.raw_steering) {
                         (true, _) => "on",
@@ -1914,9 +1775,11 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                         _ => "off",
                     },
                     super::keyboard::take_swallowed(),
+                    if wheel_jumps > 0 { format!("; the wheel's own reading jumped {wheel_jumps} times (largest {wheel_jump_max:.2})") } else { String::new() },
                     if car == 0 { "-".to_string() } else { crate::cars::label(car) },
                     if tune.is_default() { String::new() } else { format!(" (own settings: force {}%, ratio {})", tune.force, if tune.steer_ratio == 0 { "as all cars".to_string() } else { format!("{}:1", tune.steer_ratio) }) }
                 ));
+                (wheel_jumps, wheel_jump_max) = (0, 0.0);
                 pauses = 0;
                 health_steps = 0;
                 health_fresh = 0;
@@ -1938,10 +1801,6 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         let period = Duration::from_micros(1_000_000 / u64::from(profile.settings.poll_hz.clamp(30, 1000)));
         if let Some(rest) = period.checked_sub(loop_start.elapsed()) {
             std::thread::sleep(rest);
-        }
-        if false {
-            // SAFETY: matches timeBeginPeriod (kept for symmetry; the loop never ends).
-            unsafe { timeEndPeriod(1) };
         }
     }
 }

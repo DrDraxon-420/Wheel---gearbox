@@ -35,19 +35,38 @@ struct Car {
     at: AtomicU64,
 }
 
-/// The car the wheel drives.
-static MINE: Car = Car { part: AtomicU64::new(0), steer: AtomicU32::new(0), at: AtomicU64::new(0) };
+/// The car the wheel drives, and the tandem partner's while the mod drives that.
+static CARS: [Car; 2] = [const { Car { part: AtomicU64::new(0), steer: AtomicU32::new(0), at: AtomicU64::new(0) } }; 2];
+/// The player's car in [`CARS`], and the partner's.
+pub const MINE: usize = 0;
+pub const PARTNER: usize = 1;
+/// The partner's calls: steered here, and by who the game says steers (0, 1, 2, 3, anything else).
+static PARTNERS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
-/// Steers the car with the wheel part `part`: `left` is -1..1 of its lock, left positive.
-fn set(part: u64, left: f32, now: u64) {
-    MINE.steer.store(left.to_bits(), Relaxed);
-    MINE.at.store(now, Release);
-    MINE.part.store(part, Release);
+/// The partner's counts since the last call, for the log.
+pub fn partner_report() -> String {
+    let n: [u64; 6] = std::array::from_fn(|i| PARTNERS[i].swap(0, Relaxed));
+    format!("the last steering step ran for it {} times, {} of them with the mod's steering (the game said: nobody steers {}, a driver {} and {}, the game itself {}, other {})", n[1..].iter().sum::<u64>(), n[0], n[1], n[2], n[3], n[4], n[5])
 }
 
-/// The game steers the car again.
-fn let_go() {
-    MINE.part.store(0, Release);
+/// Steers the car with the wheel part `part`: `left` is -1..1 of its lock, left positive.
+pub fn set(who: usize, part: u64, left: f32, now: u64) {
+    let car = &CARS[who];
+    car.steer.store(left.to_bits(), Relaxed);
+    car.at.store(now, Release);
+    car.part.store(part, Release);
+}
+
+/// The game steers that car again.
+pub fn let_go(who: usize) {
+    CARS[who].part.store(0, Release);
+}
+
+/// What that car is steered with, for the tests' stand-in of the game.
+#[cfg(test)]
+pub fn told(who: usize) -> (u64, f32, u64) {
+    let c = &CARS[who];
+    (c.part.load(Relaxed), f32::from_bits(c.steer.load(Relaxed)), c.at.load(Relaxed))
 }
 
 /// The steering to put in, or `None` to leave the game's: only where a driver steers (1, 2), only while fresh.
@@ -61,9 +80,6 @@ static USED: AtomicU64 = AtomicU64::new(0);
 static LEFT: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 static AGE_SUM: AtomicU64 = AtomicU64::new(0);
 static AGE_MAX: AtomicU64 = AtomicU64::new(0);
-/// How far the game's own value was from the wheel's, in thousandths of full lock.
-static OFF_SUM: AtomicU64 = AtomicU64::new(0);
-static OFF_MAX: AtomicU64 = AtomicU64::new(0);
 /// The wheel part last steered here.
 static USED_FOR: AtomicU64 = AtomicU64::new(0);
 
@@ -74,37 +90,40 @@ static USED_FOR: AtomicU64 = AtomicU64::new(0);
 pub unsafe extern "C" fn before(regs: *mut Regs) {
     // SAFETY: the thunk's saved registers.
     let part = unsafe { (*regs).rcx };
-    if part == 0 || MINE.part.load(Acquire) != part {
-        return;
-    }
+    let Some(who) = CARS.iter().position(|c| part != 0 && c.part.load(Acquire) == part) else { return };
     let _inside = super::watchdog::Inside::new(super::watchdog::IN_LAST_STEP);
+    let car = &CARS[who];
     // SAFETY: the function's fifth argument, at its entry.
     let mode = unsafe { hook::stack_arg_u32(regs, 5) };
-    let (now, at) = (tick::now_ms(), MINE.at.load(Acquire));
-    let left = decide(mode, now, at, f32::from_bits(MINE.steer.load(Relaxed)));
-    // SAFETY: the function's float arguments as the thunk saved them.
-    note(mode, now.saturating_sub(at), left, unsafe { hook::saved_xmm_f32(regs, 1) + hook::saved_xmm_f32(regs, 3) });
+    let (now, at) = (tick::now_ms(), car.at.load(Acquire));
+    let left = decide(mode, now, at, f32::from_bits(car.steer.load(Relaxed)));
+    if who == MINE {
+        note(mode, now.saturating_sub(at), left.is_some());
+    }
+    if who == PARTNER {
+        PARTNERS[1 + (mode as usize).min(4)].fetch_add(1, Relaxed);
+        PARTNERS[0].fetch_add(u64::from(left.is_some()), Relaxed);
+    }
     if let Some(v) = left {
         // SAFETY: the thunk loads the registers from these slots when this returns.
         unsafe {
             hook::set_saved_xmm_f32(regs, 1, v);
             hook::set_saved_xmm_f32(regs, 3, 0.0);
         }
-        USED_FOR.store(part, Relaxed);
+        if who == MINE {
+            USED_FOR.store(part, Relaxed);
+        }
     }
 }
 
-fn note(mode: u32, age: u64, left: Option<f32>, games: f32) {
-    let Some(v) = left else {
+fn note(mode: u32, age: u64, ours: bool) {
+    if !ours {
         LEFT[(mode as usize).min(4)].fetch_add(1, Relaxed);
         return;
-    };
+    }
     USED.fetch_add(1, Relaxed);
     AGE_SUM.fetch_add(age, Relaxed);
     AGE_MAX.fetch_max(age, Relaxed);
-    let off = ((games - v).abs() * 1000.0) as u64; // a NaN counts as 0
-    OFF_SUM.fetch_add(off, Relaxed);
-    OFF_MAX.fetch_max(off, Relaxed);
 }
 
 /// The device thread's side: finds the wheel part of the car the wheel drives and hands the steering over.
@@ -122,12 +141,12 @@ impl Driver {
     /// One pass of the device thread: `steer` (left positive) while the wheel steers the car `ent` here, else `None`.
     pub fn step(&mut self, ent: usize, steer: Option<f32>, now: u64) {
         let Some(left) = steer.filter(|_| ent != 0) else {
-            let_go();
+            let_go(MINE);
             return;
         };
         if ent != self.ent {
             *self = Driver { ent, ..Driver::default() };
-            let_go();
+            let_go(MINE);
         }
         // Looked up again ten times a second: the game may move a car's parts, and the owner is checked every time.
         if self.looked == 0 || now.saturating_sub(self.looked) >= 100 {
@@ -144,10 +163,10 @@ impl Driver {
             }
         }
         if self.part == 0 {
-            let_go();
+            let_go(MINE);
             return;
         }
-        set(self.part, left, now);
+        set(MINE, self.part, left, now);
         if self.told != ent && USED_FOR.load(Relaxed) == self.part {
             self.told = ent;
             log::line("steering at the last step: works in this car (the wheel's value goes in right where the game turns the front wheels)");
@@ -160,17 +179,14 @@ pub fn report(secs: f64) -> Option<String> {
     let used = USED.swap(0, Relaxed);
     let left: [u64; 5] = std::array::from_fn(|i| LEFT[i].swap(0, Relaxed));
     let (age, age_max) = (AGE_SUM.swap(0, Relaxed), AGE_MAX.swap(0, Relaxed));
-    let (off, off_max) = (OFF_SUM.swap(0, Relaxed), OFF_MAX.swap(0, Relaxed));
     if used == 0 && left.iter().all(|&n| n == 0) {
         return None;
     }
     let n = used.max(1) as f64;
     Some(format!(
-        "steering at the last step: used {used} times ({:.0} a second), the wheel's value {:.1} ms old on average, {age_max} ms at most; the game's own value was {:.3} of full lock away on average, {:.3} at most (that part no longer reaches the wheels); left to the game: {} with nobody steering, {} set by the game itself, {} without a fresh value, {} other",
+        "steering at the last step: used {used} times ({:.0} a second), the wheel's value {:.1} ms old on average, {age_max} ms at most; left to the game: {} with nobody steering, {} set by the game itself, {} without a fresh value, {} other",
         used as f64 / secs.max(0.001),
         age as f64 / n,
-        off as f64 / 1000.0 / n,
-        off_max as f64 / 1000.0,
         left[0],
         left[3],
         left[1] + left[2],
@@ -324,14 +340,17 @@ mod hooked {
         let game: extern "C" fn(u64, f32, f32, f32, u32) -> f32 = unsafe { std::mem::transmute(entry) };
         let (mine, theirs) = (0x7000_1000u64, 0x7000_2000u64);
         assert_eq!(game(mine, 0.25, 0.0, 0.125, 1), 0.375, "nobody steers here yet");
-        set(mine, -0.5, tick::now_ms());
+        set(MINE, mine, -0.5, tick::now_ms());
         assert_eq!(game(mine, 0.25, 0.0, 0.125, 1), -0.5, "the wheel's value, without the game's help");
         assert_eq!(game(mine, 0.25, 0.0, 0.125, 3), 0.375, "set by the game itself");
         assert_eq!(game(theirs, 0.25, 0.0, 0.125, 1), 0.375, "another car");
+        set(1, theirs, 0.75, tick::now_ms());
+        assert_eq!(game(theirs, 0.25, 0.0, 0.125, 2), 0.75);
         assert_eq!(game(mine, 0.25, 0.0, 0.125, 2), -0.5);
-        let_go();
+        let_go(MINE);
         assert_eq!(game(mine, 0.25, 0.0, 0.125, 1), 0.375, "let go");
+        let_go(1);
         let told = report(1.0).unwrap();
-        assert!(told.contains("used 2 times") && told.contains("0.875 of full lock away"), "{told}");
+        assert!(told.contains("used 2 times"), "{told}");
     }
 }

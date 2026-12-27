@@ -73,11 +73,6 @@ fn set_of(ent: usize) -> Result<usize, String> {
     Ok(set)
 }
 
-/// The car's module set (its slot-23 part), owner checked.
-pub fn set_of_pub(ent: usize) -> Option<usize> {
-    set_of(ent).ok()
-}
-
 pub fn drive_of(ent: usize) -> Result<usize, String> {
     module_in(set_of(ent)?, KEY_DRIVE)
 }

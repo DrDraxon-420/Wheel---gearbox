@@ -126,7 +126,7 @@ fn setup(path_arg: Option<&String>) {
         }
     }
     println!("Bound axes: {}, buttons: {}.", profile.axes.len(), profile.buttons.len());
-    println!("Settings (pedals_on_foot, handbrake_button, steering_gain...) are in the JSON file.");
+    println!("Settings (pedals_on_foot, handbrake_button...) are in the JSON file.");
 }
 
 fn pad_view(path_arg: Option<&String>) {
@@ -149,7 +149,7 @@ fn pad_view(path_arg: Option<&String>) {
         let devices = sdl.poll();
         print!("\x1b[2J\x1b[H");
         println!("mode: {}\n", if mode == Mode::Car { "car" } else { "on foot" });
-        match build_pad(&profile, &devices, mode, false, true) {
+        match build_pad(&profile, &devices, mode, false) {
             None => println!("none of the profile's devices are connected: the virtual pad would be released"),
             Some(p) => {
                 println!("left stick  {:>6} {:>6}", p.lx, p.ly);

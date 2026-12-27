@@ -11,7 +11,7 @@
 //! ([`crate::drive_cam`]). Where the update keeps the heading: jaxe (`mousehook.rs`, which holds the camera still the
 //! same way) and WheelFFB (gorys4121). The height of the view stays the game's.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::Mutex;
 
 use super::hook::{self, Prepared};
@@ -42,26 +42,15 @@ pub static INSTALLED: AtomicBool = AtomicBool::new(false);
 pub static WHEEL_DRIVING: AtomicBool = AtomicBool::new(false);
 /// The device thread: the drift camera's share of the slide, percent (0 = off).
 pub static DRIFT_SHARE: AtomicU32 = AtomicU32::new(0);
-/// Updates that followed because of this (for the log).
-pub static FOLLOWED: AtomicU32 = AtomicU32::new(0);
-/// Every call while the wheel drove, and those with the hold flag set (for the log: does the game call it at all).
-pub static CALLS: AtomicU32 = AtomicU32::new(0);
-pub static HELD: AtomicU32 = AtomicU32::new(0);
-
 /// The drift camera from frame to frame, and when it last ran (ms). Only the game's camera update takes it.
 static DRIFT: Mutex<(Outside, u64)> = Mutex::new((Outside::NEW, 0));
 
-// For the log: frames, how far the camera was from where we had left it a frame before (thousandths of a radian), the
-// furthest it looked from the nose, and frames it was left to the game.
+// For the log: frames, the furthest it looked from the nose, and frames it was left to the game.
 static USED: AtomicU32 = AtomicU32::new(0);
-static OFF_SUM: AtomicU64 = AtomicU64::new(0);
-static OFF_N: AtomicU32 = AtomicU32::new(0);
 static FURTHEST: AtomicU32 = AtomicU32::new(0);
 static STOOD_ASIDE: AtomicU32 = AtomicU32::new(0);
 static TOLD: AtomicBool = AtomicBool::new(false);
 static ODD: AtomicBool = AtomicBool::new(false);
-/// The heading we last wrote (f32 bits).
-static WROTE: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
 
 /// The mouse (or a controller's right stick) has not looked around lately.
 pub fn looks_ahead(now: u64) -> bool {
@@ -136,27 +125,19 @@ unsafe fn turn(state: &mut (Outside, u64), ac: usize, car: f32, look: f32, now: 
             return;
         }
         let dt = now.saturating_sub(state.1).min(100) as f32 / 1000.0;
-        let fresh = now.saturating_sub(state.1) > 500;
-        state.1 = now;
-        if fresh {
+        if now.saturating_sub(state.1) > 500 {
             state.0.let_go();
         }
-        let before = f32::from_bits(WROTE.load(Relaxed));
+        state.1 = now;
         let Some(new) = state.0.step(camera, car, look, dt) else {
             STOOD_ASIDE.fetch_add(1, Relaxed);
-            WROTE.store(f32::NAN.to_bits(), Relaxed);
             return;
         };
         from.write_unaligned(new);
         for c in cells {
             c.write_unaligned(new);
         }
-        WROTE.store(new.to_bits(), Relaxed);
         USED.fetch_add(1, Relaxed);
-        if !fresh && before.is_finite() {
-            OFF_SUM.fetch_add((drive_cam::wrap(camera - before).abs() * 1000.0) as u64, Relaxed);
-            OFF_N.fetch_add(1, Relaxed);
-        }
         FURTHEST.fetch_max((look.abs().to_degrees() * 10.0) as u32, Relaxed);
         if !TOLD.swap(true, Relaxed) {
             super::log::line("drift camera: runs (the game's own camera update, then toward where the car goes)");
@@ -174,14 +155,7 @@ unsafe extern "system" fn auto_center(ac: usize, flag: u32) -> u64 {
         unsafe { super::first_person::from_outside(now) };
     }
     let driving = WHEEL_DRIVING.load(Relaxed);
-    if driving {
-        CALLS.fetch_add(1, Relaxed);
-        if flag & 0xFF != 0 {
-            HELD.fetch_add(1, Relaxed);
-        }
-    }
     if driving && looks_ahead(now) {
-        FOLLOWED.fetch_add(1, Relaxed);
         // SAFETY: the game's own function with its flag cleared (the follow), past any other mod's hook.
         let r = unsafe { orig(ac, flag & !0xFF) };
         let share = DRIFT_SHARE.load(Relaxed);
@@ -200,14 +174,12 @@ unsafe extern "system" fn auto_center(ac: usize, flag: u32) -> u64 {
 /// The drift camera's counts since the last call, for the log.
 pub fn report(secs: f64) -> Option<String> {
     let used = USED.swap(0, Relaxed);
-    let (sum, n) = (OFF_SUM.swap(0, Relaxed), OFF_N.swap(0, Relaxed));
     let (far, aside) = (FURTHEST.swap(0, Relaxed), STOOD_ASIDE.swap(0, Relaxed));
     (used + aside > 0).then(|| {
         format!(
-            "drift camera: turned the view {used} times ({:.0} a second), at the furthest {:.0} degrees from the nose; a frame later the camera was {:.2} degrees from where it was put, on average (near 0: the game takes it); left to the game (look behind) {aside} times",
+            "drift camera: turned the view {used} times ({:.0} a second), at the furthest {:.0} degrees from the nose; left to the game (look behind) {aside} times",
             f64::from(used) / secs.max(0.001),
             f64::from(far) / 10.0,
-            (sum as f64 / 1000.0 / f64::from(n.max(1))).to_degrees(),
         )
     })
 }

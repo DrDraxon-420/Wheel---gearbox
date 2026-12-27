@@ -145,7 +145,7 @@ pub fn read_controls(profile: &Profile, devices: &[DeviceSnapshot]) -> Option<Co
         return None;
     }
     Some(Controls {
-        steer: (steer.unwrap_or(0.0) * profile.settings.steering_gain).clamp(-1.0, 1.0),
+        steer: steer.unwrap_or(0.0).clamp(-1.0, 1.0),
         throttle: throttle.unwrap_or(0.0).clamp(0.0, 1.0),
         brake: brake.unwrap_or(0.0).clamp(0.0, 1.0),
         handbrake: handbrake.unwrap_or(0.0).clamp(0.0, 1.0),
@@ -213,15 +213,21 @@ fn hat_to_dpad(hat: u8, pad: &mut Pad) {
     }
 }
 
+/// The steering for a rim turned this many degrees, with full lock at `half` degrees: -1 to 1, and how far past the lock
+/// the rim is (a share of `half`, signed; 0 inside it).
+pub fn steer_at(rim_deg: f32, half: f32) -> (f32, f32) {
+    let v = rim_deg / half;
+    (v.clamp(-1.0, 1.0), if v.abs() > 1.0 { (v.abs() - 1.0) * v.signum() } else { 0.0 })
+}
+
 /// Builds the pad the game should see, or `None` when none of the profile's devices are connected
 /// (the caller then lets go of the virtual pad so a real controller is untouched).
 ///
 /// With `direct` true (the plugin is writing steering, throttle, brake and handbrake into the vehicle itself) those
 /// four are left out of the pad in a car, so they are not applied twice.
 /// `direct`: steering, throttle and handbrake are written straight into the car, so they stay off the pad (the pedal
-/// triggers are the exception, see `Settings::direct_pad_triggers`). `manual_on`: the gearbox mod is on, so the clutch
-/// pedal may press LB (see `Settings::clutch_only_in_manual`).
-pub fn build_pad(profile: &Profile, devices: &[DeviceSnapshot], mode: Mode, direct: bool, manual_on: bool) -> Option<Pad> {
+/// triggers are the exception, see `Settings::direct_pad_triggers`). The clutch is never on the pad: the gearbox takes it.
+pub fn build_pad(profile: &Profile, devices: &[DeviceSnapshot], mode: Mode, direct: bool) -> Option<Pad> {
     let s = &profile.settings;
 
     let any_present = profile.axes.values().any(|b| find(devices, &b.device).is_some())
@@ -253,13 +259,6 @@ pub fn build_pad(profile: &Profile, devices: &[DeviceSnapshot], mode: Mode, dire
         if let Some(v) = read(AxisRole::Brake).filter(|_| !skip_triggers) {
             pad.left_trigger = trigger(v);
         }
-        if s.clutch_to_left_shoulder && (manual_on || !s.clutch_only_in_manual) {
-            if let Some(v) = read(AxisRole::Clutch) {
-                if v > s.clutch_threshold {
-                    pad.set(PadButton::LeftShoulder);
-                }
-            }
-        }
         if let Some(v) = read(AxisRole::Handbrake).filter(|_| !skip_driving) {
             if v > s.handbrake_threshold {
                 pad.set(s.handbrake_button);
@@ -270,7 +269,7 @@ pub fn build_pad(profile: &Profile, devices: &[DeviceSnapshot], mode: Mode, dire
     match mode {
         Mode::Car => {
             if let Some(v) = read(AxisRole::Steering).filter(|_| !skip_driving) {
-                pad.lx = stick(v * s.steering_gain);
+                pad.lx = stick(v);
             }
         }
         Mode::Foot => {
@@ -279,7 +278,7 @@ pub fn build_pad(profile: &Profile, devices: &[DeviceSnapshot], mode: Mode, dire
             } else if s.foot_wheel_turns {
                 // the wheel turns left and right, with a little dead zone so a wheel at rest stands still
                 if let Some(v) = read(AxisRole::Steering) {
-                    let v = (v * s.steering_gain).clamp(-1.0, 1.0);
+                    let v = v.clamp(-1.0, 1.0);
                     let d = FOOT_DEADZONE;
                     pad.lx = stick(if v.abs() < d { 0.0 } else { (v - d * v.signum()) / (1.0 - d) });
                 }
@@ -363,7 +362,7 @@ mod tests {
     fn car_mode_combines_three_pedal_devices_and_the_wheel() {
         let p = rig();
         // full right lock, throttle fully pressed (inverted pedal reads low), brake half, handbrake up
-        let pad = build_pad(&p, &devices(10000, -32768, 16384, 32767), Mode::Car, false, true).unwrap();
+        let pad = build_pad(&p, &devices(10000, -32768, 16384, 32767), Mode::Car, false).unwrap();
         assert_eq!(pad.lx, 32767);
         assert_eq!(pad.right_trigger, 255);
         assert!((i32::from(pad.left_trigger) - 128).abs() <= 1);
@@ -376,7 +375,7 @@ mod tests {
     #[test]
     fn pedals_at_rest_read_zero() {
         let p = rig();
-        let pad = build_pad(&p, &devices(0, 32767, 0, -32768), Mode::Car, false, true).unwrap();
+        let pad = build_pad(&p, &devices(0, 32767, 0, -32768), Mode::Car, false).unwrap();
         assert_eq!(pad.right_trigger, 0);
         assert_eq!(pad.left_trigger, 0);
         assert_eq!(pad.lx, 0);
@@ -389,7 +388,7 @@ mod tests {
         let mut d = devices(10000, -32768, 32767, 32767);
         d[0].axes[3] = 32767; // rim stick right
         d[0].axes[4] = -32768; // rim stick down
-        let pad = build_pad(&p, &d, Mode::Foot, false, true).unwrap();
+        let pad = build_pad(&p, &d, Mode::Foot, false).unwrap();
         assert_eq!(pad.lx, 32767);
         assert_eq!(pad.ly, -32767);
         assert_eq!(pad.right_trigger, 0);
@@ -402,17 +401,8 @@ mod tests {
     fn pedals_on_foot_can_be_switched_on() {
         let mut p = rig();
         p.settings.pedals_on_foot = true;
-        let pad = build_pad(&p, &devices(0, -32768, 0, -32768), Mode::Foot, false, true).unwrap();
+        let pad = build_pad(&p, &devices(0, -32768, 0, -32768), Mode::Foot, false).unwrap();
         assert_eq!(pad.right_trigger, 255);
-    }
-
-    #[test]
-    fn clutch_pedal_presses_lb() {
-        let p = rig();
-        let mut d = devices(0, 32767, 0, -32768);
-        d[1].axes[2] = -32768; // clutch to the floor (inverted pedal)
-        let pad = build_pad(&p, &d, Mode::Car, false, true).unwrap();
-        assert!(pad.buttons & PadButton::LeftShoulder.bit() != 0);
     }
 
     #[test]
@@ -420,7 +410,7 @@ mod tests {
         let p = rig();
         let mut d = devices(10000, -32768, 32767, 32767);
         d.remove(2); // load cell unplugged
-        let pad = build_pad(&p, &d, Mode::Car, false, true).unwrap();
+        let pad = build_pad(&p, &d, Mode::Car, false).unwrap();
         assert_eq!(pad.left_trigger, 0);
         assert_eq!(pad.right_trigger, 255);
     }
@@ -428,9 +418,9 @@ mod tests {
     #[test]
     fn nothing_connected_means_let_go() {
         let p = rig();
-        assert!(build_pad(&p, &[], Mode::Car, false, true).is_none());
+        assert!(build_pad(&p, &[], Mode::Car, false).is_none());
         let other = vec![snap("some-gamepad", vec![0, 0], vec![true], vec![])];
-        assert!(build_pad(&p, &other, Mode::Car, false, true).is_none());
+        assert!(build_pad(&p, &other, Mode::Car, false).is_none());
     }
 
     #[test]
@@ -482,17 +472,17 @@ mod tests {
     fn direct_mode_keeps_steering_handbrake_and_pedals_off_the_pad() {
         let mut p = rig();
         let d = devices(10000, -32768, 16384, 32767);
-        let pad = build_pad(&p, &d, Mode::Car, true, true).unwrap();
+        let pad = build_pad(&p, &d, Mode::Car, true).unwrap();
         assert_eq!(pad.lx, 0, "steering goes direct only");
         assert_eq!(pad.buttons & PadButton::A.bit(), 0, "handbrake goes direct too");
         // the pedals too (with them the game saw a controller and flipped to the mouse and back each frame)
         assert_eq!((pad.right_trigger, pad.left_trigger), (0, 0), "the pedals go direct only");
         p.settings.direct_pad_triggers = true;
-        let pad = build_pad(&p, &d, Mode::Car, true, true).unwrap();
+        let pad = build_pad(&p, &d, Mode::Car, true).unwrap();
         assert_eq!(pad.right_trigger, 255, "still there for whoever turns it on");
         assert!(pad.buttons & PadButton::B.bit() != 0, "buttons still reach the pad");
         // on foot the pad path is used regardless
-        let foot = build_pad(&p, &d, Mode::Foot, true, true).unwrap();
+        let foot = build_pad(&p, &d, Mode::Foot, true).unwrap();
         assert_eq!(foot.right_trigger, 0);
     }
 
@@ -500,28 +490,30 @@ mod tests {
     fn the_pedal_triggers_can_be_kept_off_the_pad_in_direct_mode() {
         let mut p = rig();
         p.settings.direct_pad_triggers = false;
-        let pad = build_pad(&p, &devices(10000, -32768, 16384, 32767), Mode::Car, true, true).unwrap();
+        let pad = build_pad(&p, &devices(10000, -32768, 16384, 32767), Mode::Car, true).unwrap();
         assert_eq!((pad.left_trigger, pad.right_trigger), (0, 0));
     }
 
     #[test]
-    fn the_clutch_only_presses_lb_while_the_gearbox_is_manual() {
-        let p = rig();
+    fn the_clutch_pedal_never_opens_the_weapon_wheel() {
+        // an old setting pressed the controller's LB with it; the gearbox reads the pedal itself
         let mut d = devices(0, 32767, 0, -32768);
         d[1].axes[2] = -32768; // clutch to the floor
-        let auto = build_pad(&p, &d, Mode::Car, false, false).unwrap();
-        assert_eq!(auto.buttons & PadButton::LeftShoulder.bit(), 0, "an automatic car must not get LB (weapon wheel)");
-        let manual = build_pad(&p, &d, Mode::Car, false, true).unwrap();
-        assert!(manual.buttons & PadButton::LeftShoulder.bit() != 0);
-        let mut always = p.clone();
-        always.settings.clutch_only_in_manual = false;
-        assert!(build_pad(&always, &d, Mode::Car, false, false).unwrap().buttons & PadButton::LeftShoulder.bit() != 0);
+        for mode in [Mode::Car, Mode::Foot] {
+            assert_eq!(build_pad(&rig(), &d, mode, false).unwrap().buttons & PadButton::LeftShoulder.bit(), 0);
+        }
+    }
+
+    #[test]
+    fn past_the_range_the_steering_stays_at_full_lock() {
+        assert_eq!(steer_at(180.0, 360.0), (0.5, 0.0));
+        assert_eq!(steer_at(-360.0, 360.0), (-1.0, 0.0));
+        assert_eq!(steer_at(-450.0, 360.0), (-1.0, -0.25));
     }
 
     #[test]
     fn read_controls_gives_plain_numbers() {
-        let mut p = rig();
-        p.settings.steering_gain = 1.0;
+        let p = rig();
         let c = read_controls(&p, &devices(5000, -32768, 16384, 32767)).unwrap();
         assert!((c.steer - 0.5).abs() < 0.01);
         assert!((c.throttle - 1.0).abs() < 0.001);
@@ -531,31 +523,23 @@ mod tests {
     }
 
     #[test]
-    fn steering_gain_reaches_lock_sooner() {
-        let mut p = rig();
-        p.settings.steering_gain = 2.0;
-        let pad = build_pad(&p, &devices(5000, 32767, 0, -32768), Mode::Car, false, true).unwrap();
-        assert_eq!(pad.lx, 32767);
-    }
-
-    #[test]
     fn on_foot_the_pedals_walk_and_the_wheel_turns() {
         let mut p = rig();
         p.axes.remove(&AxisRole::WalkX);
         p.axes.remove(&AxisRole::WalkY);
         // throttle down, wheel half right
-        let pad = build_pad(&p, &devices(5000, -32768, 0, -32768), Mode::Foot, false, false).unwrap();
+        let pad = build_pad(&p, &devices(5000, -32768, 0, -32768), Mode::Foot, false).unwrap();
         assert!(pad.ly > 32000, "throttle walks forward ({})", pad.ly);
         assert!(pad.lx > 12000 && pad.lx < 20000, "half a turn is a bit less than half a stick past the dead zone ({})", pad.lx);
         assert_eq!(pad.right_trigger, 0, "no shooting with the throttle on foot");
         // brake walks back; a wheel at rest stands still
-        let pad = build_pad(&p, &devices(300, 32767, 32767, -32768), Mode::Foot, false, false).unwrap();
+        let pad = build_pad(&p, &devices(300, 32767, 32767, -32768), Mode::Foot, false).unwrap();
         assert!(pad.ly < -32000);
         assert_eq!(pad.lx, 0);
         // off when asked
         p.settings.foot_pedals_walk = false;
         p.settings.foot_wheel_turns = false;
-        let pad = build_pad(&p, &devices(5000, -32768, 0, -32768), Mode::Foot, false, false).unwrap();
+        let pad = build_pad(&p, &devices(5000, -32768, 0, -32768), Mode::Foot, false).unwrap();
         assert_eq!((pad.lx, pad.ly), (0, 0));
     }
 
@@ -564,9 +548,9 @@ mod tests {
         let mut p = rig();
         p.buttons_foot.push(ButtonBinding { device: key("wheel"), button: 2, to: PadButton::LeftShoulder });
         let d = devices(0, 32767, 0, -32768);
-        let car = build_pad(&p, &d, Mode::Car, false, false).unwrap();
+        let car = build_pad(&p, &d, Mode::Car, false).unwrap();
         assert!(car.buttons & PadButton::B.bit() != 0);
-        let foot = build_pad(&p, &d, Mode::Foot, false, false).unwrap();
+        let foot = build_pad(&p, &d, Mode::Foot, false).unwrap();
         assert!(foot.buttons & PadButton::LeftShoulder.bit() != 0);
         assert_eq!(foot.buttons & PadButton::B.bit(), 0);
     }

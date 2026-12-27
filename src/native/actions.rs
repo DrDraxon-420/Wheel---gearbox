@@ -44,7 +44,6 @@ const INPUT_UPDATE: usize = 0x041C_B8E0;
 const INPUT_UPDATE_CALL: usize = 0x0223_303A;
 static INPUT_HOOKED: AtomicBool = AtomicBool::new(false);
 static INPUT_PREPARED: AtomicBool = AtomicBool::new(false);
-pub static INPUT_STEPS: AtomicU32 = AtomicU32::new(0);
 
 const DIGITAL_PRESS: usize = 0x007C_CB90;
 const DIGITAL_CALLS: [usize; 40] = [
@@ -156,12 +155,10 @@ static BANKS: [[Slot; SLOTS]; 2] = [[SLOT; SLOTS], [SLOT; SLOTS]];
 static COUNT: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 
-/// Reads of driven rows and pressed bits since the last report; when a watched action last had a real value (ms).
-static READS: AtomicU32 = AtomicU32::new(0);
 /// Reads per action while the wheel drives it (for the car buttons' press report).
 static READS_BY: [AtomicU32; ACTION_COUNT] = [const { AtomicU32::new(0) }; ACTION_COUNT];
 static PRESSES_BY: [AtomicU32; ACTION_COUNT] = [const { AtomicU32::new(0) }; ACTION_COUNT];
-static PRESSES: AtomicU32 = AtomicU32::new(0);
+/// When a watched action last had a real value (ms).
 static REAL_DRIVE_AT: AtomicU64 = AtomicU64::new(0);
 static REAL_WALK_AT: AtomicU64 = AtomicU64::new(0);
 static REAL_LOOK_AT: AtomicU64 = AtomicU64::new(0);
@@ -239,7 +236,6 @@ unsafe extern "system" fn input_update() {
     let update: unsafe extern "system" fn() = unsafe { std::mem::transmute(base + INPUT_UPDATE) };
     unsafe { update() };
     if INPUT_HOOKED.load(Relaxed) {
-        INPUT_STEPS.fetch_add(1, Relaxed);
         // SAFETY: the game's own update thread, right after its input update.
         unsafe { step_now() };
     }
@@ -384,7 +380,6 @@ unsafe extern "system" fn row_read(count: u32, rows: *const Row, index: u32, sta
     }
     let cur = f32::from_bits(slot.cur.load(Relaxed));
     let prev = f32::from_bits(slot.prev.load(Relaxed));
-    READS.fetch_add(1, Relaxed);
     if let Some(c) = READS_BY.get(usize::from(id)) {
         c.fetch_add(1, Relaxed);
     }
@@ -460,7 +455,6 @@ unsafe extern "system" fn digital_press(action: *const u8) -> bool {
         }
         match find_slot(state as usize) {
             Some(slot) if slot.ours.load(Relaxed) && f32::from_bits(slot.cur.load(Relaxed)).abs() > 0.5 => {
-                PRESSES.fetch_add(1, Relaxed);
                 if let Some(c) = PRESSES_BY.get(slot.id.load(Relaxed) as usize) {
                     c.fetch_add(1, Relaxed);
                 }
@@ -535,19 +529,4 @@ pub fn installed(press: bool) {
     INPUT_HOOKED.store(INPUT_PREPARED.load(Relaxed), Relaxed);
     ROWS_ON.store(true, Relaxed);
     PRESS_ON.store(press, Relaxed);
-}
-
-pub fn is_on() -> bool {
-    ROWS_ON.load(Relaxed)
-}
-
-/// For the log: how often the game read what the wheel pressed since the last call.
-pub fn report() -> Option<String> {
-    if !is_on() {
-        return None;
-    }
-    let r = READS.swap(0, Relaxed);
-    let p = PRESSES.swap(0, Relaxed);
-    let steps = INPUT_STEPS.swap(0, Relaxed);
-    (r + p > 0 || steps > 0).then(|| format!("game actions: {r} value reads and {p} pressed reads of what the wheel pressed; {steps} steps after the game's input update"))
 }

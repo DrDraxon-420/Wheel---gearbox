@@ -8,8 +8,9 @@
 //! - **Rack**: the steered tyres' sideways force, summed, over the car's mass: the front's sideways acceleration
 //!   (m/s²). Full force at 15 m/s² (`LateralAccelerationAtFullFFB` against `SATAmpMult`). Past the grip peak each
 //!   front's force fades, to 25% by 1.5 times the peak, weighted by the tyres' loads. A locking tyre loses its part.
-//! - **Normal load**: front-right load minus front-left (N), split into bands at 1 Hz and 10 Hz, mixed 0.5 / 1 / 0
-//!   (low, mid, high), on the same scale as the rack (N over mass, over 15). It adds to the rack in a corner.
+//! - **Normal load**: front-right load minus front-left (N), in three bands, on the same scale as the rack. Ours had it
+//!   until 0.48.0 (Body roll, Road feel, Quick detail): driven without, nothing was missing, and it is gone. Kerbs come
+//!   from the suspension (`road_feel`).
 //! - **Viscous damping**: -0.005 Nm per degree a second of rim speed, at most 0.1 Nm. Small.
 //! - **Rack resistance**: 0.2 Nm against the rim's motion, easing in from about 8 to 60 degrees a second.
 //! - **Tyre scrub**: standing and slow, the parked tyre holds the steering like a spring and breaks away at about
@@ -25,11 +26,11 @@
 use crate::ffb::{smoothstep, Forces, Telemetry, Wheel};
 use std::time::Duration;
 
-/// The game reading is too old to drive the wheel.
 /// The soft lock's wall at its firmest, Nm: the base's full force when it is weaker.
 const WALL_NM: f32 = 4.0;
+/// The game reading is too old to drive the wheel.
 const STALE_AFTER: Duration = crate::ffb::STALE_AFTER;
-/// Distance from the centre of mass to the front axle, metres (the same stand-in the older model uses).
+/// Distance from the centre of mass to the front axle, metres.
 const FRONT_AXLE_M: f32 = 1.3;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,19 +41,15 @@ pub struct V3Tuning {
     pub full_lat: f32,
     /// The rack's strength (his SATAmpMult).
     pub rack: f32,
-    /// Overall strength and this car's share (the older model's Strength and per-car force), 0..1.
+    /// Overall strength and this car's share, 0..1.
     pub strength: f32,
     /// Where the understeer fade ends (a multiple of the grip peak) and what is left there.
     pub fade_end: f32,
     pub fade_min: f32,
     /// The grip peak, radians of slip (the game's tyre data when found, else a stand-in).
     pub slip_peak: f32,
-    /// Normal load bands: strengths of the slow, middle and quick parts; crossovers, Hz.
-    pub load_low: f32,
-    pub load_mid: f32,
-    pub load_high: f32,
-    pub load_low_hz: f32,
-    pub load_high_hz: f32,
+    /// How much of that fade counts, 0..1: below 1 while a car's first reading comes in.
+    pub fade_share: f32,
     /// Viscous damping, Nm per degree a second, and its cap, Nm.
     pub viscous: f32,
     pub viscous_max: f32,
@@ -70,18 +67,17 @@ pub struct V3Tuning {
     pub scrub_zero_speed: f32,
     /// Main steering torque below this does not release the rack friction, Nm (his main-force dead zone).
     pub resist_deadband: f32,
-    /// Suspension: strength (share of full force per m/s of left-against-right compression speed) and averaging, s.
-    pub suspension: f32,
-    pub suspension_time: f32,
     /// Collision knock strength, 0..1 of full force at most.
     pub collision: f32,
-    /// Smoothing of the forces that come from the game's readings (rack and tyre load), seconds. The game
+    /// Smoothing of the force that comes from the game's readings (the rack), seconds. The game
     /// gives a new tyre force every 25-40 ms; held, that is a staircase a direct-drive rim plays as cogging.
     pub smoothing: f32,
     /// The car's mass, kg (the game's).
     pub mass: f32,
     /// Surface: the rough ground the game reports under the front tyres, as uneven jolts at the rim.
     pub road: f32,
+    /// Weight transfer: how much heavier the rack gets with the nose loaded, and lighter with it lifted. 1 = 100%.
+    pub nose: f32,
 }
 
 impl Default for V3Tuning {
@@ -94,19 +90,13 @@ impl Default for V3Tuning {
             fade_end: 1.5,
             fade_min: 0.25,
             slip_peak: 0.155,
-            load_low: 0.5,
-            load_mid: 1.0,
-            load_high: 0.0,
-            load_low_hz: 1.0,
-            load_high_hz: 10.0,
+            fade_share: 1.0,
             viscous: 0.005,
             viscous_max: 0.1,
             resist: 0.2,
             resist_from: 5.0,
             resist_full: 60.0,
             resist_deadband: 0.05,
-            suspension: 0.0,
-            suspension_time: 0.1,
             scrub: 1.0,
             scrub_stiff: 0.5,
             scrub_break: 1.0,
@@ -117,6 +107,7 @@ impl Default for V3Tuning {
             smoothing: 0.0,
             mass: 1500.0,
             road: 0.0,
+            nose: 0.0,
         }
     }
 }
@@ -131,11 +122,6 @@ impl V3Tuning {
             strength: pct(s.ffb_strength.min(100)),
             fade_end: pct(s.v3_fade_end.clamp(101, 500)),
             fade_min: pct(s.v3_fade_min.min(100)),
-            load_low: pct(s.v3_load_low.min(300)),
-            load_mid: pct(s.v3_load_mid.min(300)),
-            load_high: pct(s.v3_load_high.min(300)),
-            load_low_hz: (s.v3_load_low_hz10.clamp(1, 200)) as f32 / 10.0,
-            load_high_hz: (s.v3_load_high_hz.clamp(1, 60)) as f32,
             viscous: s.v3_viscous.min(200) as f32 / 1000.0,
             viscous_max: pct(s.v3_viscous_max.min(500)),
             resist: pct(s.v3_resist.min(200)),
@@ -148,11 +134,10 @@ impl V3Tuning {
             scrub_relax: pct(s.v3_scrub_relax.clamp(5, 500)),
             scrub_full_speed: s.v3_scrub_full10.min(100) as f32 / 10.0,
             scrub_zero_speed: (s.v3_scrub_zero10.max(s.v3_scrub_full10 + 1)).min(200) as f32 / 10.0,
-            suspension: pct(s.v3_suspension.min(300)),
-            suspension_time: pct(s.v3_suspension_time.clamp(1, 100)),
             collision: pct(s.v3_collision.min(200)),
             smoothing: s.v3_smooth_ms.min(100) as f32 / 1000.0,
             road: pct(s.ffb_road.min(200)),
+            nose: pct(s.v3_nose.min(200)),
             ..V3Tuning::default()
         }
     }
@@ -169,7 +154,6 @@ pub fn wall(beyond: f32, full: f32) -> f32 {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Parts {
     pub rack: f32,
-    pub load: f32,
     pub viscous: f32,
     pub resist: f32,
     pub scrub: f32,
@@ -178,14 +162,10 @@ pub struct Parts {
     /// The front's sideways acceleration the rack used, m/s², and the understeer factor.
     pub front_lat: f32,
     pub understeer: f32,
-    /// The front axle's share of the load (from the game's tyre loads, 0.5 when not read).
-    pub share: f32,
-    pub rim_dps: f32,
-    pub suspension: f32,
-    /// Whether the rack came from the game's own tyre forces (true) or the stand-in; and the stand-in's value, to
-    /// compare.
+    /// What the weight on the nose does to the rack: 1 as it is, above heavier, below lighter.
+    pub nose: f32,
+    /// Whether the rack came from the game's own tyre forces (true) or the stand-in.
     pub from_tyres: bool,
-    pub stand_in: f32,
 }
 
 #[derive(Default)]
@@ -200,22 +180,20 @@ pub struct ModelV3 {
     a_side: f32,
     yaw_acc: f32,
     a_fwd: f32,
-    // normal load bands
-    load_lower: f32,
-    load_mid: f32,
-    load_ready: bool,
     // rim
     rim_last: Option<f32>,
     rim_dps: f32,
     // scrub: where the parked tyre's patch points, degrees of road-wheel angle
     patch: Option<f32>,
-    // suspension, averaged
-    susp: f32,
-    // the game-driven forces (rack and tyre load), smoothed
+    // the rack, smoothed
     smooth: f32,
+    // the time between the game's readings: seconds together, and how many
+    gaps: (f32, u32),
     // collision
     knock: f32,
     knock_sign: f32,
+    // weight transfer
+    nose: crate::road_feel::Nose,
     // surface: metres rolled
     rolled: f32,
 }
@@ -233,7 +211,7 @@ fn bump_height(k: i64, seed: u64) -> f32 {
 
 /// Uneven ground as the rim feels it at `m` metres rolled: bumps of random size and side, `spacing` metres apart,
 /// eased from one to the next (no corners, so no buzz), with every third bump of a layer skipped to break the rhythm.
-fn ground_at(m: f32, layers: &[(f32, f32, u64)]) -> f32 {
+pub(crate) fn ground_at(m: f32, layers: &[(f32, f32, u64)]) -> f32 {
     layers
         .iter()
         .map(|&(spacing, weight, seed)| {
@@ -255,11 +233,17 @@ impl ModelV3 {
         Self::default()
     }
 
+    /// The seconds between the game's readings since the last call, on average (`None` without any); starts again.
+    pub fn take_interval(&mut self) -> Option<f32> {
+        let (secs, n) = std::mem::take(&mut self.gaps);
+        (n > 0).then(|| secs / n as f32)
+    }
+
     pub fn step(&mut self, dt: f32, telemetry: Option<(Telemetry, Duration)>, wheel: Wheel, rim_deg: f32, t: &V3Tuning) -> Forces {
         let dt = dt.clamp(0.0005, 0.1);
         self.clock += dt;
         let full = t.wheelbase_nm.max(0.5);
-        // the soft lock, as in the older model: the wheel's own end stop, even standing still
+        // the soft lock: the wheel's own end stop, even standing still
         let wall = wall(wheel.beyond, full);
 
         // the rim's speed, degrees a second (lightly smoothed: the wheel is read every 8 ms)
@@ -279,10 +263,10 @@ impl ModelV3 {
             let c = self.out.constant + (wall - self.out.constant).clamp(-k.max(if wall != 0.0 { 1.0 } else { 0.0 }), k);
             self.out = Forces { constant: c, vibration: (self.out.vibration - k).max(0.0), ..Forces::default() };
             self.last_values = None;
-            self.load_ready = false;
             self.patch = None;
             self.smooth = 0.0;
-            self.parts = Parts::default();
+            self.nose = Default::default();
+            self.parts = Parts { nose: 1.0, ..Parts::default() };
             return self.out;
         };
 
@@ -292,6 +276,7 @@ impl ModelV3 {
         if self.last_values != Some(values) {
             if let Some(p) = self.last_values {
                 let gap = (self.clock - self.last_reading_clock).clamp(0.008, 0.2);
+                (self.gaps.0, self.gaps.1) = (self.gaps.0 + gap, self.gaps.1 + 1);
                 // in the car's frame: right-positive sideways, forward-positive; yaw positive to the left. The rates
                 // of change come from readings (20 to 60 a second, so lightly averaged, about 40 ms); the turning part
                 // (yaw times speed) is worked out every step below.
@@ -335,46 +320,22 @@ impl ModelV3 {
         let slip = tyres.map_or(0.0, |ty| ty.slip.abs());
         let front_lat = from_tyres.map_or(stand_in, |f| (f[0] + f[1]) / t.mass.max(100.0));
         let u = slip / t.slip_peak.max(0.02);
-        let understeer = if u <= 1.0 { 1.0 } else { 1.0 - (1.0 - t.fade_min) * smoothstep(1.0, t.fade_end.max(1.01), u) };
+        let understeer = if u <= 1.0 { 1.0 } else { 1.0 - t.fade_share * (1.0 - t.fade_min) * smoothstep(1.0, t.fade_end.max(1.01), u) };
         let lock = tyres.map_or(0.0, |ty| ty.lock).clamp(0.0, 1.0);
-        let rack_frac = -front_lat * understeer * (1.0 - lock) * t.rack / t.full_lat.max(1.0);
+        // ---- weight transfer: the nose down under braking makes the rack heavier, up on the gas lighter
+        let read = tyres.and_then(|ty| ty.front_loads.map(|l| (l[0] + l[1]) / ty.total_load.max(1.0)));
+        let nose = self.nose.step(dt, read, self.a_fwd, crate::road_feel::slide(tyres.map_or(0.0, |ty| ty.rear_slip)), t.nose);
+        let rack_frac = -front_lat * understeer * (1.0 - lock) * t.rack * nose / t.full_lat.max(1.0);
         let rack = rack_frac.clamp(-1.0, 1.0) * full;
 
-        // ---- normal load: right front minus left front, in bands
-        let mut load = 0.0;
-        if let Some(l) = tyres.and_then(|ty| ty.front_loads) {
-            let signed = l[1] - l[0];
-            if !self.load_ready {
-                self.load_lower = signed;
-                self.load_mid = 0.0;
-                self.load_ready = true;
-            }
-            let a_lo = dt / (dt + 1.0 / (std::f32::consts::TAU * t.load_low_hz.max(0.05)));
-            let a_hi = dt / (dt + 1.0 / (std::f32::consts::TAU * t.load_high_hz.max(0.5)));
-            self.load_lower += (signed - self.load_lower) * a_lo;
-            let high_passed = signed - self.load_lower;
-            self.load_mid += (high_passed - self.load_mid) * a_hi;
-            let upper = high_passed - self.load_mid;
-            let blended = self.load_lower * t.load_low + self.load_mid * t.load_mid + upper * t.load_high;
-            load = (blended / t.mass.max(100.0) / t.full_lat.max(1.0)).clamp(-1.0, 1.0) * full * ground;
-        } else {
-            self.load_ready = false;
-        }
-
         // ---- rack friction: always against the rim's motion, released when the main force is what turns the wheel
-        // ---- smoothing: the rack and tyre load come in steps, one per game reading; a direct-drive rim
+        // ---- smoothing: the rack comes in steps, one per game reading; a direct-drive rim
         // plays the staircase as cogging. Rounded over the set time (about one reading); damping, friction, scrub and
         // the soft lock are worked out from the rim every step and stay instant.
-        let game = rack + load;
-        self.smooth = if t.smoothing > 0.0 { self.smooth + (game - self.smooth) * (dt / (dt + t.smoothing)) } else { game };
+        self.smooth = if t.smoothing > 0.0 { self.smooth + (rack - self.smooth) * (dt / (dt + t.smoothing)) } else { rack };
         let main = self.smooth;
         let released = main.abs() > t.resist_deadband && main.signum() == dps.signum();
         let resist = if released { 0.0 } else { -t.resist * smoothstep(t.resist_from, t.resist_full, dps.abs()) * dps.signum() };
-
-        // ---- suspension: left against right compression speed, averaged (his default strength is 0)
-        let bump = tyres.and_then(|ty| ty.bump).unwrap_or(0.0);
-        self.susp += (bump - self.susp) * (dt / (dt + t.suspension_time.max(0.005)));
-        let suspension = (self.susp * t.suspension * 0.25).clamp(-0.5, 0.5) * full * ground;
 
         // ---- tyre scrub: standing and slow, the tyre's patch holds the steering
         let road_deg = wheel.input * wheel.lock_rad.to_degrees();
@@ -404,20 +365,19 @@ impl ModelV3 {
         // his collision duration: 0.1 s
         self.knock = (self.knock - dt / 0.1).max(0.0);
 
-        let total = main + viscous + resist + scrub + collision + suspension;
+        let total = main + viscous + resist + scrub + collision;
         let constant = ((total / full) * t.strength + wall).clamp(-1.0, 1.0);
 
         // Surface: the rough ground the game reports under the front tyres, as uneven jolts through the
         // steering (a torque, not a vibration: 0.24.2's steady shake felt like a buzz), as big as the game makes that
         // ground's bumps. Smooth road: nothing.
         self.rolled = (self.rolled + speed.abs() * dt) % 100_000.0;
-        let rough = tyres.and_then(|ty| ty.surface).map_or(0.0, |sf| sf.rough);
+        let rough = tyres.and_then(|ty| ty.rough).unwrap_or(0.0);
         let moving = smoothstep(0.5, 6.0, speed.abs()) * ground;
         let surface = t.road * 0.35 * rough * ground_at(self.rolled, &ROUGH) * moving;
         let constant = (constant + surface / full * t.strength).clamp(-1.0, 1.0);
         self.parts = Parts {
             rack,
-            load,
             viscous,
             resist,
             scrub,
@@ -425,11 +385,8 @@ impl ModelV3 {
             total,
             front_lat,
             understeer,
-            share,
-            rim_dps: dps,
-            suspension,
+            nose,
             from_tyres: from_tyres.is_some(),
-            stand_in,
         };
         self.out = Forces { constant, spring: 0.0, damper: 0.0, vibration: 0.0, vibration_hz: 0.0 };
         self.out
@@ -478,7 +435,7 @@ mod tests {
         // the spread of the force over 3 s at 15 m/s, straight ahead
         let spread = |rough: Option<f32>, t: &V3Tuning| {
             let mut te = tel(15.0, 0.0, 0.0);
-            te.tyres.as_mut().unwrap().surface = rough.map(|r| crate::ffb::Surface { rough: r, grip: 1.0 });
+            te.tyres.as_mut().unwrap().rough = rough;
             let mut m = ModelV3::new();
             let (mut lo, mut hi) = (f32::MAX, f32::MIN);
             for i in 0..375 {
@@ -614,6 +571,31 @@ mod tests {
     }
 
     #[test]
+    fn the_wheel_does_not_change_when_a_cars_first_grip_reading_comes_in_mid_slide() {
+        let peak = 6.5f32.to_radians();
+        let mut sliding = tel(25.0, 0.0, 0.32);
+        sliding.tyres.as_mut().unwrap().slip = peak * 3.0;
+        // DrDraxon's 70% left in a slide; the reading comes after 4 s of sliding, or it is there from the start
+        let drive = |known: bool| {
+            let (mut m, mut ease) = (ModelV3::new(), crate::grip::EaseIn::default());
+            let mut force = Vec::new();
+            for k in 0..1500 {
+                let mut t = V3Tuning { fade_min: 0.7, ..Default::default() };
+                (t.slip_peak, t.fade_share) = ease.step(0.008, 1, (known || k >= 500).then_some(peak));
+                force.push(m.step(0.008, Some((sliding, Duration::ZERO)), wheel(-0.1), -45.0, &t).constant);
+            }
+            force
+        };
+        let (first, later) = (drive(false), drive(true));
+        let full = first[499];
+        let jump = first.windows(2).skip(400).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(full > 0.1 && jump < 0.001 * full, "{full} {jump}");
+        assert!((first[1499] / full - 0.7).abs() < 0.01, "in after a few seconds: {} of {full}", first[1499]);
+        // the next session: the same as it ended up here, from the first slide on
+        assert!((later[499] - first[1499]).abs() < 0.001 * full, "{} {}", later[499], first[1499]);
+    }
+
+    #[test]
     fn turning_the_rim_meets_small_damping_and_resistance() {
         let t = V3Tuning { scrub: 0.0, ..Default::default() };
         let mut m = ModelV3::new();
@@ -640,15 +622,26 @@ mod tests {
     }
 
     #[test]
-    fn the_outside_tyre_loading_up_adds_to_the_rack() {
-        let t = V3Tuning::default();
-        let mut te = tel(25.0, 0.0, 0.32);
-        // left turn: the right front (outside) carries more
-        te.tyres.as_mut().unwrap().front_loads = Some([3000.0, 5000.0]);
-        let plain = run(&mut ModelV3::new(), tel(25.0, 0.0, 0.32), wheel(-0.1), -45.0, 2.0, &t).constant;
-        let loaded = run(&mut ModelV3::new(), te, wheel(-0.1), -45.0, 2.0, &t).constant;
-        // 2000 N left against right, half of it through the slow band: 1000 N over 1500 kg over 15 m/s² = 0.044
-        assert!((loaded - plain - 0.0444).abs() < 0.005, "{plain} {loaded}");
+    fn weight_transfer_scales_the_steering_force_and_has_no_push_of_its_own() {
+        let t = V3Tuning { nose: 1.0, scrub: 0.0, viscous: 0.0, resist: 0.0, ..Default::default() };
+        let at = |fy: f32, front: f32| {
+            let mut m = ModelV3::new();
+            let mut te = tel(20.0, 0.0, 0.0);
+            te.tyres.as_mut().unwrap().front_fy = Some([fy, fy]);
+            run(&mut m, te, wheel(-0.1), 0.0, 1.0, &t);
+            te.tyres.as_mut().unwrap().front_loads = Some([front, front]);
+            // braking: the speed falls with every game reading
+            let mut f = Forces::default();
+            for i in 0..30 {
+                te.speed_fwd -= 0.2;
+                f = run(&mut m, te, wheel(-0.1), 0.0, 0.032, &t);
+                assert!(i < 5 || m.parts.nose != 1.0 || front == 4000.0);
+            }
+            f.constant
+        };
+        let (steady, braking) = (at(-3000.0, 4000.0), at(-3000.0, 4600.0));
+        assert!((1.25..1.45).contains(&(braking / steady)), "{braking} against {steady}");
+        assert_eq!(at(0.0, 4600.0), 0.0, "straight on there is nothing to make heavier");
     }
 
     #[test]
@@ -661,7 +654,23 @@ mod tests {
             f = m.step(0.008, None, wheel(0.0), -45.0, &t);
         }
         assert!(f.constant.abs() < 0.01, "{f:?}");
+        assert_eq!(m.parts.nose, 1.0, "the log had \"weight transfer from 0%\" after every stop: that was no car, not a light nose");
         let w = m.step(0.008, None, Wheel { beyond: 0.06, ..wheel(1.0) }, -45.0, &t);
         assert!(w.constant < -0.9, "{w:?}");
+    }
+
+    #[test]
+    fn the_time_between_readings_in_the_log_was_a_fixed_35_ms() {
+        let mut m = ModelV3::new();
+        let t = V3Tuning::default();
+        assert_eq!(m.take_interval(), None, "nothing read, nothing said");
+        for i in 0..300 {
+            // a new reading every 6 steps of 8 ms
+            let te = tel(20.0 + (i / 6) as f32 * 0.01, 0.0, 0.0);
+            m.step(0.008, Some((te, Duration::ZERO)), wheel(0.0), 0.0, &t);
+        }
+        let s = m.take_interval().unwrap();
+        assert!((s - 0.048).abs() < 0.001, "{s}");
+        assert_eq!(m.take_interval(), None);
     }
 }

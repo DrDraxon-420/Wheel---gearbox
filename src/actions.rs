@@ -75,24 +75,24 @@ pub const CABIN_MASK: u32 = IGNITION | RADIO_TOGGLE | RADIO_PREV | RADIO_NEXT | 
 /// The car buttons. The bits of the natives are `native::carfx::button`'s, and the ones above.
 pub const LIST: &[GameAction] = &[
     act(0x0b1, "VEH_HORN", "Horn", "The horn, as long as the button is held."),
-    act(NITROUS_ID, "VEH_CAR_BOOST", "Nitrous", "Fires the nitrous while held, on a car that has it. The rim's or controller's left stick click still does horn and nitrous together, as in the game."),
+    act(NITROUS_ID, "VEH_CAR_BOOST", "Nitrous", "Fires the nitrous while held, in a car that has it. The left stick click still does horn and nitrous together, as in the game."),
     native(0x1001, "SET_VEHICLE_LIGHTS", "Headlights", "The headlights on or off.", 1),
     native(0x2002, "SET_VEHICLE_FULLBEAM", "High beam", "The high beam on, then off.", 16),
-    native(0x1002, "INDICATOR_LEFT", "Blinker left", "The left blinker. Goes off by itself after the turn (Display page), or on another press.", 2),
-    native(0x1003, "INDICATOR_RIGHT", "Blinker right", "The right blinker. Goes off by itself after the turn (Display page), or on another press.", 8),
+    native(0x1002, "INDICATOR_LEFT", "Blinker left", "The left blinker. Goes off by itself after the turn (Blinkers cancel, Everyday driving page), or on another press.", 2),
+    native(0x1003, "INDICATOR_RIGHT", "Blinker right", "The right blinker. Goes off by itself after the turn (Blinkers cancel, Everyday driving page), or on another press.", 8),
     native(0x2020, "HAZARDS", "Hazards", "Both blinkers together.", 32),
     native(0x2021, "CONVERTIBLE_ROOF", "Roof", "Folds the roof down or up, on a car that has one that folds.", 64),
     native(0x2005, "ROLL_DOWN_WINDOW", "Windows", "The two front windows down, then up.", 4),
     native(0x2022, "SET_VEHICLE_INTERIORLIGHT", "Cabin light", "The light inside the car.", 128),
-    native(IGNITION_ID, "IGNITION", "Ignition", "Starts or stops the engine, with Ignition button on (Gearbox page). At rest: brake to start, or clutch in manual.", IGNITION),
+    native(IGNITION_ID, "IGNITION", "Ignition", "Starts or stops the engine. Switch on Ignition button first (Everyday driving page). Standing still, hold the brake to start, or the clutch in manual.", IGNITION),
     native(RADIO_TOGGLE_ID, "RADIO_TOGGLE", "Radio on / off", "The car's radio on or off, back on its last station.", RADIO_TOGGLE),
     native(RADIO_PREV_ID, "RADIO_PREVIOUS", "Station back", "The previous radio station, round to the last after the first.", RADIO_PREV),
     native(RADIO_NEXT_ID, "RADIO_NEXT", "Station next", "The next radio station, round to the first after the last.", RADIO_NEXT),
     native(RADIO_VOLUME_DOWN_ID, "RADIO_VOLUME_DOWN", "Volume down", "The game's radio volume down a step (10%).", RADIO_VOLUME_DOWN),
     native(RADIO_VOLUME_UP_ID, "RADIO_VOLUME_UP", "Volume up", "The game's radio volume up a step (10%).", RADIO_VOLUME_UP),
     native(CAMERA_ID, "CHANGE_CAMERA", "Change camera", "The next camera, in a car: normal, drift camera, first person, and round again.", CAMERA),
-    switch(SLOW_ID, "SLOW_MOTION", "Slow motion", "Slow motion, in a car: one press on, the next press off. Switch it on first: Drift & handbrake page."),
-    pad(0x1004, "pad D-pad left hold", "Radio menu", "The controller's D-pad left held (at least 0.7 s): the radio and car menu.", 0x0004, 700),
+    switch(SLOW_ID, "SLOW_MOTION", "Slow motion", "Slow motion, in a car: one press on, the next press off. Switch on Slow motion button first (Camera & slow-mo page)."),
+    pad(0x1004, "pad D-pad left hold", "Radio menu", "Opens the game's radio and car menu, as holding D-pad left on a controller.", 0x0004, 700),
 ];
 
 pub fn by_id(id: u16) -> Option<&'static GameAction> {

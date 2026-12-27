@@ -1,7 +1,7 @@
-//! Where the drift camera (outside) looks, and what the change camera button does. Plain and tested; `native::camera`
-//! feeds it and puts the result into the game's camera, `native::first_person` switches the view.
+//! Where the driver looks: the drift camera (outside) and the moving first person. Plain and tested; `native::camera`
+//! and `native::first_person` feed it and put the result into the game's camera.
 //!
-//! It looks from the car's nose toward where it is really going (the car's own velocity, not the wheel's angle), and a
+//! Both look from the car's nose toward where it is really going (the car's own velocity, not the wheel's angle), and a
 //! little into the corner. Angles are radians, positive to the left; sideways speed is positive to the right, as the
 //! game gives it.
 
@@ -33,6 +33,9 @@ const DEG: f32 = PI / 180.0;
 pub fn outside_look(share: f32) -> Look {
     Look { slide: share, ahead: 0.25, corner_max: 12.0 * DEG, max: 55.0 * DEG }
 }
+
+/// The head in first person: less than outside, because the car's own window frame has to stay in view.
+pub const HEAD: Look = Look { slide: 0.55, ahead: 0.3, corner_max: 12.0 * DEG, max: 32.0 * DEG };
 
 pub fn wrap(a: f32) -> f32 {
     let r = (a + PI).rem_euclid(TAU) - PI;
@@ -105,6 +108,82 @@ impl Outside {
     }
 }
 
+/// The head's place against the game's own first person camera.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Head {
+    /// Looking left, and leaning to the left (rad).
+    pub turn: f32,
+    pub lean: f32,
+    /// Forward and to the right (m).
+    pub fore: f32,
+    pub side: f32,
+}
+
+impl Head {
+    fn small(&self) -> bool {
+        self.turn.abs() < 1e-4 && self.lean.abs() < 1e-4 && self.fore.abs() < 1e-4 && self.side.abs() < 1e-4
+    }
+}
+
+/// The driver's head: turns into corners and slides, leans with the turn, and moves a little when the car brakes, pulls
+/// or corners.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Driver {
+    at: Head,
+    /// The last forward speed and when it was read (ms), and the push from it (m/s², forward positive).
+    speed: Option<(f32, u64)>,
+    push: f32,
+}
+
+impl Driver {
+    pub const NEW: Driver = Driver { at: Head { turn: 0.0, lean: 0.0, fore: 0.0, side: 0.0 }, speed: None, push: 0.0 };
+    const G: f32 = 9.81;
+    const TURN_TAU: f32 = 0.18;
+    const BODY_TAU: f32 = 0.22;
+
+    /// The car's push along its length, from two readings of its speed. A turning car changes its forward speed without
+    /// a push: that part is taken out.
+    fn pushed(&mut self, m: Motion, read_at: u64) {
+        match self.speed {
+            Some((_, at)) if read_at == at => return,
+            Some((was, at)) if read_at > at && read_at - at <= 200 => {
+                let dt = (read_at - at) as f32 / 1000.0;
+                let a = ((m.forward - was) / dt + m.yaw * m.side).clamp(-15.0, 15.0);
+                self.push += (a - self.push) * ease(dt, 0.12);
+            }
+            _ => self.push = 0.0,
+        }
+        self.speed = Some((m.forward, read_at));
+    }
+
+    /// One frame. `strength` 1 = as designed; 0 brings the head back to the game's own place, smoothly. `None` once it is
+    /// there: nothing to do.
+    pub fn step(&mut self, m: Motion, read_at: u64, strength: f32, dt: f32) -> Option<Head> {
+        let sane = [m.forward, m.side, m.yaw, strength, dt].iter().all(|v| v.is_finite());
+        let (m, strength) = if sane { (m, strength.clamp(0.0, 1.5)) } else { (Motion::default(), 0.0) };
+        let dt = if dt.is_finite() { dt.clamp(0.0, 0.1) } else { 0.0 };
+        self.pushed(m, read_at);
+        let across = (m.yaw * m.forward / Self::G).clamp(-1.2, 1.2); // g, to the left in a left turn
+        let along = (self.push / Self::G).clamp(-1.2, 1.2);
+        let want = Head {
+            turn: (look(m, &HEAD) * strength).clamp(-HEAD.max, HEAD.max),
+            lean: across * 3.0 * DEG * strength,
+            fore: -along * 0.03 * strength,
+            side: across * 0.022 * strength,
+        };
+        let (t, b) = (ease(dt, Self::TURN_TAU), ease(dt, Self::BODY_TAU));
+        self.at.turn += (want.turn - self.at.turn) * t;
+        self.at.lean += (want.lean - self.at.lean) * b;
+        self.at.fore += (want.fore - self.at.fore) * b;
+        self.at.side += (want.side - self.at.side) * b;
+        if strength == 0.0 && self.at.small() {
+            self.at = Head::default();
+            return None;
+        }
+        Some(self.at)
+    }
+}
+
 pub type V3 = [f32; 3];
 
 fn dot(a: V3, b: V3) -> f32 {
@@ -112,6 +191,12 @@ fn dot(a: V3, b: V3) -> f32 {
 }
 fn cross(a: V3, b: V3) -> V3 {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+/// `v` turned about the unit vector `axis`, counter-clockwise seen from its tip.
+fn turned(v: V3, axis: V3, angle: f32) -> V3 {
+    let (s, c) = angle.sin_cos();
+    let (x, d) = (cross(axis, v), dot(axis, v) * (1.0 - c));
+    std::array::from_fn(|i| v[i] * c + x[i] * s + axis[i] * d)
 }
 
 /// A camera: right, forward, up, and where it stands.
@@ -130,6 +215,21 @@ impl Camera {
         let square = dot(self.forward, self.up).abs() < 0.01;
         let r = cross(self.forward, self.up);
         unit(self.right) && unit(self.forward) && unit(self.up) && square && dot(r, self.right) > 0.98 && self.at.iter().all(|v| v.is_finite())
+    }
+
+    /// How far it looks from the car's nose, over the car's own floor (rad, 0 to pi).
+    pub fn off_nose(&self, car: &[V3; 3]) -> f32 {
+        dot(self.forward, car[0]).atan2(dot(self.forward, car[1])).abs()
+    }
+
+    /// The camera with the head moved: turned about the car's own up, leaned about where it then looks.
+    pub fn moved(&self, h: &Head, car_up: V3) -> Camera {
+        let t = |v: V3| turned(v, car_up, h.turn);
+        let (right, forward, up) = (t(self.right), t(self.forward), t(self.up));
+        // leaning left brings the top of the head to the left: clockwise seen from where it looks to
+        let l = |v: V3| turned(v, forward, -h.lean);
+        let at = std::array::from_fn(|i| self.at[i] + self.forward[i] * h.fore + self.right[i] * h.side);
+        Camera { right: l(right), forward, up: l(up), at }
     }
 }
 
@@ -236,14 +336,89 @@ mod tests {
         }
     }
 
+    fn drive(d: &mut Driver, m: Motion, strength: f32, secs: f32) -> Option<Head> {
+        let from = d.speed.map_or(1000, |s| s.1);
+        let mut out = None;
+        for i in 1..=(secs / 0.033) as u64 {
+            out = d.step(m, from + i * 33, strength, 0.033);
+        }
+        out
+    }
+
+    #[test]
+    fn the_head_turns_and_leans_into_a_left_corner() {
+        let h = drive(&mut Driver::default(), m(15.0, 0.0, 0.4), 1.0, 2.0).unwrap();
+        assert!(h.turn > 5.0 * DEG && h.turn < 12.1 * DEG, "looks left: {}", deg(h.turn));
+        assert!(h.lean > 1.0 * DEG && h.lean < 4.0 * DEG, "leans left: {}", deg(h.lean));
+        assert!(h.side > 0.005 && h.side < 0.03 && h.fore.abs() < 0.002);
+        let r = drive(&mut Driver::default(), m(15.0, 0.0, -0.4), 1.0, 2.0).unwrap();
+        assert!((r.turn + h.turn).abs() < 1e-4 && (r.lean + h.lean).abs() < 1e-4);
+    }
+
+    #[test]
+    fn braking_moves_the_head_forward_and_gas_back() {
+        let run = |a: f32| {
+            let mut d = Driver::NEW;
+            let mut h = Head::default();
+            for i in 0..40u64 {
+                h = d.step(m(30.0 + a * i as f32 * 0.033, 0.0, 0.0), 1000 + i * 33, 1.0, 0.033).unwrap();
+            }
+            h.fore
+        };
+        assert!((0.01..0.04).contains(&run(-8.0)), "{}", run(-8.0));
+        assert!((-0.04..-0.01).contains(&run(6.0)), "{}", run(6.0));
+    }
+
+    #[test]
+    fn switched_off_or_looking_round_the_head_goes_back_and_stays_out() {
+        let mut d = Driver::NEW;
+        assert_eq!(d.step(m(20.0, 0.0, 1.0), 1000, 0.0, 0.033), None, "off: the camera is not touched at all");
+        drive(&mut d, m(15.0, 5.0, 0.5), 1.0, 2.0).unwrap();
+        let first = d.step(m(15.0, 5.0, 0.5), 9000, 0.0, 0.033).unwrap();
+        assert!(first.turn != 0.0, "no jump");
+        assert_eq!(drive(&mut d, m(15.0, 5.0, 0.5), 0.0, 4.0), None);
+        // broken readings do the same
+        drive(&mut d, m(15.0, 5.0, 0.5), 1.0, 1.0).unwrap();
+        assert_eq!(drive(&mut d, m(f32::NAN, 0.0, 0.0), 1.0, 4.0), None);
+    }
+
+    #[test]
+    fn the_strongest_setting_keeps_the_road_in_view() {
+        let mut d = Driver::NEW;
+        let mut worst = Head::default();
+        for i in 0..600u64 {
+            let t = i as f32 * 0.033;
+            let h = d.step(m(25.0 * (t * 2.0).cos(), 25.0 * (t * 2.0).sin(), 4.0 * (t * 3.0).sin()), 1000 + i * 33, 1.5, 0.033).unwrap();
+            worst = Head { turn: worst.turn.max(h.turn.abs()), lean: worst.lean.max(h.lean.abs()), fore: worst.fore.max(h.fore.abs()), side: worst.side.max(h.side.abs()) };
+        }
+        assert!(worst.turn <= 32.1 * DEG && worst.lean <= 5.5 * DEG && worst.fore <= 0.06 && worst.side <= 0.041, "{worst:?}");
+    }
+
     const FLAT: Camera = Camera { right: [1.0, 0.0, 0.0], forward: [0.0, 1.0, 0.0], up: [0.0, 0.0, 1.0], at: [10.0, 20.0, 30.0] };
 
     #[test]
-    fn what_is_not_a_camera_is_seen() {
+    fn a_moved_camera_is_still_a_camera_and_turns_the_right_way() {
+        let c = FLAT.moved(&Head { turn: 20.0 * DEG, lean: 4.0 * DEG, fore: 0.03, side: 0.02 }, [0.0, 0.0, 1.0]);
+        assert!(c.sane(), "{c:?}");
+        assert!(c.forward[0] < -0.3, "looks left");
+        assert!(c.up[0] < 0.0, "the top of the head goes left");
+        assert!((c.at[0] - 10.02).abs() < 1e-4 && (c.at[1] - 20.03).abs() < 1e-4);
         assert!(FLAT.sane());
         assert!(!Camera { up: [0.0, 1.0, 0.0], ..FLAT }.sane());
         assert!(!Camera { right: [-1.0, 0.0, 0.0], ..FLAT }.sane(), "mirrored");
         assert!(!Camera { at: [f32::NAN, 0.0, 0.0], ..FLAT }.sane());
+        let same = FLAT.moved(&Head::default(), [0.0, 0.0, 1.0]);
+        assert_eq!(same, FLAT);
+    }
+
+    #[test]
+    fn looking_out_of_the_side_or_back_is_seen() {
+        let car = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        assert!(FLAT.off_nose(&car) < 1e-6);
+        let left = FLAT.moved(&Head { turn: 90.0 * DEG, ..Head::default() }, car[2]);
+        assert!((left.off_nose(&car) - 90.0 * DEG).abs() < 1e-3);
+        let back = FLAT.moved(&Head { turn: PI, ..Head::default() }, car[2]);
+        assert!((back.off_nose(&car) - PI).abs() < 1e-3);
     }
 
     #[test]

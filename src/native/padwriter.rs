@@ -62,7 +62,6 @@ static RY: AtomicU32 = AtomicU32::new(0);
 /// When the game's pad update last ran, and when the real controller last did something (ms).
 static RAN_AT: AtomicU64 = AtomicU64::new(0);
 static REAL_AT: AtomicU64 = AtomicU64::new(0);
-static RUNS: AtomicU32 = AtomicU32::new(0);
 /// How far a real trigger or stick must go to count as someone using the controller.
 const FAR: f32 = 0.5;
 
@@ -75,11 +74,6 @@ pub fn live() -> bool {
 /// When the real controller was last used (a button, or a trigger or stick pushed far), in `tick::now_ms`.
 pub fn real_at() -> u64 {
     REAL_AT.load(Relaxed)
-}
-
-/// Pad update runs since the last call (for the log).
-pub fn runs() -> u32 {
-    RUNS.swap(0, Relaxed)
 }
 
 /// The wheel's controller state for the next pad updates (`None`: nothing from the wheel).
@@ -114,7 +108,6 @@ unsafe extern "system" fn write_button(device: *mut u8, index: u32, raw: u32) {
     let now = now_ms();
     if now != RAN_AT.load(Relaxed) {
         RAN_AT.store(now, Relaxed);
-        RUNS.fetch_add(1, Relaxed);
     }
     // a button is no sign of someone driving (menus, the map): only the triggers and the left stick count
     let held = index < 32 && HELD.load(Relaxed) & (1 << index) != 0;

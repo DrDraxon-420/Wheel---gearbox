@@ -1,21 +1,30 @@
-//! First person in the car: the switch into and out of the game's first person view for the change camera button.
+//! First person in the car: the head that moves with the drive, and the switch into and out of the game's first person
+//! view for the change camera button.
 //!
-//! The view is a number in the game's view object (accessor game+0x5073c20, +0x98), 2 = first person. jaxe and WheelFFB
-//! both switch by writing it on the camera's thread; so does this, once per press. In first person it is done where
-//! every finished camera goes through one call, game+0x420c5a1 to game+0xfbcf70 (reqlay's fp-drivecam, MIT, also in
-//! WheelFFB). That call runs in first person only (his logs of 2026-12-27), so from outside it is done from the outside
-//! camera's update (`camera::auto_center`): without that the button never knew the view outside, and left first person
-//! out. The camera itself is not touched. jaxe leaves a first person view it did not start alone, but one it did start
-//! (its V key, or its own setting) it puts back: then its V key is tapped once, which is how it is told to let go.
+//! - **The head**: every finished camera goes through one call, game+0x420c5a1 to game+0xfbcf70, with the camera in rsi:
+//!   right, forward, up and position at +0x20, +0x30, +0x40, +0x50 (reqlay's fp-drivecam, MIT, also in WheelFFB). In
+//!   first person in the player's car the mod moves it there by what [`crate::drive_cam::Driver`] says. The game works
+//!   the camera out afresh each frame, so nothing has to be put back.
+//! - **The view**: a number in the game's view object (accessor game+0x5073c20, +0x98), 2 = first person. jaxe and
+//!   WheelFFB both switch by writing it on the camera's thread; so does this, once per press. The call above runs in
+//!   first person only (his logs of 2026-12-27), so from outside it is done from the outside camera's update
+//!   (`camera::auto_center`): without that the button never knew the view outside, and left first person out.
+//!   jaxe leaves a first person view it did not start alone, but one it did start (its V key, or its own setting) it
+//!   puts back: then its V key is tapped once, which is how it is told to let go.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::Relaxed};
+use std::sync::Mutex;
 
 use super::hook::{self, Prepared, Regs};
-use super::{image, log, tick};
-use crate::drive_cam::{self, Step};
+use super::{camera, image, log, tick};
+use crate::drive_cam::{self, Camera, Driver, Motion, Step, V3};
 
 const FINALIZE_CALL: usize = 0x420_c5a1;
 const FINALIZE: usize = 0xfb_cf70;
+/// Right, forward, up, position: 16 bytes each.
+const AXES: usize = 0x20;
+/// The camera's zoom: between 0 and 1 while aiming.
+const ZOOM: usize = 0x1b20;
 const VIEW_OBJECT: usize = 0x507_3c20;
 const VIEW: usize = 0x98;
 /// 1 while the game waits to go back into first person by itself.
@@ -28,6 +37,8 @@ const DIRECTOR_PLAY: usize = 0x99f_ece8;
 pub static INSTALLED: AtomicBool = AtomicBool::new(false);
 static BASE: AtomicUsize = AtomicUsize::new(0);
 
+/// From the device thread: how strongly the head moves, percent (0 = not at all).
+pub static STRENGTH: AtomicU32 = AtomicU32::new(0);
 /// 0 nothing, 1 into first person, 2 out of it.
 static ASKED: AtomicU8 = AtomicU8::new(0);
 
@@ -40,12 +51,13 @@ static OUTSIDE: AtomicU32 = AtomicU32::new(0);
 static NO_VIEW: AtomicBool = AtomicBool::new(false);
 static VIEW_CHECKED: AtomicBool = AtomicBool::new(false);
 
-// For the log: cameras finished, and those of normal play.
-static RUNS: AtomicU32 = AtomicU32::new(0);
-static PLAY: AtomicU32 = AtomicU32::new(0);
-/// Outside camera updates that read the view, and those of them outside normal play.
-static OUTSIDE_RUNS: AtomicU32 = AtomicU32::new(0);
-static OUTSIDE_NOT_PLAY: AtomicU32 = AtomicU32::new(0);
+static HEAD: Mutex<(Driver, u64)> = Mutex::new((Driver::NEW, 0));
+
+// For the log: cameras the head was moved in, and how far.
+static MOVED: AtomicU32 = AtomicU32::new(0);
+static FURTHEST: AtomicU32 = AtomicU32::new(0);
+static TOLD: AtomicBool = AtomicBool::new(false);
+static ODD: AtomicBool = AtomicBool::new(false);
 
 /// Checks the game's code and prepares the call.
 ///
@@ -89,21 +101,19 @@ unsafe fn view_object(base: usize) -> Option<usize> {
 /// Before the game finishes a camera.
 ///
 /// # Safety
-/// Called only by the call's thunk, on the game's camera thread; the caller's rsi, the camera, is not used.
-unsafe extern "C" fn before(_regs: *mut Regs, _cam: u64) {
+/// Called only by the call's thunk, on the game's camera thread; `cam` is the caller's rsi, the camera.
+unsafe extern "C" fn before(_regs: *mut Regs, cam: u64) {
     let _inside = super::watchdog::Inside::new(super::watchdog::IN_CAMERA);
     let base = BASE.load(Relaxed);
     let now = tick::now_ms();
-    RUNS.fetch_add(1, Relaxed);
     // SAFETY: the game's image, on its camera thread.
     unsafe {
         if !in_play(base) {
             return;
         }
-        PLAY.fetch_add(1, Relaxed);
-        if let Some(vs) = view_object(base) {
-            view(vs, now);
-        }
+        let Some(vs) = view_object(base) else { return };
+        let first = view(vs, now);
+        head(cam as usize, first, now);
     }
 }
 
@@ -118,22 +128,17 @@ pub unsafe fn from_outside(now: u64) {
     }
     // SAFETY: the game's image (its build is checked before the hooks go in), on its camera thread.
     unsafe {
-        // (only counted: this update is the driving camera's own, whatever else is on the screen)
-        if !in_play(base) {
-            OUTSIDE_NOT_PLAY.fetch_add(1, Relaxed);
-        }
         if let Some(vs) = view_object(base) {
-            OUTSIDE_RUNS.fetch_add(1, Relaxed);
             view(vs, now);
         }
     }
 }
 
-/// Reads the view, and switches it when asked.
+/// Reads the view, and switches it when asked. Whether it is first person now.
 ///
 /// # Safety
 /// `vs` is the game's view object, on the camera's thread.
-unsafe fn view(vs: usize, now: u64) {
+unsafe fn view(vs: usize, now: u64) -> bool {
     let at = (vs + VIEW) as *mut u32;
     // SAFETY: the caller's promise.
     let mode = unsafe { at.read_volatile() };
@@ -160,20 +165,93 @@ unsafe fn view(vs: usize, now: u64) {
     }
     SEEN.store(want, Relaxed);
     SEEN_AT.store(now, Relaxed);
+    mode == FIRST_PERSON
+}
+
+/// Moves the camera in first person.
+///
+/// # Safety
+/// `cam` is the camera the game is about to finish.
+unsafe fn head(cam: usize, first_person: bool, now: u64) {
+    let strength = STRENGTH.load(Relaxed);
+    let Ok(mut state) = HEAD.try_lock() else { return };
+    let axes = if first_person && cam != 0 && cam % 8 == 0 { camera::car_axes() } else { None };
+    let (Some(axes), true) = (axes, strength > 0 || now.saturating_sub(state.1) < 2000) else {
+        state.0 = Driver::NEW;
+        return;
+    };
+    let read = camera::motion(now);
+    let looks = camera::looks_ahead(now);
+    let paused = super::carmap::paused();
+    // SAFETY: the caller's promise.
+    unsafe { place(&mut state, cam, &axes, Reading { motion: read, looks, paused, strength }, now) };
+}
+
+/// What [`place`] goes by.
+struct Reading {
+    motion: Option<(Motion, u64)>,
+    /// Nobody looks around.
+    looks: bool,
+    paused: bool,
+    strength: u32,
+}
+
+/// Moves the camera at `cam` in the car with those axes.
+///
+/// # Safety
+/// As [`head`].
+unsafe fn place(state: &mut (Driver, u64), cam: usize, axes: &[V3; 3], r: Reading, now: u64) {
+    let strength = r.strength;
+    let gap = now.saturating_sub(state.1);
+    // SAFETY: the camera's own fields.
+    let (seen, zoom) = unsafe {
+        let v = |i: usize| -> V3 { std::array::from_fn(|k| ((cam + AXES + 0x10 * i + 4 * k) as *const f32).read_volatile()) };
+        (Camera { right: v(0), forward: v(1), up: v(2), at: v(3) }, ((cam + ZOOM) as *const f32).read_volatile())
+    };
+    if !seen.sane() {
+        if !ODD.swap(true, Relaxed) {
+            log::line("moving first person: the game's camera is not as expected; it stays the game's");
+        }
+        return;
+    }
+    // looking out of the window, back, or aiming: the head goes back to the game's own place
+    let ahead = seen.off_nose(axes) < 50f32.to_radians() && r.looks && !(0.05..0.95).contains(&zoom);
+    let hold = r.motion.is_none() && r.paused; // a pause keeps the head where it is
+    let (m, read_at) = r.motion.unwrap_or((Motion::default(), now));
+    if gap > 500 {
+        state.0 = Driver::NEW;
+    }
+    let share = if ahead { strength.min(150) as f32 / 100.0 } else { 0.0 };
+    let Some(h) = state.0.step(m, read_at, if hold { 1.0 } else { share }, if hold { 0.0 } else { gap.min(100) as f32 / 1000.0 }) else {
+        if strength > 0 {
+            state.1 = now;
+        }
+        return;
+    };
+    state.1 = now;
+    let out = seen.moved(&h, axes[2]);
+    if !out.sane() {
+        return;
+    }
+    // SAFETY: as above; three floats each, the fourth stays the game's.
+    unsafe {
+        for (i, v) in [out.right, out.forward, out.up, out.at].iter().enumerate() {
+            for (k, x) in v.iter().enumerate() {
+                ((cam + AXES + 0x10 * i + 4 * k) as *mut f32).write_volatile(*x);
+            }
+        }
+    }
+    MOVED.fetch_add(1, Relaxed);
+    FURTHEST.fetch_max((h.turn.abs().to_degrees() * 10.0) as u32, Relaxed);
+    if !TOLD.swap(true, Relaxed) {
+        log::line("moving first person: runs");
+    }
 }
 
 /// The counts since the last call, for the log.
-pub fn report() -> Option<String> {
-    let (runs, play) = (RUNS.swap(0, Relaxed), PLAY.swap(0, Relaxed));
-    let view = match SEEN.load(Relaxed) {
-        u32::MAX => "not known".to_string(),
-        FIRST_PERSON => "first person".to_string(),
-        v => format!("outside {v}"),
-    };
-    let (outside, not_play) = (OUTSIDE_RUNS.swap(0, Relaxed), OUTSIDE_NOT_PLAY.swap(0, Relaxed));
-    (runs + outside > 0 && tick::my_car() != 0).then(|| {
-        format!("first person: the game finished {runs} cameras, {play} of them in normal play; the outside camera read the view {outside} times ({not_play} of them not in normal play); the view is {view}")
-    })
+pub fn report(secs: f64) -> Option<String> {
+    let (n, far) = (MOVED.swap(0, Relaxed), FURTHEST.swap(0, Relaxed));
+    (n > 0).then(|| format!("first person: moved the head {n} times ({:.0} a second), at the furthest {:.0} degrees", f64::from(n) / secs.max(0.001), f64::from(far) / 10.0))
 }
 
 /// What the device thread should do about first person this pass.
@@ -307,7 +385,6 @@ fn tap_v() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
     #[test]
     fn a_view_jaxe_holds_gets_its_key_once_and_no_more() {
@@ -378,7 +455,7 @@ mod tests {
         let mode = |o: &Vec<u32>| unsafe { std::ptr::read_volatile(&o[VIEW / 4]) };
         // SAFETY: an object of ours, as big as the game's fields used.
         unsafe {
-            view(vs, 10);
+            assert!(!view(vs, 10));
             ASKED.store(1, Relaxed);
             view(vs, 20);
             assert_eq!(mode(&obj), FIRST_PERSON);
@@ -386,13 +463,91 @@ mod tests {
             view(vs, 30);
             assert_eq!(mode(&obj), 0);
             obj[VIEW / 4] = FIRST_PERSON;
-            view(vs, 40);
+            assert!(view(vs, 40));
             (vs as *mut u8).add(RETURNS).write_volatile(1);
             ASKED.store(2, Relaxed);
             view(vs, 50);
             assert_eq!(mode(&obj), 0, "the last outside view");
             assert_eq!((vs as *const u8).add(RETURNS).read_volatile(), 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod placed {
+    use super::*;
+
+    const CAR: [V3; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+    fn fresh() -> Vec<f32> {
+        let mut c = vec![0.0f32; ZOOM / 4 + 4];
+        for (i, v) in [CAR[0], CAR[1], CAR[2], [5.0, 6.0, 7.0]].iter().enumerate() {
+            c[(AXES + 0x10 * i) / 4..][..3].copy_from_slice(v);
+            c[(AXES + 0x10 * i) / 4 + 3] = 9.0;
+        }
+        c
+    }
+
+    /// One second in a left-hand corner with the game making its camera afresh every frame; the last camera.
+    fn drive(s: &mut (Driver, u64), change: impl Fn(&mut Vec<f32>), looks: bool, strength: u32, from: u64) -> Vec<f32> {
+        let mut c = fresh();
+        for i in 1..=60 {
+            let now = from + i * 33;
+            c = fresh();
+            change(&mut c);
+            let motion = Some((Motion { forward: 15.0, side: 0.0, yaw: 0.5 }, now));
+            // SAFETY: a camera of ours with every field the routine uses.
+            unsafe { place(s, c.as_mut_ptr() as usize, &CAR, Reading { motion, looks, paused: false, strength }, now) };
+        }
+        c
+    }
+
+    #[test]
+    fn the_head_moves_the_games_own_camera_and_only_its_axes_and_place() {
+        let mut s = (Driver::NEW, 0);
+        let c = drive(&mut s, |_| (), true, 100, 1_000);
+        let at = |i: usize| (AXES + 0x10 * i) / 4;
+        assert!(c[at(1)] < -0.08, "looks left, into the corner");
+        assert!(c[at(3)] != 5.0 && (c[at(3)] - 5.0).abs() < 0.1);
+        for i in 0..4 {
+            assert_eq!(c[at(i) + 3], 9.0, "the fourth number is the game's");
+        }
+        // looked around by hand, aiming, or already out of the side window: back to the game's own
+        for (looks, change) in [(false, (|_: &mut Vec<f32>| ()) as fn(&mut Vec<f32>)), (true, |c| c[ZOOM / 4] = 0.5), (true, |c| {
+            c[AXES / 4..][..3].copy_from_slice(&[0.0, -1.0, 0.0]);
+            c[AXES / 4 + 4..][..3].copy_from_slice(&[1.0, 0.0, 0.0]);
+        })] {
+            let mut s = (Driver::NEW, 0);
+            drive(&mut s, |_| (), true, 100, 1_000);
+            drive(&mut s, change, looks, 100, 2_980);
+            let c = drive(&mut s, change, looks, 100, 4_960);
+            let mut own = fresh();
+            change(&mut own);
+            assert_eq!(c, own);
+        }
+    }
+
+    #[test]
+    fn off_or_not_a_camera_nothing_is_written() {
+        assert_eq!(drive(&mut (Driver::NEW, 0), |_| (), true, 0, 1_000), fresh());
+        let broken = |c: &mut Vec<f32>| c[AXES / 4] = 3.0;
+        let mut own = fresh();
+        broken(&mut own);
+        assert_eq!(drive(&mut (Driver::NEW, 0), broken, true, 100, 1_000), own);
+    }
+
+    #[test]
+    fn a_pause_holds_the_head_still() {
+        let mut s = (Driver::NEW, 0);
+        let before = drive(&mut s, |_| (), true, 100, 1_000);
+        let mut c = fresh();
+        for i in 1..=30 {
+            c = fresh();
+            let r = Reading { motion: None, looks: true, paused: true, strength: 100 };
+            // SAFETY: as above.
+            unsafe { place(&mut s, c.as_mut_ptr() as usize, &CAR, r, 2_980 + i * 33) };
+        }
+        assert_eq!(c, before);
     }
 }
 

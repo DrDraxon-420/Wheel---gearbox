@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-pub const OFF: u32 = 0;
+/// The speed limit setting: 0 off, 1 the limiter, 2 cruise.
 pub const LIMITER: u32 = 1;
 pub const CRUISE: u32 = 2;
 

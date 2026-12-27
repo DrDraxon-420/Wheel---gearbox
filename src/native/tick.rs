@@ -17,7 +17,6 @@ use crate::mapper::{direct_write, Controls, DirectBrake, Reverse};
 /// 1.0.2.1 (from jaxe-coop), which the hook moves.
 pub const PLAYER_PED_ID_PROLOGUE: [u8; 7] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30];
 
-/// 0 = not known yet, 1 = on foot (or a passenger), 2 = driving.
 /// The steering the game applied last tick and what was sent then (f32 bits, applied low, sent high, both
 /// positive left), and when. The lock is measured against what the game applied: right after getting in, the game
 /// can ignore the steering for a moment (0.18.2's log: sent +0.65, applied +0.00), which measured 18 degrees for a
@@ -35,6 +34,7 @@ pub fn applied_steering() -> Option<f32> {
     ((applied - sent).abs() < 0.05).then_some(applied)
 }
 
+/// 0 = not known yet, 1 = on foot (or a passenger), 2 = driving.
 pub static VEHICLE: AtomicU8 = AtomicU8::new(0);
 static VEH: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
@@ -56,39 +56,16 @@ pub static SENT_STEER: AtomicU32 = AtomicU32::new(0);
 pub static INSANE_REVERSE: AtomicBool = AtomicBool::new(false);
 /// Extra engine power wanted for the car you drive: f32 bits, 0 = stock, 0.5 = 1.5x.
 pub static POWER_WANT: AtomicU32 = AtomicU32::new(0);
+/// The menu's setting as last given and logged, without the added boost.
+static POWER_SAID: AtomicU32 = AtomicU32::new(0);
 /// The car the power was given to, the value, and when it was last given (the game puts its own back now and then,
 /// so it is given again once a second, the way Nova does).
 static POWER_ON: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 static POWER_LAST: AtomicU32 = AtomicU32::new(0);
 static POWER_AT: AtomicU64 = AtomicU64::new(0);
-/// How far the game's steering angle is from what we send while the car slides (the assist at work): sum of the
-/// gaps (f32 bits, x1000 as integer) and the number of samples since the last report.
-pub static GAP_SUM: AtomicU64 = AtomicU64::new(0);
-pub static GAP_N: AtomicU64 = AtomicU64::new(0);
-
 // To the device thread and the overlay.
 /// Whether direct inputs were written this tick.
 pub static DIRECT_ACTIVE: AtomicBool = AtomicBool::new(false);
-/// forward, right, up (m/s, the car's frame), yaw rate (rad/s, left +), in air (0/1).
-/// Steering flicks seen (the car's steering well away from the wheel while not sliding), the largest, and its
-/// (sent, read back) pair; for the 30-second log line.
-pub static FLICKS: AtomicU64 = AtomicU64::new(0);
-pub static FLICK_MAX: AtomicU64 = AtomicU64::new(0);
-pub static FLICK_AT: AtomicU64 = AtomicU64::new(0);
-static PREV_SENT: AtomicU32 = AtomicU32::new(0);
-/// Slide dips: while sliding, the car's steering falling toward centre (by over 0.25) though the wheel holds; how
-/// many, the longest (ms), the deepest (f32 bits) with its (sent, read back) pair, and how many ended within 150 ms
-/// (a flick you see, rather than a slow drift).
-pub static DIPS: AtomicU64 = AtomicU64::new(0);
-pub static DIP_SHORT: AtomicU64 = AtomicU64::new(0);
-pub static DIP_LONGEST: AtomicU64 = AtomicU64::new(0);
-pub static DIP_MAX: AtomicU64 = AtomicU64::new(0);
-pub static DIP_AT: AtomicU64 = AtomicU64::new(0);
-/// Ticks of slide checked, for the log (so "no dips" means something).
-pub static SLIDE_TICKS: AtomicU64 = AtomicU64::new(0);
-/// When the current dip started (ms), 0 when none.
-static DIP_SINCE: AtomicU64 = AtomicU64::new(0);
-
 /// The car's motion: forward, sideways, up (m/s), yaw (rad/s), in the air (0/1), pitch, roll (rad).
 pub static TELEM: [AtomicU32; 7] = [const { AtomicU32::new(0) }; 7];
 /// The player's vehicle object (its orientation is at +0x40: right, forward, up rows) and the handle it is for.
@@ -106,8 +83,6 @@ static LAST_TICK_MS: AtomicU64 = AtomicU64::new(0);
 pub static TICKS: AtomicU64 = AtomicU64::new(0);
 static LAST_WRITE: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 static DIRECT_FAILS: AtomicU32 = AtomicU32::new(0);
-static LAST_DIAG_MS: AtomicU64 = AtomicU64::new(0);
-static LAST_MOTION_LOG_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_IN_AIR: AtomicBool = AtomicBool::new(false);
 
 const INPUT_THROTTLE: u32 = 0xEA01_51DC;
@@ -241,7 +216,8 @@ unsafe fn tick(now: u64) {
     // SAFETY: as above.
     unsafe { super::drift::update(if driving { veh } else { [0, 0] }, now) };
     unsafe { super::cabin::update(if driving { veh } else { [0, 0] }, now) };
-    super::score::update(if driving { veh } else { [0, 0] }, now);
+    // SAFETY: as above.
+    unsafe { super::tandem::update(if driving { veh } else { [0, 0] }, now) };
     // SAFETY: as above.
     unsafe { super::driver_hands::update(driving, now) };
     if !driving {
@@ -264,8 +240,11 @@ unsafe fn power(now: u64, veh: [u64; 2]) {
     if !natives::has(Native::SET_VEHICLE_CHEAT_POWER_INCREASE) {
         return;
     }
-    let want = f32::from_bits(POWER_WANT.load(Relaxed));
-    let want = if want.is_finite() { want.clamp(0.0, 4.0) } else { 0.0 };
+    let base = f32::from_bits(POWER_WANT.load(Relaxed));
+    let base = if base.is_finite() { base.clamp(0.0, 4.0) } else { 0.0 };
+    // the added boost comes and goes with the pressure (it writes its own log lines)
+    let want = (base + super::turbo::added(now)).clamp(0.0, 4.0);
+    let said = f32::from_bits(POWER_SAID.load(Relaxed));
     let on = [POWER_ON[0].load(Relaxed), POWER_ON[1].load(Relaxed)];
     if on != [0, 0] && (on != veh || want <= 0.0) {
         // SAFETY: entity = 2 cells (jaxe-coop's calls), float bits.
@@ -275,7 +254,10 @@ unsafe fn power(now: u64, veh: [u64; 2]) {
                 natives::call(Native::SET_VEHICLE_CHEAT_POWER_INCREASE, &[on[0], on[1], u64::from(0f32.to_bits())]);
             }
         }
-        log::line(if on != veh { "engine power: stock again (you left the car)" } else { "engine power: stock again" });
+        if said > 0.0 {
+            log::line(if on != veh { "engine power: stock again (you left the car)" } else { "engine power: stock again" });
+        }
+        POWER_SAID.store(0, Relaxed);
         POWER_ON[0].store(0, Relaxed);
         POWER_ON[1].store(0, Relaxed);
     }
@@ -290,8 +272,13 @@ unsafe fn power(now: u64, veh: [u64; 2]) {
     if unsafe { natives::call(Native::SET_VEHICLE_CHEAT_POWER_INCREASE, &[veh[0], veh[1], u64::from(want.to_bits())]) }.is_none() {
         return;
     }
-    if !same {
-        log::line(format!("engine power: +{:.0}% (x{:.1}) through the game's power native", want * 100.0, 1.0 + want));
+    if f32::from_bits(POWER_SAID.load(Relaxed)) != base {
+        POWER_SAID.store(base.to_bits(), Relaxed);
+        log::line(if base > 0.0 {
+            format!("engine power: +{:.0}% (x{:.1}) through the game's power native", base * 100.0, 1.0 + base)
+        } else {
+            "engine power: stock again".to_string()
+        });
     }
     POWER_ON[0].store(veh[0], Relaxed);
     POWER_ON[1].store(veh[1], Relaxed);
@@ -299,10 +286,11 @@ unsafe fn power(now: u64, veh: [u64; 2]) {
     POWER_AT.store(now, Relaxed);
 }
 
-/// The extra power this mod gives `veh` now, 0 when none (0.5 = 1.5x).
+/// The extra power set for `veh` in the menu and given to it now, 0 when none (0.5 = 1.5x). Without the added boost, which
+/// is only there for moments.
 pub fn power_of(veh: [u64; 2]) -> f32 {
     let on = [POWER_ON[0].load(Relaxed), POWER_ON[1].load(Relaxed)];
-    if veh != [0, 0] && on == veh { f32::from_bits(POWER_LAST.load(Relaxed)) } else { 0.0 }
+    if veh != [0, 0] && on == veh { f32::from_bits(POWER_SAID.load(Relaxed)) } else { 0.0 }
 }
 
 /// Who drives what: the player's vehicle, and whether the player sits in the driver's seat.
@@ -418,73 +406,17 @@ unsafe fn direct(now: u64, veh: [u64; 2]) {
         }
         return;
     }
-    // The assist gap: while the car slides, how far the game's steering angle is from what we sent.
-    let side = f32::from_bits(TELEM[1].load(Relaxed));
-    if let Some(sent) = Some(raw) {
-        // SAFETY: vehicle = 2 cells, answered by a float.
-        if let Some(r) = unsafe { natives::call(Native::GET_VEHICLE_STEERING_ANGLE, &[veh[0], veh[1]]) } {
-            let angle = f32::from_bits(r[0] as u32);
-            if angle.is_finite() {
-                // what the game applied, with what was sent, for the lock measured on the wheels
-                APPLIED.store(u64::from(angle.to_bits()) | (u64::from(sent.to_bits()) << 32), Relaxed);
-                APPLIED_MS.store(now, Relaxed);
-                if side.abs() > 2.0 {
-                    GAP_SUM.fetch_add(((sent - angle).abs() * 1000.0) as u64, Relaxed);
-                    GAP_N.fetch_add(1, Relaxed);
-                }
-                // A flick: not sliding, yet the car steers well away from the wheel.
-                // (against this tick's and the last tick's value: the game reads the input a frame later, so a fast
-                // turn of the wheel is not a flick)
-                let prev = f32::from_bits(PREV_SENT.swap(sent.to_bits(), Relaxed));
-                let off = (angle - sent).abs().min((angle - prev).abs());
-                // near centre a smaller wobble counts (that is where it was felt)
-                let limit = if sent.abs() < 0.15 { 0.04 } else { 0.12 };
-                // A dip: sliding, the wheel turned, and the car's steering pulled toward (or past) centre.
-                if side.abs() > 2.0 && sent.abs() > 0.2 {
-                    SLIDE_TICKS.fetch_add(1, Relaxed);
-                    let toward_centre = (sent - angle) * sent.signum();
-                    let held = (sent - prev).abs() < 0.1;
-                    let since = DIP_SINCE.load(Relaxed);
-                    if toward_centre > 0.25 && held {
-                        if since == 0 {
-                            DIP_SINCE.store(now, Relaxed);
-                            DIPS.fetch_add(1, Relaxed);
-                        }
-                        if toward_centre > f32::from_bits(DIP_MAX.load(Relaxed) as u32) {
-                            DIP_MAX.store(u64::from(toward_centre.to_bits()), Relaxed);
-                            DIP_AT.store(u64::from(sent.to_bits()) | (u64::from(angle.to_bits()) << 32), Relaxed);
-                        }
-                    } else if since != 0 {
-                        let ms = now.saturating_sub(since);
-                        DIP_LONGEST.fetch_max(ms, Relaxed);
-                        if ms <= 150 {
-                            DIP_SHORT.fetch_add(1, Relaxed);
-                        }
-                        DIP_SINCE.store(0, Relaxed);
-                    }
-                } else {
-                    DIP_SINCE.store(0, Relaxed);
-                }
-                if side.abs() < 1.5 && off > limit {
-                    FLICKS.fetch_add(1, Relaxed);
-                    if off > f32::from_bits(FLICK_MAX.load(Relaxed) as u32) {
-                        FLICK_MAX.store(u64::from(off.to_bits()), Relaxed);
-                        FLICK_AT.store(u64::from(sent.to_bits()) | (u64::from(angle.to_bits()) << 32), Relaxed);
-                    }
-                }
-            }
-        }
+    // What the game made of it, until the car's steering lock has been measured against it.
+    if super::carmap::measured_lock_deg().is_some() {
+        return;
     }
-    let steer = raw;
-    if (steer.abs() > 0.3 || wanted.throttle.is_some_and(|t| t.abs() > 0.3)) && now.saturating_sub(LAST_DIAG_MS.load(Relaxed)) >= 2000 {
-        LAST_DIAG_MS.store(now, Relaxed);
-        // SAFETY: vehicle = 2 cells, answered by a float.
-        let angle = unsafe { natives::call(Native::GET_VEHICLE_STEERING_ANGLE, &[veh[0], veh[1]]) }.map(|r| f32::from_bits(r[0] as u32));
-        log::line(format!(
-            "direct: steer {steer:+.2} (positive = left) throttle {:+.2}; the game's steering angle reads {}",
-            wanted.throttle.unwrap_or(0.0),
-            angle.map_or_else(|| "n/a".to_string(), |a| format!("{a:+.2}"))
-        ));
+    // SAFETY: vehicle = 2 cells, answered by a float.
+    if let Some(r) = unsafe { natives::call(Native::GET_VEHICLE_STEERING_ANGLE, &[veh[0], veh[1]]) } {
+        let angle = f32::from_bits(r[0] as u32);
+        if angle.is_finite() {
+            APPLIED.store(u64::from(angle.to_bits()) | (u64::from(raw.to_bits()) << 32), Relaxed);
+            APPLIED_MS.store(now, Relaxed);
+        }
     }
 }
 
@@ -541,16 +473,6 @@ unsafe fn motion(now: u64, veh: [u64; 2]) {
         cell.store(v.to_bits(), Relaxed);
     }
     TELEM_STAMP.store(now, Relaxed);
-    if forward.abs() > 2.0 && now.saturating_sub(LAST_MOTION_LOG_MS.load(Relaxed)) >= 5000 {
-        LAST_MOTION_LOG_MS.store(now, Relaxed);
-        log::line(format!(
-            "motion: forward {forward:+.1} m/s, sideways {side:+.1}, up {up:+.1}, yaw {yaw:+.2} rad/s, in air {in_air}, pitch {:+.1} deg, roll {:+.1} deg{}; wheel input {:+.2}",
-            pitch.to_degrees(),
-            roll.to_degrees(),
-            if ent == 0 { " (body not found)" } else { "" },
-            f32::from_bits(CTRL[0].load(Relaxed))
-        ));
-    }
 }
 
 /// Forward speed (m/s) of the player's car from the latest reading, 0 when not driving.
@@ -570,7 +492,27 @@ pub fn telemetry() -> Option<(crate::ffb::Telemetry, std::time::Duration)> {
     let f = |i: usize| f32::from_bits(TELEM[i].load(Relaxed));
     let age = std::time::Duration::from_millis(now_ms().saturating_sub(stamp));
     Some((
-        crate::ffb::Telemetry { speed_fwd: f(0), speed_side: f(1), speed_up: f(2), yaw_rate: f(3), in_air: f(4) > 0.5, pitch: f(5), roll: f(6), engine: None, tyres: super::carmap::front_tyres() },
+        crate::ffb::Telemetry { speed_fwd: f(0), speed_side: f(1), speed_up: f(2), yaw_rate: f(3), in_air: f(4) > 0.5, tyres: super::carmap::front_tyres() },
         age,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_partners_copy_gets_the_set_power_and_not_the_boost_of_the_moment() {
+        POWER_ON[0].store(0x77, Relaxed);
+        POWER_ON[1].store(0x88, Relaxed);
+        POWER_SAID.store(0.5f32.to_bits(), Relaxed);
+        POWER_LAST.store(2.6f32.to_bits(), Relaxed);
+        assert_eq!(power_of([0x77, 0x88]), 0.5);
+        assert_eq!(power_of([0x77, 0x99]), 0.0);
+        for a in [&POWER_ON[0], &POWER_ON[1]] {
+            a.store(0, Relaxed);
+        }
+        POWER_SAID.store(0, Relaxed);
+        POWER_LAST.store(0, Relaxed);
+    }
 }

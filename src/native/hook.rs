@@ -207,25 +207,6 @@ fn rel32(from_end: usize, to: usize) -> Result<[u8; 4]> {
     }
 }
 
-/// Redirects the `call target` at `site` to a thunk that runs `before`,
-/// then `target`. Refuses (and changes nothing) unless the 5 bytes there
-/// are that call.
-///
-/// # Safety
-/// `site` is mapped title code that no thread runs yet.
-pub unsafe fn redirect_call(site: usize, target: usize, before: Before) -> Result<()> {
-    // SAFETY: the caller's mapped code.
-    let found = unsafe { std::slice::from_raw_parts(site as *const u8, 5) };
-    if !is_call_to(found, site, target) {
-        bail!("bytes at {site:#x} are {found:02x?}, not a call to {target:#x}");
-    }
-    let thunk = place(site, &before_thunk(before as usize, &[], target))?;
-    let mut call = vec![0xE8];
-    call.extend(rel32(site + 5, thunk)?);
-    // SAFETY: the caller's promise.
-    unsafe { write_code(site, &call) }
-}
-
 /// Turns the function entry at `entry`, whose first bytes must be
 /// `prologue` (whole instructions, position independent, at least 5
 /// bytes), into a jump to a thunk that runs `before`, then the prologue,
@@ -235,6 +216,7 @@ pub unsafe fn redirect_call(site: usize, target: usize, before: Before) -> Resul
 /// # Safety
 /// `entry` is mapped title code that no thread runs yet, and no code jumps
 /// into the middle of the prologue.
+#[cfg(test)]
 pub unsafe fn hook_entry(entry: usize, prologue: &[u8], before: Before) -> Result<()> {
     if prologue.len() < 5 {
         bail!("a prologue of {} bytes has no room for a jump", prologue.len());
@@ -299,7 +281,8 @@ pub struct Prepared {
     pub bytes: Vec<u8>,
 }
 
-/// Like [`hook_entry`], but only checks the bytes and places the thunk; [`commit`] writes the jump.
+/// Checks that the function entry at `entry` has `prologue` as its first bytes (whole instructions, position independent,
+/// at least 5 bytes) and places a thunk that runs `before`, then the prologue, then the rest; [`commit`] writes the jump.
 ///
 /// # Safety
 /// `entry` is mapped title code whose first bytes are a whole-instruction `prologue`.
@@ -367,7 +350,7 @@ pub unsafe fn prepare_redirect(site: usize, opcode: u8, original: usize, prefix:
     Ok(Prepared { at: site, bytes })
 }
 
-/// Like [`redirect_call`], but only checks the bytes and places the thunk; [`commit`] writes the call. Refuses if
+/// Places a thunk that runs `before`, then `target`, for the `call target` at `site`; [`commit`] writes the call. Refuses if
 /// the call at `site` does not go to `target`, e.g. when another mod already redirected it.
 ///
 /// # Safety
@@ -609,9 +592,9 @@ mod tests {
         let f: extern "C" fn(u64, u64, u64, u64) -> u64 = unsafe { std::mem::transmute(probe) };
         // Wrong target: refused, nothing changed.
         // SAFETY: our page, not running.
-        assert!(unsafe { redirect_call(site, t + 1, record) }.is_err());
+        assert!(unsafe { prepare_call(site, t + 1, record) }.is_err());
         // SAFETY: our page, not running.
-        unsafe { redirect_call(site, t, record) }.unwrap();
+        unsafe { commit(&[prepare_call(site, t, record).unwrap()]) }.unwrap();
         SEEN.lock().unwrap().clear();
         assert_eq!(f(1, 2, 3, 4), 1234);
         assert_eq!(f(5, 6, 7, 8), 5678);

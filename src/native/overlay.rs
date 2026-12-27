@@ -109,17 +109,23 @@ pub fn message(text: impl Into<String>, seconds: f32) {
     }
 }
 
-/// A line of its own for something that keeps changing (the drift score), under the status and over the
+/// A line of its own for something that keeps changing (the drift score, the partner), under the status and over the
 /// messages, gone when it is not renewed for `seconds`: gear and setting messages still show beside it.
-pub fn live(text: impl Into<String>, seconds: f32) {
+pub fn live(slot: Live, text: impl Into<String>, seconds: f32) {
     if let Ok(mut l) = LIVE.lock() {
-        *l = (text.into(), tick::now_ms() + (seconds.clamp(0.1, 30.0) * 1000.0) as u64);
+        l[slot as usize] = (text.into(), tick::now_ms() + (seconds.clamp(0.1, 30.0) * 1000.0) as u64);
     }
 }
-static LIVE: Mutex<(String, u64)> = Mutex::new((String::new(), 0));
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Live {
+    Score = 0,
+    Partner = 1,
+}
+static LIVE: Mutex<[(String, u64); 2]> = Mutex::new([(String::new(), 0), (String::new(), 0)]);
 
-fn live_line() -> Option<String> {
-    LIVE.lock().ok().filter(|l| l.1 > tick::now_ms()).map(|l| l.0.clone())
+fn live_lines() -> Vec<String> {
+    let now = tick::now_ms();
+    LIVE.lock().map(|l| l.iter().filter(|x| x.1 > now).map(|x| x.0.clone()).collect()).unwrap_or_default()
 }
 
 /// A line kept on screen until `None` (top centre, above the messages).
@@ -311,7 +317,7 @@ fn banner_lines(g: Option<&Gauge>) -> Vec<(String, bool, bool)> {
     if let Some(st) = current_status() {
         out.push((st, true, false));
     }
-    out.extend(live_line().into_iter().map(|l| (l, false, false)));
+    out.extend(live_lines().into_iter().map(|l| (l, false, false)));
     match current_message() {
         Some(m) => out.push((m, false, false)),
         None => {
@@ -709,34 +715,25 @@ fn clear_at(x: i32, y: i32) {
     }
 }
 
-/// Each page's own accent in the Blade theme, in sidebar order: violet, blue, sky, cyan, teal, green, lime,
-/// yellow, amber, orange, pink, magenta. Other themes keep their one accent.
-const PAGE_ACCENTS: [COLORREF; 13] = [
-    rgb(124, 92, 255),
-    rgb(86, 120, 255),
-    rgb(64, 160, 255),
-    rgb(40, 196, 230),
-    rgb(32, 200, 170),
-    rgb(70, 206, 110),
-    rgb(160, 210, 60),
-    rgb(230, 214, 50),
-    rgb(255, 184, 48),
-    rgb(255, 130, 60),
-    rgb(255, 84, 150),
-    rgb(214, 80, 230),
-    rgb(150, 110, 255),
-];
-
+/// A menu page's accent in the theme now.
 fn page_accent(page: usize) -> COLORREF {
-    if THEME.load(Relaxed) as usize == THEMES.len() - 1 {
-        PAGE_ACCENTS[page % PAGE_ACCENTS.len()]
-    } else {
-        th().accent
-    }
+    crate::theme::page_accent(THEME.load(Relaxed) as usize, page)
+}
+
+/// Text on an accent: dark on the light ones (yellow, lime), where white cannot be read.
+fn on_accent(acc: COLORREF) -> COLORREF {
+    let ch = |s: u32| ((acc >> s) & 0xFF) as f32;
+    if ch(0) * 0.30 + ch(8) * 0.59 + ch(16) * 0.11 > 165.0 { th().dark } else { th().text }
+}
+
+/// A switch's knob on its accent: white, but dark on a nearly white one (Candy cane), where white cannot be seen.
+fn knob_on(acc: COLORREF) -> COLORREF {
+    let ch = |s: u32| ((acc >> s) & 0xFF) as f32;
+    if ch(0) * 0.30 + ch(8) * 0.59 + ch(16) * 0.11 > 215.0 { th().dark } else { th().text }
 }
 
 /// The sidebar's width, unscaled (the pages run down the left, so they never run off the edge).
-const SIDEBAR: i32 = 236;
+const SIDEBAR: i32 = 250;
 
 /// The menu (after the "Blade" interface concept): the pages in a sidebar under a slanted brand block, a
 /// breadcrumb bar, the rows on a card with hairlines between them, pill switches, slider bars with a round knob,
@@ -754,13 +751,15 @@ unsafe fn paint_menu(dc: HDC, w: i32, h: i32, v: &View) {
         round(dc, rect(0, 0, sb, h), sc(18), side);
         fill(dc, rect(sb - sc(20), 0, sb, h), side);
         // the brand: a slanted accent block with the name across it
-        polygon(dc, &[(sc(16), sc(16)), (sb - sc(16), sc(16)), (sb - sc(16), sc(46)), (sc(16), sc(94))], t.accent);
+        polygon(dc, &[(sc(16), sc(16)), (sb - sc(16), sc(16)), (sb - sc(16), sc(46)), (sc(16), sc(94))], page_accent(0));
         draw(dc, "WHEEL +", rect(sc(28), sc(18), sb - sc(16), sc(54)), sc(30), 900, t.text, ONE | DT_LEFT);
         draw(dc, "GEARBOX", rect(sc(28), sc(54), sb - sc(16), sc(92)), sc(30), 900, t.text, ONE | DT_LEFT);
         draw(dc, concat!("v", env!("CARGO_PKG_VERSION")), rect(sc(28), sc(98), sb - sc(16), sc(118)), sc(13), 600, t.dim, ONE | DT_LEFT);
         // the pages, top to bottom
         let mut y = sc(128);
         let item_h = sc(42);
+        // the other pages' dots, dimmed; the Christmas themes' are lights and stay on
+        let unlit = if crate::theme::lights(THEME.load(Relaxed) as usize) { 0.08 } else { 0.45 };
         for (i, name) in v.pages.iter().enumerate() {
             let r = rect(sc(14), y, sb - sc(14), y + item_h - sc(6));
             hits.push((r, Hit::Page(i)));
@@ -773,15 +772,15 @@ unsafe fn paint_menu(dc: HDC, w: i32, h: i32, v: &View) {
                 round(dc, rect(r.left + sc(18), (r.top + r.bottom) / 2 - sc(5), r.left + sc(28), (r.top + r.bottom) / 2 + sc(5)), sc(5), acc);
                 draw(dc, name, rect(r.left + sc(40), r.top, r.right - sc(8), r.bottom), sc(18), 600, t.text, ONE | DT_LEFT | DT_END_ELLIPSIS);
             } else {
-                round(dc, rect(r.left + sc(19), (r.top + r.bottom) / 2 - sc(4), r.left + sc(27), (r.top + r.bottom) / 2 + sc(4)), sc(4), mix(page_accent(i), t.panel, 0.45));
+                round(dc, rect(r.left + sc(19), (r.top + r.bottom) / 2 - sc(4), r.left + sc(27), (r.top + r.bottom) / 2 + sc(4)), sc(4), mix(page_accent(i), t.panel, unlit));
                 draw(dc, name, rect(r.left + sc(40), r.top, r.right - sc(8), r.bottom), sc(18), 400, t.dim, ONE | DT_LEFT | DT_END_ELLIPSIS);
             }
             y += item_h;
         }
         // the car's steering lock, at the foot of the sidebar
         let lock = f32::from_bits(LOCK_DEG.load(Relaxed));
-        draw(dc, "STEERING LOCK", rect(sc(28), h - sc(76), sb - sc(16), h - sc(58)), sc(12), 800, t.dim, ONE | DT_LEFT);
-        let info = if lock > 0.0 { format!("{lock:.1} deg") } else { "unknown".to_string() };
+        draw(dc, "STEERING ANGLE", rect(sc(28), h - sc(76), sb - sc(16), h - sc(58)), sc(12), 800, t.dim, ONE | DT_LEFT);
+        let info = if lock > 0.0 { format!("{lock:.1}°") } else { "unknown".to_string() };
         draw(dc, &info, rect(sc(28), h - sc(58), sb - sc(16), h - sc(30)), sc(20), 700, t.text, ONE | DT_LEFT);
 
         // content
@@ -860,7 +859,7 @@ unsafe fn paint_menu(dc: HDC, w: i32, h: i32, v: &View) {
                 round(dc, pr, ph / 2, if on { acc } else { t.track });
                 let k = ph - sc(6);
                 let kx = if on { pr.right - sc(3) - k } else { pr.left + sc(3) };
-                round(dc, rect(kx, pr.top + sc(3), kx + k, pr.top + sc(3) + k), k / 2, if on { t.text } else { t.dim });
+                round(dc, rect(kx, pr.top + sc(3), kx + k, pr.top + sc(3) + k), k / 2, if on { knob_on(acc) } else { t.dim });
                 draw(dc, &item.value, rect(left + (right - left) / 2, r.top, pr.left - sc(14), r.bottom), sc(15), 600, if on { t.text } else { t.dim }, ONE | DT_RIGHT);
             } else if let Some(f) = item.fill {
                 // a slider: the value on the right, a bar with a round white knob before it
@@ -878,11 +877,11 @@ unsafe fn paint_menu(dc: HDC, w: i32, h: i32, v: &View) {
                 round(dc, rect(fx - kr, mid - kr, fx + kr, mid + kr), kr, if item.selected { t.text } else { t.dim });
             } else {
                 // a choice: its value in a chip, arrows when selected
-                let text = if item.selected { format!("<  {}  >", item.value) } else { item.value.clone() };
+                let text = if item.selected && !item.button { format!("<  {}  >", item.value) } else { item.value.clone() };
                 let cw = (measure(dc, &text, sc(15), 600) + sc(28)).min((right - left) / 2);
                 let cr = rect(rr - cw, r.top + sc(6), rr, r.bottom - sc(6));
                 round(dc, cr, sc(9), if item.selected { acc } else { t.raised });
-                draw(dc, &text, cr, sc(15), 600, t.text, ONE | DT_CENTER | DT_END_ELLIPSIS);
+                draw(dc, &text, cr, sc(15), 600, if item.selected { on_accent(acc) } else { t.text }, ONE | DT_CENTER | DT_END_ELLIPSIS);
             }
             y += row;
         }
@@ -1295,5 +1294,57 @@ mod tests {
         assert_eq!(super::group(4250), "4,250");
         assert_eq!(super::group(850), "850");
         assert_eq!(super::group(12000), "12,000");
+    }
+
+    /// Pictures of every menu page to look at: `MENU_OUT=<folder> cargo test menu_pictures -- --ignored` (Windows or Wine).
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn menu_pictures() {
+        use super::*;
+        let out = std::path::PathBuf::from(std::env::var("MENU_OUT").unwrap());
+        let mut p = crate::profile::Profile::default();
+        let mut m = crate::tune::Menu::default();
+        m.set_car(crate::cars::joaat("sultan"));
+        m.set_lock(40.0);
+        SCALE.store(1f32.to_bits(), Relaxed);
+        // MENU_THEME=<number> for another one than Blade
+        THEME.store(std::env::var("MENU_THEME").ok().and_then(|v| v.parse().ok()).unwrap_or(crate::theme::BLADE as u32), Relaxed);
+        p.settings.theme = THEME.load(Relaxed);
+        let (w, h) = (MW, menu_height(0));
+        let pages = m.view(&p).pages.len();
+        for page in 0..pages {
+            m.go_page(page);
+            m.nav(&mut p, crate::tune::Nav::Right);
+            // the row with the longest text
+            let mut long = (0, m.view(&p));
+            for _ in 0..crate::tune::VISIBLE {
+                let v = m.view(&p);
+                if v.help.len() > long.0 {
+                    long = (v.help.len(), v);
+                }
+                m.nav(&mut p, crate::tune::Nav::Down);
+            }
+            // SAFETY: a picture of ours in memory, drawn as the window is.
+            unsafe {
+                let dc = CreateCompatibleDC(std::ptr::null_mut());
+                let mut info: BITMAPINFO = std::mem::zeroed();
+                info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+                (info.bmiHeader.biWidth, info.bmiHeader.biHeight) = (w, -h);
+                (info.bmiHeader.biPlanes, info.bmiHeader.biBitCount) = (1, 32);
+                let mut px: *mut core::ffi::c_void = std::ptr::null_mut();
+                let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut px, std::ptr::null_mut(), 0);
+                let old = SelectObject(dc, bmp as _);
+                SetBkMode(dc, 1);
+                paint_menu(dc, w, h, &long.1);
+                let bytes = std::slice::from_raw_parts(px.cast::<u8>(), (w * h * 4) as usize);
+                let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+                ppm.extend(bytes.chunks_exact(4).flat_map(|b| [b[2], b[1], b[0]]));
+                std::fs::write(out.join(format!("{page:02}.ppm")), ppm).unwrap();
+                SelectObject(dc, old);
+                DeleteObject(bmp as _);
+                DeleteDC(dc);
+            }
+        }
     }
 }

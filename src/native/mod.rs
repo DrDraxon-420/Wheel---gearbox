@@ -29,18 +29,22 @@ pub mod input;
 pub mod keyboard;
 pub mod last_step;
 pub mod log;
+pub mod make;
 pub mod natives;
 pub mod roads;
 pub mod overlay;
 pub mod padwriter;
-pub mod score;
+mod reins;
 pub mod smoke;
 #[cfg(windows)]
 pub mod smoke_gpu;
 pub mod steer;
+pub mod tandem;
 pub mod vehicle;
 pub mod tick;
+pub mod trace;
 pub mod traffic;
+pub mod turbo;
 pub mod watchdog;
 pub mod xinput;
 
@@ -179,7 +183,7 @@ fn start() {
             false
         }
     };
-    // Steering at the game's last step (see `last_step`): your car with Raw steering on.
+    // Steering at the game's last step (see `last_step`): your car with Raw steering on, and the tandem partner's.
     // SAFETY: the game's mapped image; the prologue is checked before anything is written.
     let last_step_ok = match unsafe { hook::prepare_entry(base + last_step::SET_STEER, &last_step::SET_STEER_PROLOGUE, last_step::before) } {
         Ok(p) => {
@@ -252,7 +256,7 @@ fn start() {
             false
         }
     };
-    // First person: the camera button's way in and out.
+    // First person: the head that moves with the drive, and the camera button's way in and out.
     // SAFETY: the game's mapped image; checked before anything is written.
     let first_person_ok = match unsafe { first_person::prepare(base) } {
         Ok(p) => {
@@ -260,7 +264,7 @@ fn start() {
             true
         }
         Err(e) => {
-            log::line(format!("the camera button leaves first person out ({e})"));
+            log::line(format!("moving first person off, and the camera button leaves first person out ({e})"));
             false
         }
     };

@@ -31,6 +31,8 @@ pub static RAIN_LEVEL: AtomicU32 = AtomicU32::new(1);
 pub static WET_ROAD: AtomicU32 = AtomicU32::new(0);
 pub static DRIFT: AtomicBool = AtomicBool::new(false);
 pub static NITROUS_ANY: AtomicBool = AtomicBool::new(false);
+/// The nitrous is felt in the wheel: ask for it every update, not ten times a second.
+pub static NITROUS_FELT: AtomicBool = AtomicBool::new(false);
 pub static BLINKER_CANCEL: AtomicBool = AtomicBool::new(true);
 
 /// Press these car buttons ([`button`] bits).
@@ -188,6 +190,11 @@ pub unsafe fn update(car: [u64; 2], now: u64) {
             }
             blinker_cancel(fx);
             read(fx, now);
+            if NITROUS_FELT.load(Relaxed) {
+                let on = yes(fx.car, Native::IS_NITROUS_ACTIVE, &[]) == Some(true);
+                let s = STATE.load(Relaxed) & !state::NITROUS;
+                STATE.store(if on { s | state::NITROUS } else { s }, Relaxed);
+            }
         }
     }
     publish(fx);
@@ -388,7 +395,7 @@ unsafe fn weather_override() -> (u32, u32) {
 }
 
 /// How wet the game has the road and the puddles now (0..1). Read only.
-fn wetness() -> [f32; 2] {
+pub(super) fn wetness() -> [f32; 2] {
     [0x0AB4_6220, 0x0AB4_622C]
         .map(|at| image::read(image::base() + at, 4).map_or(f32::NAN, |b| f32::from_le_bytes(b.try_into().unwrap_or_default())))
 }

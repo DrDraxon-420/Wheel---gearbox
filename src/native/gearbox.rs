@@ -51,9 +51,8 @@
 //! LB held (manual) is the clutch: the gearbox's drive state (`+0x50`) is 3, no
 //! torque to the wheels, from each update's return to the next's entry, where
 //! the game's own comes back (`VICTORY_MANUAL_CLUTCH=<button>`, `off` none).
-//! Optional layer hooks: [`set_in_vehicle`] (the game's word on sitting in a
-//! vehicle: nothing on foot) and [`set_reading_sink`] (readings for a gauge).
-//! `VICTORY_MANUAL_LOG=1` logs the gearboxes twice a second.
+//! Optional layer hook: [`set_in_vehicle`] (the game's word on sitting in a
+//! vehicle: nothing on foot).
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering::{Acquire,Relaxed,Release}};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -159,10 +158,6 @@ fn ms() -> u64 {
     START.elapsed().as_millis() as u64
 }
 
-fn env_on(name: &str) -> bool {
-    std::env::var(name).is_ok_and(|v| v == "1")
-}
-
 static KEYS: LazyLock<(u32, u32)> = LazyLock::new(|| {
     let default = (pad::B, pad::X);
     let Ok(text) = std::env::var("VICTORY_MANUAL_KEYS") else { return default };
@@ -176,7 +171,6 @@ static KEYS: LazyLock<(u32, u32)> = LazyLock::new(|| {
     }
 });
 
-static LOG: LazyLock<bool> = LazyLock::new(|| env_on("VICTORY_MANUAL_LOG"));
 /// The clutch button: held in manual while driving, the drive is out after every gearbox update (the
 /// throttle revs the engine, the wheels are free), and the title does not see the button. `VICTORY_MANUAL_CLUTCH=<button>` (default LB, the game's holster / trunk button in a car;
 /// on foot it passes untouched), `off` for none.
@@ -217,23 +211,7 @@ fn pad_clutch() -> u32 {
     }
 }
 
-/// What the gearbox shows of the player's car, for a layer's gauge ([`set_reading_sink`]).
-#[derive(Clone, Copy, Debug)]
-pub struct Reading {
-    /// Engine revs now.
-    pub rpm: f32,
-    /// The engine's top (its rev limiter), rpm.
-    pub top_rpm: f32,
-    /// -1 reverse, 0 neutral, 1.. the forward gears.
-    pub gear: i32,
-    /// The clutch button is held.
-    pub clutch: bool,
-    /// Manual (else automatic).
-    pub manual: bool,
-}
-
 static IN_VEHICLE: std::sync::OnceLock<fn() -> Option<bool>> = std::sync::OnceLock::new();
-static SINK: std::sync::OnceLock<fn(Reading)> = std::sync::OnceLock::new();
 
 /// Optional, from the layer, once: whether the player sits in a vehicle by the game's own word (for example
 /// the natives IS_PED_SITTING_IN_ANY_VEHICLE and not IS_PED_ON_FOOT, see SPEC.md); `None` when it cannot
@@ -243,39 +221,28 @@ pub fn set_in_vehicle(f: fn() -> Option<bool>) {
     let _ = IN_VEHICLE.set(f);
 }
 
-/// Optional, from the layer, once: called with each update of the player's gearbox while the player sits in
-/// a vehicle, for a gauge drawn by the layer (rpm, limiter, gear, clutch).
-pub fn set_reading_sink(f: fn(Reading)) {
-    let _ = SINK.set(f);
-}
-
 fn in_vehicle() -> Option<bool> {
     IN_VEHICLE.get().and_then(|f| f())
 }
 
 /// The clutch is held (manual, driving).
 static CLUTCH: AtomicBool = AtomicBool::new(false);
-/// The player's gearbox and its own drive state, while the clutch held replaced it (put back at the next
-/// update's entry, so the gearbox's own logic never sees ours).
-static DRIVE_SAVED: Mutex<Option<Drive>> = Mutex::new(None);
+/// The gearbox and its own drive state, while the clutch held replaced it (put back at the next update's entry, so the
+/// gearbox's own logic never sees ours): the player's, and the tandem partner's.
+static DRIVE_SAVED: [Mutex<Option<Drive>>; 2] = [const { Mutex::new(None) }; 2];
+const YOURS: usize = 0;
+const PARTNERS: usize = 1;
 
-/// The game's own drive state of gearbox `gb`; with the clutch slipping also the game's share and the one written.
+/// The game's own drive state of gearbox `gb`; with the clutch slipping also the game's share.
 #[derive(Clone, Copy)]
 struct Drive {
     gb: u64,
     state: i32,
-    share: Option<(f32, f32)>,
+    share: Option<f32>,
 }
 
 /// The share of the engine the wheels get with the wheel's clutch pedal in its bite (f32 bits; 1 = holds fully).
 static WHEEL_SHARE: AtomicU32 = AtomicU32::new(0x3F80_0000);
-// The gradual clutch, for the log: updates it slipped in, those the game left it alone until the next, those with nothing to
-// share out (the game's own state gives the wheels nothing; that state).
-static SLIPPED: AtomicU64 = AtomicU64::new(0);
-static SLIP_KEPT: AtomicU64 = AtomicU64::new(0);
-static SLIP_NOTHING: AtomicU64 = AtomicU64::new(0);
-static SLIP_NOTHING_STATE: AtomicI32 = AtomicI32::new(-1);
-
 /// The clutch pedal's share, 0..1 (1 with the pedal up, or with the gradual clutch off).
 pub fn set_wheel_clutch_share(share: f32) {
     WHEEL_SHARE.store(share.clamp(0.0, 1.0).to_bits(), Relaxed);
@@ -296,17 +263,6 @@ fn slip_over(state: i32, held: bool, game_share: f32, share: f32) -> Option<f32>
         DRIVE_SLIP if game_share.is_finite() => Some(share * game_share.clamp(0.0, 1.0)),
         _ => None,
     }
-}
-
-/// The gradual clutch's counts since the last call, for the log.
-pub fn slip_report() -> Option<String> {
-    let (slipped, kept, nothing) = (SLIPPED.swap(0, Relaxed), SLIP_KEPT.swap(0, Relaxed), SLIP_NOTHING.swap(0, Relaxed));
-    (slipped + nothing > 0).then(|| {
-        format!(
-            "gradual clutch: slipped in {slipped} gearbox updates, {kept} of them still as set at the next one; {nothing} with nothing to share out{}",
-            if nothing > 0 { format!(" (the game's drive state {})", SLIP_NOTHING_STATE.load(Relaxed)) } else { String::new() }
-        )
-    })
 }
 
 /// Whether the player drives a car with a gearbox right now.
@@ -370,9 +326,7 @@ pub fn filter_pad(buttons: u32, real: u32, left_trigger: f32, right_trigger: f32
     let clutch_key = pad_clutch();
     let ours = clutch_key != 0 && MANUAL.load(Relaxed) && (in_car || (CLUTCH.load(Relaxed) && buttons & clutch_key != 0));
     let clutch = ours && buttons & clutch_key != 0;
-    if CLUTCH.swap(clutch, Relaxed) != clutch && *LOG {
-        log::line(format!("gearbox: clutch {}", if clutch { "in" } else { "out" }));
-    }
+    CLUTCH.store(clutch, Relaxed);
     if ours {
         out &= !clutch_key;
     }
@@ -542,6 +496,23 @@ struct Box_ {
 }
 
 impl Box_ {
+    /// # Safety
+    /// `gb` is a live gearbox, inside or at the start of its update.
+    unsafe fn read(gb: u64) -> Box_ {
+        // SAFETY: the caller's promise.
+        unsafe {
+            Box_ {
+                engaged: rd(gb, ENGAGED),
+                wanted: rd(gb, WANTED),
+                gears: rd(gb, GEARS),
+                highest: rd(gb, HIGHEST),
+                lowest: rd(gb, LOWEST),
+                reverse: rd(gb, REVERSE),
+                first: rd(gb, FIRST),
+            }
+        }
+    }
+
     /// Whether this looks like a gearbox with a reverse-less forward range to pick in.
     fn sane(&self) -> bool {
         self.gears >= 2
@@ -648,9 +619,26 @@ unsafe fn update_entered_body(regs: *mut Regs) {
         return;
     }
     // The drive state the clutch replaced after the last update: the game's own back first.
-    if let Some(d) = DRIVE_SAVED.lock().ok().and_then(|mut s| s.take_if(|s| s.gb == gb)) {
-        // SAFETY: the gearbox the title is about to update.
-        unsafe { give_back(&d) };
+    for saved in &DRIVE_SAVED {
+        if let Some(d) = saved.lock().ok().and_then(|mut s| s.take_if(|s| s.gb == gb)) {
+            // SAFETY: the gearbox the title is about to update.
+            unsafe { give_back(&d) };
+        }
+    }
+    // The tandem partner's: its gas, gear and clutch, and nothing of what follows, which is about yours.
+    if partners(gb) {
+        let gas = f32::from_bits(PARTNER_GAS.load(Relaxed));
+        // SAFETY: the update's float arguments in the thunk's save area; the thunk loads them again after this.
+        unsafe {
+            // (backing up, the game works out the engine's gas itself, from the input as in your own car)
+            if gas >= 0.0 {
+                PARTNER_SEEN[0].fetch_add(1, Relaxed);
+                PARTNER_SEEN[1].fetch_add(((callhook::saved_xmm_f32(regs, 1) - gas).abs() * 1000.0) as u64, Relaxed);
+                callhook::set_saved_xmm_f32(regs, 1, gas);
+            }
+            partner_gear(regs, gb);
+        }
+        return;
     }
     // SAFETY: the update's float arguments as the thunk saved them; the fifth
     // argument on the caller's stack, above the return address (`ret` is that slot).
@@ -663,17 +651,7 @@ unsafe fn update_entered_body(regs: *mut Regs) {
         )
     };
     // SAFETY: the gearbox the title is about to update.
-    let b = unsafe {
-        Box_ {
-            engaged: rd(gb, ENGAGED),
-            wanted: rd(gb, WANTED),
-            gears: rd(gb, GEARS),
-            highest: rd(gb, HIGHEST),
-            lowest: rd(gb, LOWEST),
-            reverse: rd(gb, REVERSE),
-            first: rd(gb, FIRST),
-        }
-    };
+    let b = unsafe { Box_::read(gb) };
     let now = ms();
     // The pad's right trigger, or the wheel's throttle pedal, whichever is pressed more: the player's car is the one
     // whose throttle follows it.
@@ -750,9 +728,8 @@ unsafe fn update_entered_body(regs: *mut Regs) {
             ));
         }
         PLAYER_SEEN.store(now, Relaxed);
-    }
-    if *LOG {
-        log_line(gb, &b, [throttle, idle, redline, revs_now], triggers, player);
+        // SAFETY: inside the game's update of this car.
+        unsafe { super::turbo::in_update(gb) };
     }
     // Use one H command snapshot for both the telemetry publication and the actual transmission limits.
     // The device thread commits a gear and the clutch-release latch together; no transient neutral or
@@ -765,8 +742,6 @@ unsafe fn update_entered_body(regs: *mut Regs) {
         let share = if redline > 0.0 { (revs_now / redline).clamp(0.0, 1.5) } else { 0.0 };
         SHOWN_REVS.store(share.to_bits(), Relaxed);
         SHOWN_RPM.store((revs_now * 9.549_297).max(0.0) as u32, Relaxed);
-        // The layer's gauge ([`set_reading_sink`]): in manual and automatic alike, only while the player sits
-        // in a vehicle.
         let raw_gear = crate::hshifter::effective_gear(false,b.engaged,b.reverse,b.first);
         if veh != [SHOWN_VEH[0].load(Relaxed),SHOWN_VEH[1].load(Relaxed)] {
             DISPLAY_GEAR.store(i32::MIN, Relaxed);
@@ -786,17 +761,6 @@ unsafe fn update_entered_body(regs: *mut Regs) {
         SHOWN_VEH[0].store(veh[0], Relaxed);
         SHOWN_VEH[1].store(veh[1], Relaxed);
         SHOWN_AT.store(now, Relaxed);
-        if in_vehicle() != Some(false) {
-            if let Some(sink) = SINK.get() {
-                sink(Reading {
-                    rpm: (revs_now * 9.549_297).max(0.0),
-                    top_rpm: redline * 9.549_297,
-                    gear: shown_gear,
-                    clutch: clutch_in(),
-                    manual: MANUAL.load(Relaxed),
-                });
-            }
-        }
     }
     if !player || PLAYER.load(Relaxed) != gb || !MANUAL.load(Relaxed) || !b.sane() || in_vehicle() == Some(false) {
         return;
@@ -917,10 +881,7 @@ unsafe fn update_entered_body(regs: *mut Regs) {
 unsafe fn give_back(d: &Drive) {
     // SAFETY: the caller's promise.
     unsafe {
-        if let Some((game, ours)) = d.share {
-            if rd::<i32>(d.gb, DRIVE_STATE) == DRIVE_SLIP && rd::<f32>(d.gb, DRIVE_SHARE).to_bits() == ours.to_bits() {
-                SLIP_KEPT.fetch_add(1, Relaxed);
-            }
+        if let Some(game) = d.share {
             wr(d.gb, DRIVE_SHARE, game);
         }
         wr(d.gb, DRIVE_STATE, d.state);
@@ -932,11 +893,11 @@ unsafe fn give_back(d: &Drive) {
 ///
 /// # Safety
 /// `gb` is a live gearbox, just updated.
-unsafe fn hold_back(gb: u64, open: bool, slip: Option<f32>) {
+unsafe fn hold_back(whose: usize, gb: u64, open: bool, slip: Option<f32>) {
     if !open && slip.is_none() {
         return;
     }
-    let Ok(mut saved) = DRIVE_SAVED.lock() else { return };
+    let Ok(mut saved) = DRIVE_SAVED[whose].lock() else { return };
     // Still ours from another update of it (none began in between): the game's own is already kept.
     if saved.is_some_and(|d| d.gb == gb) {
         return;
@@ -952,17 +913,10 @@ unsafe fn hold_back(gb: u64, open: bool, slip: Option<f32>) {
             return;
         }
         let game: f32 = rd(gb, DRIVE_SHARE);
-        match slip_over(state, rd::<u8>(gb, DRIVE_HELD) != 0, game, slip.unwrap_or(1.0)) {
-            Some(ours) => {
-                *saved = Some(Drive { gb, state, share: Some((game, ours)) });
-                wr(gb, DRIVE_SHARE, ours);
-                wr(gb, DRIVE_STATE, DRIVE_SLIP);
-                SLIPPED.fetch_add(1, Relaxed);
-            }
-            None => {
-                SLIP_NOTHING.fetch_add(1, Relaxed);
-                SLIP_NOTHING_STATE.store(state, Relaxed);
-            }
+        if let Some(ours) = slip_over(state, rd::<u8>(gb, DRIVE_HELD) != 0, game, slip.unwrap_or(1.0)) {
+            *saved = Some(Drive { gb, state, share: Some(game) });
+            wr(gb, DRIVE_SHARE, ours);
+            wr(gb, DRIVE_STATE, DRIVE_SLIP);
         }
     }
 }
@@ -980,31 +934,12 @@ unsafe extern "C" fn update_returned(_rax: u64, slot: *mut u64) {
         // The clutch held: no torque to the wheels for the rest of this step (the drivetrain after the
         // update reads the drive state); the game's own state goes back at the next update's entry.
         if PLAYER.load(Relaxed) == gb {
-            hold_back(gb, keep_open || clutch_in(), slip());
+            hold_back(YOURS, gb, keep_open || clutch_in(), slip());
+        } else if partners(gb) {
+            let pressed = f32::from_bits(PARTNER_CLUTCH.load(Relaxed));
+            hold_back(PARTNERS, gb, pressed > 0.95, (pressed > 0.02).then_some(1.0 - pressed));
         }
     }
-}
-
-fn log_line(gb: u64, b: &Box_, engine: [f32; 4], triggers: [f32; 2], player: bool) {
-    static LAST: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
-    let now = ms();
-    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
-    last.retain(|l| now.saturating_sub(l.1) < 5000);
-    if let Some(l) = last.iter_mut().find(|l| l.0 == gb) {
-        if now.saturating_sub(l.1) < 500 {
-            return;
-        }
-        l.1 = now;
-    } else if last.len() < 12 {
-        last.push((gb, now));
-    } else {
-        return;
-    }
-    log::line(format!(
-        "gearbox seen: {gb:#x} engaged {} wanted {} gears {} limits {}..{} reverse {} first {} throttle {:.2} rpm {:.0} idle {:.0} top {:.0} lt {:.2} rt {:.2} player {player} manual {} held {}",
-        b.engaged, b.wanted, b.gears, b.lowest, b.highest, b.reverse, b.first, engine[0], engine[3] * 9.549_297,
-        engine[1] * 9.549_297, engine[2] * 9.549_297, triggers[0], triggers[1], MANUAL.load(Relaxed), HELD.load(Relaxed)
-    ));
 }
 
 /// The gearbox the player's car is locked to (0 = none), the vehicle it belongs to, its fingerprint, and the
@@ -1094,6 +1029,115 @@ pub fn set_auto_reverse(on: bool) {
 
 /// The wheel's brake pedal, 0..1 (f32 bits), for reversing from a stop in manual.
 static WHEEL_BRAKE: AtomicU32 = AtomicU32::new(0);
+/// The tandem partner's gearbox while the mod drives that car (0: none), its gas (f32 bits) and until when (ms). The
+/// engine gets the gas the mod wants whatever the game's driver in it does.
+static PARTNER: AtomicU64 = AtomicU64::new(0);
+static PARTNER_GAS: AtomicU32 = AtomicU32::new(0);
+static PARTNER_UNTIL: AtomicU64 = AtomicU64::new(0);
+/// Its gear (1 = first, 0 = the game's automatic picks) and clutch pedal (f32 bits, 1 = pressed) as the mod wants them.
+static PARTNER_GEAR: AtomicI32 = AtomicI32::new(0);
+static PARTNER_CLUTCH: AtomicU32 = AtomicU32::new(0);
+/// Its engaged gear as last seen (1 = first; -1 reverse, 0 not seen), and its engine, rpm.
+static PARTNER_NOW: AtomicI32 = AtomicI32::new(0);
+static PARTNER_RPM: AtomicU32 = AtomicU32::new(0);
+/// For the log: updates with a wanted gear, those that found it engaged, and all changes of gear.
+static PARTNER_GEARS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// For the log: updates, and how far the gas that came was from the wanted, in thousandths.
+static PARTNER_SEEN: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+fn partners(gb: u64) -> bool {
+    gb == PARTNER.load(Relaxed) && ms() <= PARTNER_UNTIL.load(Relaxed)
+}
+
+/// The limits that hold the partner's car in `gear` (1 = first), within what the game allows now; `None`: as they are.
+fn partner_limit(b: &Box_, gear: i32) -> Option<i32> {
+    (gear > 0 && b.sane() && b.highest >= b.first).then(|| (b.first + gear - 1).clamp(b.lowest.max(b.first), b.highest))
+}
+
+/// At the start of an update of the partner's gearbox: notes gear and revs, and holds the wanted gear for this update the way
+/// manual does in your own car.
+///
+/// # Safety
+/// `regs` as the thunk saved them, `gb` the gearbox the title is about to update.
+unsafe fn partner_gear(regs: &mut Regs, gb: u64) {
+    // SAFETY: the caller's promise; the fifth argument is on the caller's stack, above the return address.
+    let (b, revs) = unsafe { (Box_::read(gb), ((&raw const regs.ret as u64 + 0x28) as *const f32).read_unaligned()) };
+    if !b.sane() {
+        return;
+    }
+    let engaged = if b.engaged >= b.first { b.engaged - b.first + 1 } else { -1 };
+    if ![0, engaged].contains(&PARTNER_NOW.swap(engaged, Relaxed)) {
+        PARTNER_GEARS[2].fetch_add(1, Relaxed);
+    }
+    PARTNER_RPM.store((revs * 9.549_297).clamp(0.0, 30_000.0) as u32, Relaxed);
+    let held = partner_limit(&b, PARTNER_GEAR.load(Relaxed));
+    if let Some(g) = held {
+        PARTNER_GEARS[0].fetch_add(1, Relaxed);
+        PARTNER_GEARS[1].fetch_add(u64::from(b.engaged == g), Relaxed);
+    }
+    if held.is_none() && f32::from_bits(PARTNER_CLUTCH.load(Relaxed)) <= 0.02 {
+        return;
+    }
+    UNDER_WAY.with(|u| u.borrow_mut().push((regs.ret, gb, b.highest, b.lowest, false)));
+    if let Some(g) = held {
+        // SAFETY: the partner's gearbox during its update; restored on return.
+        unsafe {
+            wr(gb, HIGHEST, g);
+            wr(gb, LOWEST, g);
+        }
+    }
+    regs.ret = AFTER.load(Relaxed) as u64;
+}
+
+/// The partner's gear (1 = first, -1 reverse, 0 not seen) and its engine's rpm.
+pub fn partner_now() -> (i32, u32) {
+    (PARTNER_NOW.load(Relaxed), PARTNER_RPM.load(Relaxed))
+}
+
+/// What it is told to hold: gear and clutch.
+#[cfg(test)]
+pub fn partner_wants() -> (i32, f32) {
+    (PARTNER_GEAR.load(Relaxed), f32::from_bits(PARTNER_CLUTCH.load(Relaxed)))
+}
+
+/// How far your clutch is pressed, 0..1, the bite counted as the share it holds back.
+pub fn clutch_pressed_share() -> f32 {
+    if clutch_in() { 1.0 } else { 1.0 - slip().unwrap_or(1.0) }
+}
+
+/// The partner's gears since the last call, for the log.
+pub fn partner_gears() -> String {
+    let [held, there, shifts] = [0, 1, 2].map(|i: usize| PARTNER_GEARS[i].swap(0, Relaxed));
+    let (now, rpm) = partner_now();
+    if held == 0 {
+        return format!("not told a gear, the game's automatic picked; {shifts} shifts, in {now} now at {rpm} rpm");
+    }
+    format!("in your gear in {:.0}% of {held} updates, {shifts} shifts, in {now} now at {rpm} rpm", 100.0 * there as f64 / held as f64)
+}
+
+/// `gas` under 0 backs up: the game's own gearbox finds reverse, `gear` must be 0.
+pub fn set_partner(gearbox: u64, gas: f32, gear: i8, clutch: f32) {
+    if PARTNER.load(Relaxed) != gearbox {
+        // another car: nothing kept from the last one goes into it
+        PARTNER_NOW.store(0, Relaxed);
+        if let Ok(mut s) = DRIVE_SAVED[PARTNERS].lock() {
+            *s = None;
+        }
+    }
+    PARTNER_GEAR.store(i32::from(gear), Relaxed);
+    PARTNER_CLUTCH.store(clutch.clamp(0.0, 1.0).to_bits(), Relaxed);
+    PARTNER_GAS.store(gas.clamp(-1.0, 1.0).to_bits(), Relaxed);
+    PARTNER_UNTIL.store(ms() + 250, Relaxed);
+    PARTNER.store(gearbox, Relaxed);
+}
+pub fn let_partner_go() {
+    PARTNER.store(0, Relaxed);
+}
+pub fn partner_report() -> String {
+    let [n, off] = [PARTNER_SEEN[0].swap(0, Relaxed), PARTNER_SEEN[1].swap(0, Relaxed)];
+    if n == 0 { "its gearbox was not seen".into() } else { format!("the gas that came to its engine was {:.2} from the wanted on average over {n} updates (put right there)", off as f64 / 1000.0 / n as f64) }
+}
+
 /// The wheel's throttle pedal, 0..1 (f32 bits), for finding the player's car.
 static WHEEL_THROTTLE: AtomicU32 = AtomicU32::new(0);
 /// Whether the hook is in.
@@ -1216,9 +1260,15 @@ pub fn can_shift() -> bool {
 }
 
 pub fn set_wheel_clutch(down: bool) {
-    if WHEEL_CLUTCH.swap(down, Relaxed) != down && (*LOG || MANUAL.load(Relaxed)) {
+    if WHEEL_CLUTCH.swap(down, Relaxed) != down && MANUAL.load(Relaxed) {
         log::line(format!("gearbox: wheel clutch {}", if down { "in" } else { "out" }));
     }
+}
+
+/// The gas and the brake, 0..1: the wheel's pedals or the pad's triggers, whichever is pressed more.
+pub fn pedals() -> (f32, f32) {
+    let f = |a: &AtomicU32| f32::from_bits(a.load(Relaxed));
+    (f(&TRIGGERS[1]).max(f(&WHEEL_THROTTLE)), f(&TRIGGERS[0]).max(f(&WHEEL_BRAKE)))
 }
 
 pub fn set_wheel_throttle(v: f32) {
@@ -1227,11 +1277,6 @@ pub fn set_wheel_throttle(v: f32) {
 
 pub fn set_wheel_brake(v: f32) {
     WHEEL_BRAKE.store(v.clamp(0.0, 1.0).to_bits(), Relaxed);
-}
-
-/// The player's gearbox (0 while not driving), for reading its car's handling.
-pub fn player_gearbox() -> u64 {
-    if driving() { PLAYER.load(Relaxed) } else { 0 }
 }
 
 pub fn is_manual() -> bool {
@@ -1331,6 +1376,36 @@ pub fn installed() {
 mod tests {
     use super::*;
 
+    /// He held one gear, the partner's automatic picked its own (2026-12-27).
+    #[test]
+    fn the_partner_is_held_in_your_gear_inside_the_games_limits() {
+        // reverse at 0, first at 1, six forward gears
+        let b = Box_ { engaged: 3, wanted: 3, gears: 7, highest: 6, lowest: 0, reverse: 0, first: 1 };
+        assert_eq!((partner_limit(&b, 2), partner_limit(&b, 1), partner_limit(&b, 9)), (Some(2), Some(1), Some(6)), "never reverse");
+        assert_eq!(partner_limit(&b, 0), None, "the automatic picks");
+        assert_eq!(partner_limit(&Box_ { highest: 1, ..b }, 3), Some(1), "the game allows first only");
+        assert_eq!(partner_limit(&Box_ { highest: 0, ..b }, 3), None, "backing up");
+        assert_eq!(partner_limit(&Box_ { gears: 0, ..b }, 3), None);
+    }
+
+    /// The partner's clutch and yours at once: each gearbox gets its own state back.
+    #[test]
+    fn the_partners_clutch_leaves_yours_alone() {
+        let mut mem = [[0u64; 32]; 2];
+        let [you, them] = mem.each_mut().map(|m| m.as_mut_ptr() as u64);
+        let state = |gb: u64| unsafe { rd::<i32>(gb, DRIVE_STATE) };
+        unsafe {
+            wr(you, DRIVE_STATE, 1i32);
+            wr(them, DRIVE_STATE, 2i32);
+            hold_back(PARTNERS, them, true, None);
+            assert_eq!((state(you), state(them)), (1, DRIVE_NONE));
+            let d = DRIVE_SAVED[PARTNERS].lock().unwrap().take().unwrap();
+            assert_eq!(d.gb, them);
+            give_back(&d);
+        }
+        assert_eq!((state(you), state(them)), (1, 2));
+    }
+
     #[test]
     fn the_games_own_drive_state_is_back_before_its_next_update() {
         // a gearbox in memory: state at +0x50, share at +0x58, the no-torque byte at +0x6c
@@ -1343,46 +1418,41 @@ mod tests {
         };
         let is = || unsafe { (rd::<i32>(gb, DRIVE_STATE), rd::<f32>(gb, DRIVE_SHARE)) };
         let next_update = || {
-            if let Some(d) = DRIVE_SAVED.lock().unwrap().take_if(|d| d.gb == gb) {
+            if let Some(d) = DRIVE_SAVED[YOURS].lock().unwrap().take_if(|d| d.gb == gb) {
                 unsafe { give_back(&d) };
             }
         };
-        slip_report();
         // the pedal in its bite
         set(1, 0.9, 0);
-        unsafe { hold_back(gb, false, Some(0.4)) };
+        unsafe { hold_back(YOURS, gb, false, Some(0.4)) };
         assert_eq!(is(), (DRIVE_SLIP, 0.4));
         // the same update seen twice: ours is not taken for the game's
-        unsafe { hold_back(gb, false, Some(0.5)) };
+        unsafe { hold_back(YOURS, gb, false, Some(0.5)) };
         assert_eq!(is(), (DRIVE_SLIP, 0.4));
         next_update();
         assert_eq!(is(), (1, 0.9));
         // the game slips its own clutch: both count
         set(4, 0.5, 0);
-        unsafe { hold_back(gb, false, Some(0.5)) };
+        unsafe { hold_back(YOURS, gb, false, Some(0.5)) };
         assert_eq!(is(), (DRIVE_SLIP, 0.25));
-        // and puts another share in meanwhile: told in the log, and its own is back all the same
+        // and puts another share in meanwhile: its own is back all the same
         unsafe { wr(gb, DRIVE_SHARE, 0.7f32) };
         next_update();
         assert_eq!(is(), (4, 0.5));
         // nothing to share out: left alone
         for (state, held) in [(3, 0), (2, 1), (7, 0)] {
             set(state, 0.9, held);
-            unsafe { hold_back(gb, false, Some(0.4)) };
+            unsafe { hold_back(YOURS, gb, false, Some(0.4)) };
             assert_eq!(is(), (state, 0.9));
-            assert!(DRIVE_SAVED.lock().unwrap().is_none());
+            assert!(DRIVE_SAVED[YOURS].lock().unwrap().is_none());
         }
         // the pedal pressed through, and the pedal up
         set(2, 0.9, 0);
-        unsafe { hold_back(gb, true, Some(0.0)) };
+        unsafe { hold_back(YOURS, gb, true, Some(0.0)) };
         assert_eq!(is(), (DRIVE_NONE, 0.9));
         next_update();
-        unsafe { hold_back(gb, false, None) };
+        unsafe { hold_back(YOURS, gb, false, None) };
         assert_eq!(is(), (2, 0.9));
-        assert_eq!(
-            slip_report().unwrap(),
-            "gradual clutch: slipped in 2 gearbox updates, 1 of them still as set at the next one; 3 with nothing to share out (the game's drive state 7)"
-        );
     }
 
     fn gearbox() -> Box_ {

@@ -36,14 +36,16 @@ pub static PLAYER_COMP: AtomicU64 = AtomicU64::new(0);
 /// The wheel's steering as last sent (f32 bits), and whether it is current.
 pub static WHEEL: AtomicU32 = AtomicU32::new(0);
 pub static WHEEL_VALID: AtomicBool = AtomicBool::new(false);
-/// How many of the game's writes carried the wheel's value (for the log).
-pub static REPLACED: AtomicU64 = AtomicU64::new(0);
-/// The mod's own steering writes on the player's car (only when the hook is not carrying the wheel), for the log.
-pub static OURS_WRITES: AtomicU64 = AtomicU64::new(0);
-/// The game's own steering writes on the player's car that went through unchanged while raw steering was on (the
-/// wheel's value was not current): each is a frame of the game's own steering.
-pub static PASSED: AtomicU64 = AtomicU64::new(0);
 
+/// The tandem partner's input component while the mod drives that car (0: nobody's), and until when (ms). The game's own
+/// driver sits in it and writes steering, gas and brakes too, and the game adds what it is given: his are zeroed, the
+/// mod's pass.
+pub static PARTNER_COMP: AtomicU64 = AtomicU64::new(0);
+pub static PARTNER_UNTIL: AtomicU64 = AtomicU64::new(0);
+/// The game's writes zeroed in that car: steering, gas, brake, handbrake. For the log.
+pub static PARTNER_ZEROED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// Steering, gas, brake, handbrake.
+pub const KEYS: [u32; 4] = [STEER_KEY, 0xEA01_51DC, 0x0E83_633C, 0x281E_61A5];
 
 thread_local! {
     /// Set while the mod's own input write runs on this thread.
@@ -66,16 +68,14 @@ pub static WHEEL_AT_MS: AtomicU64 = AtomicU64::new(0);
 const FRESH_FOR_MS: u64 = 250;
 
 /// The game code writing the player's steering: return addresses and how many writes each made, for choosing the
-/// carrier (the busiest) and for the log.
-pub static WRITERS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
-pub static WRITER_COUNTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// carrier (the busiest).
+static WRITERS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static WRITER_COUNTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 /// The writer chosen to carry the wheel (a return address), 0 while learning.
-pub static CARRIER: AtomicU64 = AtomicU64::new(0);
+static CARRIER: AtomicU64 = AtomicU64::new(0);
 /// Writes seen while learning.
 static LEARNED_FROM: AtomicU64 = AtomicU64::new(0);
 const LEARN_WRITES: u64 = 60;
-/// When the carrier last carried the wheel (microseconds), for once a frame.
-static CARRIED_US: AtomicU64 = AtomicU64::new(0);
 /// Frames, as the game's steering writes for the player's car mark them (see [`starts_frame`]), and
 /// when the last one began: the mod's tick runs once a frame by these while driving.
 pub static FRAMES: AtomicU64 = AtomicU64::new(0);
@@ -87,8 +87,6 @@ static LAST_GAP_US: AtomicU64 = AtomicU64::new(0);
 static FRAME_US: AtomicU64 = AtomicU64::new(0);
 /// The frame the mod's own (non-zero) steering write last landed in.
 static OURS_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
-/// Zeroed writes (the second writer, or the carrier again within the same frame), for the log.
-pub static ZEROED: AtomicU64 = AtomicU64::new(0);
 
 /// Whether a write `gap` microseconds after the previous one starts a frame, given the gap before that one and the
 /// usual frame length: clearly longer than the gap before (a frame's two writes are close together; one write a frame
@@ -103,16 +101,15 @@ fn now_us() -> u64 {
     EPOCH.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64 + 1
 }
 
-/// Counts a write from `ret`; returns its slot.
-fn note_writer(ret: u64) -> Option<usize> {
+/// Counts a write from `ret`.
+fn note_writer(ret: u64) {
     for i in 0..WRITERS.len() {
         let w = WRITERS[i].load(Relaxed);
         if w == ret || (w == 0 && WRITERS[i].compare_exchange(0, ret, Relaxed, Relaxed).is_ok()) || WRITERS[i].load(Relaxed) == ret {
             WRITER_COUNTS[i].fetch_add(1, Relaxed);
-            return Some(i);
+            return;
         }
     }
-    None
 }
 
 /// After enough writes, the busiest writer becomes the carrier.
@@ -122,7 +119,9 @@ fn maybe_choose() {
     }
     let best = (0..WRITERS.len()).max_by_key(|&i| WRITER_COUNTS[i].load(Relaxed));
     if let Some(i) = best {
-        CARRIER.store(WRITERS[i].load(Relaxed), Relaxed);
+        let writer = WRITERS[i].load(Relaxed);
+        CARRIER.store(writer, Relaxed);
+        super::log::line(format!("raw steering: the wheel rides in the game's own steering write at game+{:#x}", writer.wrapping_sub(super::image::base() as u64)));
     }
 }
 
@@ -155,6 +154,17 @@ static HOOK_DEAD: AtomicBool = AtomicBool::new(false);
 unsafe fn before_body(regs: *mut Regs) {
     // SAFETY: the thunk's saved registers.
     let r = unsafe { &*regs };
+    let partner = PARTNER_COMP.load(Relaxed);
+    if partner != 0 && r.rcx == partner {
+        let key = (r.rdx >> 32) as u32;
+        let ours = OURS.with(|o| o.get()) || tick::now_ms() > PARTNER_UNTIL.load(Relaxed);
+        if let Some(i) = KEYS.iter().position(|k| *k == key).filter(|_| !ours && r.r8 != 0) {
+            // SAFETY: the setter reads its value through this pointer right after; the caller's own variable.
+            unsafe { (r.r8 as *mut u32).write_volatile(0) };
+            PARTNER_ZEROED[i].fetch_add(1, Relaxed);
+        }
+        return;
+    }
     if (r.rdx >> 32) as u32 != STEER_KEY || !ENABLED.load(Relaxed) {
         return;
     }
@@ -163,7 +173,6 @@ unsafe fn before_body(regs: *mut Regs) {
         return;
     }
     if OURS.with(|o| o.get()) {
-        OURS_WRITES.fetch_add(1, Relaxed);
         // SAFETY: the value the setter is about to read (the float in the qword at r8).
         let v = unsafe { (r.r8 as *const f32).read_volatile() };
         if v != 0.0 {
@@ -190,13 +199,13 @@ unsafe fn before_body(regs: *mut Regs) {
         FRAME_AT_MS.store(now, Relaxed);
     }
     if !WHEEL_VALID.load(Relaxed) || now.saturating_sub(WHEEL_AT_MS.load(Relaxed)) > FRESH_FOR_MS {
-        PASSED.fetch_add(1, Relaxed);
         return;
     }
-    note_writer(r.ret);
-    maybe_choose();
+    if CARRIER.load(Relaxed) == 0 {
+        note_writer(r.ret);
+        maybe_choose();
+    }
     let carrier = CARRIER.load(Relaxed);
-    let us = now_us();
     // The carrier, once a frame (its own second write would add the wheel again). Not in a frame where the mod's own
     // steering write already landed (taking over from it): zeroed, but the carry claimed, so the mod stops its own
     // writes from the next tick and the two never add up.
@@ -211,11 +220,7 @@ unsafe fn before_body(regs: *mut Regs) {
     // after; the caller's own variable, writable.
     unsafe { (r.r8 as *mut u32).write_volatile(value) };
     if carry {
-        CARRIED_US.store(us, Relaxed);
         LAST_REPLACE_MS.store(now, Relaxed);
-        REPLACED.fetch_add(1, Relaxed);
-    } else {
-        ZEROED.fetch_add(1, Relaxed);
     }
 }
 

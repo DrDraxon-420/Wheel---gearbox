@@ -116,7 +116,7 @@ pub fn tell(e: &Event, flip: bool) -> (String, Option<String>) {
                 Why::WithTheForce => "the force pushed it there without a slide",
             };
             let other = if flip { "off" } else { "on" };
-            let hint = if c.why.reversed() { format!("; the force looks the wrong way round for this wheel: try Reverse force direction {other} (Devices page)") } else { String::new() };
+            let hint = if c.why.reversed() { format!("; the force looks the wrong way round for this wheel: try Reverse force direction {other} (Wheel & pedals page)") } else { String::new() };
             (
                 format!(
                     "force safety: cut the force for {} s: the wheel ran {:.0} degrees away from the centre, to {:+.0} at {:.0} degrees a second, under {:+.0}% force ({why}){}{hint}",

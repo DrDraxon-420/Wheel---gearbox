@@ -123,10 +123,82 @@ natives! {
     GET_ENTITY_BONE_INDEX_BY_NAME = 0x3893_EDB1_4535_7016, 0x03C0_9B00;
     // entity, bone index; vector
     GET_WORLD_POSITION_OF_ENTITY_BONE = 0xCB97_E35A_7D30_5AF1, 0x03C0_CCF0;
+    // --- the tandem partner (ids and arguments from VISE's docs, MIT)
+    // entity, alive (1); vector
+    GET_ENTITY_COORDS = 0x6C66_0BB2_5792_A0F9, 0x03C0_9D00;
+    // entity, vector, 0, 0, 0, 0.0: puts it there
+    SET_ENTITY_COORDS_NO_OFFSET = 0x53E2_5C7A_DC65_CCAE, 0x03C1_36D0;
+    // entity, radians (0 is +y, growing to the left)
+    SET_ENTITY_HEADING = 0xBA3B_9AE4_30D4_63F9, 0x03C1_3B80;
+    // entity, 1, 1 (taken from another script too): the game leaves it standing
+    SET_ENTITY_AS_MISSION_ENTITY = 0xF7D1_A791_23E6_3D77, 0x03C1_2F00;
+    // a pointer to the 16-byte handle, which it zeroes: the game may have it back
+    SET_ENTITY_AS_NO_LONGER_NEEDED = 0xE9D4_698B_B68E_2D07, 0x03C1_3010;
+    // entity
+    IS_ENTITY_A_MISSION_ENTITY = 0xB24B_442E_EC7E_6F09, 0x03C0_D820;
+    // entity
+    IS_ENTITY_DEAD = 0x18AF_B445_82A4_E077, 0x03C0_DDB0;
+    // ped, a pointer to where the script array's address goes, -1
+    GET_PED_NEARBY_PEDS = 0x8173_B594_DC07_0A03, 0x04BC_B640;
+    // ped, a pointer as above
+    GET_PED_NEARBY_VEHICLES = 0x05DE_F27D_3007_9634, 0x04BC_B6A0;
+    // ped
+    IS_PED_HUMAN = 0x566D_8862_467F_F9E2, 0x04BD_0A10;
     // ped
     IS_PED_ON_FOOT = 0x4C80_A64D_FE01_1982, 0x04BD_1280;
+    // ped
+    IS_PED_A_PLAYER = 0x7393_4974_EDAC_B3CB, 0x04BC_FB50;
     // ped: aims or shoots from a vehicle
     IS_PED_DOING_DRIVEBY = 0xE407_0D40_4D3F_7933, 0x04BD_0110;
+    // ped, 0 (shop staff are such people: they stay)
+    IS_PED_USING_ANY_SCENARIO = 0x7F07_AEBC_A854_B5CF, 0x0445_FC30;
+    // ped, on: does not run from what happens around it
+    SET_BLOCKING_OF_NON_TEMPORARY_EVENTS = 0x9268_240B_6075_56B2, 0x04BD_5CB0;
+    // ped, vehicle, seat (-1 driver): at once
+    SET_PED_INTO_VEHICLE = 0x61E3_F9C2_08A4_F29D, 0x04BF_8EA0;
+    // ped, vehicle, vector, m/s, 2.0, 0, 0: drives straight at it
+    TASK_VEHICLE_DRIVE_STRAIGHT_TO_POINT = 0x69A0_F5D6_F760_0D04, 0x044C_9390;
+    // ped, vehicle, 27 (brake to a stop), ms
+    TASK_VEHICLE_TEMP_ACTION = 0x4CC6_1ED6_3BD6_2311, 0x044C_A420;
+    // vehicle, input key, float pointer; whether it has it
+    TRY_GET_VEHICLE_CONTROL_INPUT_VALUE = 0x2FB1_02F5_2A8C_C950, 0x0382_6A10;
+    // --- its own driver and the copy of your car (`make`)
+    // entity; the model's 64-bit key
+    GET_ENTITY_MODEL = 0x6DEF_2C9A_2589_560C, 0x03C0_A460;
+    // entity; radians
+    GET_ENTITY_HEADING = 0x91D0_AAF8_3DCF_226A, 0x03C0_9ED0;
+    // model
+    IS_MODEL_VALID = 0xF848_F103_C6D3_7271, 0x0445_F9B0;
+    // model
+    REQUEST_MODEL = 0x9DB9_03CF_05D7_01C5, 0x0446_1060;
+    // model
+    HAS_MODEL_LOADED = 0x622A_2E49_ED7C_4747, 0x0446_95E0;
+    // model
+    SET_MODEL_AS_NO_LONGER_NEEDED = 0xD742_B065_B526_9106, 0x0446_0770;
+    // 14 cells (`crate::make::cells`); a task
+    CREATE_PED_OUTFIT_VARIANT = 0x84FA_C91E_D5FE_7B56, 0x04BC_8CF0;
+    // 14 cells; a task
+    CREATE_VEHICLE_FROM_SETUP_ASYNC = 0xE964_9529_58DE_F7B3, 0x04A8_0260;
+    // entity
+    IS_ENTITY_VISIBLE = 0x805B_FB35_0036_9134, 0x03C0_E7D0;
+    // entity, on (a person arrives hidden)
+    SET_ENTITY_VISIBLE = 0x37B2_7ED0_E86B_4B03, 0x03C1_4F80;
+    // entity, 0..255, 0
+    SET_ENTITY_ALPHA = 0xE261_8458_F208_96D4, 0x03C1_2E30;
+    // a pointer to the 16-byte handle, which it zeroes; only what a script holds
+    DELETE_PED = 0x066C_9A3A_33F1_0EBF, 0x04BC_9280;
+    // as above, once nobody sits in it: on the game's own cars it crashes
+    DELETE_VEHICLE = 0x73B5_8F07_1DF5_6F62, 0x04A8_0530;
+    // vehicle, a pointer to where the script array's address goes
+    GET_MOD_ITEMS_ON_VEHICLE = 0xA94B_764B_C661_FD57, 0x04A8_44F0;
+    // vehicle, part, 0; takes the place of what is in its slot
+    ADD_MOD_ITEM_TO_VEHICLE = 0xF8D9_720A_B963_3C40, 0x04A7_E390;
+    // vehicle, part
+    REMOVE_MOD_ITEM_FROM_VEHICLE = 0xBAF4_5734_DD93_7C4E, 0x04A8_CF40;
+    // vehicle; float
+    GET_VEHICLE_DIRT_LEVEL = 0x08DE_C777_10F8_6AAA, 0x04A8_63A0;
+    // vehicle, float
+    SET_VEHICLE_DIRT_LEVEL = 0x116E_A2F5_8A73_CB9F, 0x04A9_2AA0;
 }
 
 static ADDR: [AtomicUsize; TABLE.len()] = [const { AtomicUsize::new(0) }; TABLE.len()];

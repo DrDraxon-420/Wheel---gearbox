@@ -1,5 +1,6 @@
 //! The drift score: angle times speed while the rear tyres slide, with the angle measured against what a car with that
-//! much front drive can hold, so rear drive and all-wheel drive earn alike. Plain and tested; `native::score` feeds it.
+//! much front drive can hold, so rear drive and all-wheel drive earn alike. Plain and tested; `native::tandem` feeds it,
+//! for the player's car and for the partner's.
 
 pub const MPH: f32 = 2.236_936;
 

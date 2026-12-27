@@ -12,7 +12,6 @@ pub const REVERSE: i8 = -1;
 pub const TEACH_ORDER: [i8; 8] = [1, 2, 3, 4, 5, 6, 7, REVERSE];
 
 /// The H-shifter setting: 0 off, 1 no clutch needed, 2 clutch needed.
-pub const OFF: u32 = 0;
 pub const NO_CLUTCH: u32 = 1;
 pub const WITH_CLUTCH: u32 = 2;
 
@@ -286,6 +285,6 @@ mod tests {
             seen.push(mode_name(m.0, m.1));
         }
         assert_eq!(seen, ["H-shifter", "H-shifter with clutch", "Automatic", "H-shifter"]);
-        assert_eq!(next_mode(true, OFF), (true, NO_CLUTCH));
+        assert_eq!(next_mode(true, 0), (true, NO_CLUTCH));
     }
 }
