@@ -1,12 +1,20 @@
 # Tuning the FFB for YOU (yes you have to, sorry)
 
-ok so. out of the box the force feedback is at HALF strength and Sim steering is OFF. that's on purpose, I don't know
-what wheel you have and I'm not breaking your thumbs. but if you drive it like that and go "meh"... you skipped the good part.
+ok so. out of the box it's at HALF strength, Sim steering is OFF, and there's damping and friction on top. if you drive it like
+that and go "meh"... you skipped the good part.
 
-below is MY setup. Moza R3, 3.9 Nm, little guy. it used to shake itself silly just sitting still, that's gone now, and it
-feels like a sim. YOU CAN GET THERE TOO!!!!
+here's what I did, Moza R3, 3.9 Nm, little guy:
 
-press **F5**. everything saves by itself. change ONE thing, drive, then change the next one.
+damping OFF. friction OFF. let the tyres do what they want. THEN tune the force around that.
+
+that's it, that's the trick. you get the feel of grip IMMEDIATELY, which you should, it's a car. but the first time I did it there was
+this grain in it. ever drive a car with no power steering? standing still, you feel the tyres scrub and you need BIG arms LMFAO.
+what I imagine 20 Nm feels like with damper and friction at 100% :'D
+
+so I kept tuning, weight, caster, parked, all of it together, until the grain was gone and it just drove right. don't go looking for
+the one magic setting, there isn't one, it's the whole set. YOU CAN GET THERE TOO!!!!
+
+press **F5** for the menu. everything saves by itself.
 
 ## 1. Do these two first or nothing else makes sense
 
@@ -15,33 +23,38 @@ press **F5**. everything saves by itself. change ONE thing, drive, then change t
 
 wheel runs AWAY from center instead of back to it? **Reverse force direction**, Wheel & pedals page. mine needs it on.
 
-## 2. Copy my numbers
+## 2. Let the tyres talk
 
-**Force feedback page**
+these go off first, all of them. they sit on top of what the tyres are telling you.
 
-| Setting | Mine | Fresh install | What it does |
+| Setting | Page | Mine | Fresh install |
 | --- | --- | --- | --- |
-| Overall strength | 100% | 50% | everything, up or down |
-| Cornering for full force | 15 | 15 | THE weight knob. lower = heavier, higher = lighter |
-| Sim steering | ON | off | this is the whole point. steady pull into the countersteer, eases off right before the front lets go |
-| Caster | 5 | 5 | higher = heavier, pulls harder in a slide. lower = lighter, warns you sooner |
-| Damping | off | 0.005 | slows the wheel down. too much is like stirring oil |
-| Steering friction | off | 0.20 Nm | a constant drag. didn't miss it |
-| Parked weight | 100% | 100% | see the next table, that's where the magic is |
+| Damping | Force feedback | off | 0.005 |
+| Steering friction | Force feedback | off | 0.20 Nm |
+| Force smoothing | Force details | off | 20 ms |
+
+and this one goes ON, it's the whole point:
+
+| Setting | Page | Mine | Fresh install |
+| --- | --- | --- | --- |
+| Sim steering | Force feedback | ON | off |
 
 Weight transfer, Weight left in a slide and Goes light after do nothing while Sim steering is on. ignore them. I know. ignore them.
 
-**Force details page**
+## 3. Now tune the force
 
-| Setting | Mine | Fresh install | What it does |
-| --- | --- | --- | --- |
-| Force smoothing | off | 20 ms | rounds off grainy steps, but softer and a bit later |
-| Parked: builds up | 0.15 Nm/deg | 0.50 | how fast it gets heavy when you turn it standing still |
-| Parked: at most | 0.50 Nm | 1.00 | how heavy it gets before the tyres give |
+put ALL of mine in, then drive, then judge it. they work together.
 
-^^^ those two Parked ones are for the shaking at a standstill. softer = the wheel stops fighting itself.
+| Setting | Page | Mine | Fresh install | Which way is which |
+| --- | --- | --- | --- | --- |
+| Overall strength | Force feedback | 100% | 50% | everything, up or down |
+| Cornering for full force | Force feedback | 15 | 15 | THE weight knob. lower = heavier, higher = lighter |
+| Caster | Force feedback | 5 | 5 | higher = heavier and pulls harder in a slide, lower = lighter |
+| Parked weight | Force feedback | 100% | 100% | how heavy it is standing still |
+| Parked: builds up | Force details | 0.15 Nm/deg | 0.50 | how fast that weight comes in |
+| Parked: at most | Force details | 0.50 Nm | 1.00 | how much of it there is. big arms or no big arms |
 
-**Road & car effects page**
+then the road stuff, Road & car effects page:
 
 | Setting | Mine | Fresh install |
 | --- | --- | --- |
@@ -53,7 +66,7 @@ Weight transfer, Weight left in a slide and Goes light after do nothing while Si
 | Landings | 50% | off |
 | Rear slide | off | 50% |
 
-## 3. Not on 3.9 Nm? Read this, it matters
+## 4. Not on 3.9 Nm? Read this, it matters
 
 cornering force goes by a SHARE of your base. so 15 on an 8 Nm base is about TWICE as heavy as mine. to get about the same weight
 in your hands as I have, set your real torque and then:
@@ -74,18 +87,22 @@ big bases: Collisions, Gear shifts and Landings are a share of your base too, so
 
 weaker than 3.9 (gear and belt wheels): leave it at 15 and 100%, go lower for more weight. it can't push harder than it can push.
 
-## 4. Something's off?
+## 5. Make it yours
 
-| It does this | Do this |
+now drive. corner, slide it, park it, turn the wheel standing still. you should feel the grip right away.
+
+| It feels like this | Go this way |
 | --- | --- |
-| shakes standing still | lower Parked: builds up, then Parked: at most |
-| swings side to side on a straight | Damping up to 0.005, a hair more if it needs it. or Caster down |
-| grainy, notchy | Force smoothing 20 ms, 40 at most. low fps makes it worse: mine was smooth at about 48 fps, grainy around 30 |
-| too heavy | raise Cornering for full force |
-| too light | lower Cornering for full force |
-| bar at the bottom of the menu keeps going red | you're out of torque and losing detail. raise Cornering for full force |
+| too heavy | Cornering for full force up |
+| too light | Cornering for full force down |
+| too heavy or too light in a slide | Caster |
+| still big arms or shaking when parked | Parked: builds up and Parked: at most down, together |
+| still grainy | check that damping and friction are really off (your wheel's own software has them too!!), then weight, caster and parked again |
+| swings side to side on a straight, hands off | Caster down. if it won't quit, a tiny bit of Damping, 0.005 |
+| bar at the bottom of the menu keeps going red | you're out of torque and losing detail. Cornering for full force up |
 | only one car is weird | This car page, it has its own force |
 
-also check your wheel's OWN software. damping, friction and inertia in there get stacked on top of all this.
+fps matters. the tyres only talk as fast as your game runs, mine's at about 48 fps like this. if yours is a lot lower and it's
+notchy no matter what, Force smoothing 20 ms is there. I don't use it.
 
-got a different base and found numbers that work? open an issue and tell me the wheel and the numbers. I will actually read it. eventually.
+got a different base and found numbers that work? open an issue and tell me the wheel and the numbers.

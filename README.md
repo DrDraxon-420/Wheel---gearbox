@@ -146,8 +146,8 @@ manual; hold View and press Start for the menu.
   and research from his Manual Transmission mod (credit to him for the model): the steering force is the sideways force the game itself works out for each front tyre, over the car's mass;
   the tyres' loads add weight transfer, bumps and crests; past the grip peak (read from the game's own tyre curve, per
   car) the force fades as the front washes out. Small viscous damping and rack friction, tyre scrub when parked, a
-  knock on collisions. Everything in Nm against your wheelbase's rated torque, so it feels the same on a 4 Nm or an
-  8 Nm base. Forces fade out while the game is paused. **Force safety** (off until switched on) brings them back over a second
+  knock on collisions. Everything is measured against your wheelbase's rated torque: the cornering force is a share
+  of it, so a stronger base is heavier until you tune it ([FFB-TUNING.md](FFB-TUNING.md)). Forces fade out while the game is paused. **Force safety** (off until switched on) brings them back over a second
   after a pause, and cuts them for a moment when they drive the wheel to the end of its travel, as with a force direction set wrong.
 - **Sim steering** (off until switched on). The same tyre forces, turned into a pull the way Assetto Corsa and other sims do it: through the
   suspension's lever (**Caster**, a setting) and the tyre's own, which is gone just before the front slides. A steady pull into the
