@@ -201,8 +201,10 @@ pub struct Settings {
     pub handbrake_threshold: f32,
     /// Manual ignition, only active with an assigned ignition button.
     pub manual_ignition: bool,
+    /// Without the manual ignition: the engine starts when you get in (off: with the gas).
+    pub auto_start: bool,
     /// Write steering, throttle, brake and handbrake straight into the vehicle (the game's natives) instead of through
-    /// the gamepad, which skips the game's stick smoothing. F7 toggles it in game.
+    /// the gamepad, which skips the game's stick smoothing.
     pub direct_inputs: bool,
     /// Reverses direct steering on top of the game's own convention (positive steers left), for a car that turns
     /// the wrong way.
@@ -216,12 +218,8 @@ pub struct Settings {
     /// Also write the brake input itself next to a negative throttle. Locks the front wheels when reversing in
     /// the tests so far: leave it off.
     pub direct_brake_key: bool,
-    /// Hotkeys: "F1".."F12", or "none". The game's own F6 (co-op menu), F9 (fps), F10 (settings) and F11 are
-    /// deliberately not used.
-    pub key_direct: String,
+    /// Car or on-foot controls by hand, a key "F1".."F12" or "none" (the mod sees it by itself).
     pub key_mode: String,
-    /// Flips the plugin's idea of whether Manual 6 is on, if it ever disagrees with the game.
-    pub key_manual: String,
     pub start_in_car_mode: bool,
     pub poll_hz: u32,
     /// On foot: the throttle pedal walks forward, the brake (or clutch) pedal walks back (when no walk axis is mapped).
@@ -242,9 +240,6 @@ pub struct Settings {
     /// Standalone mod: the speed / rpm / gear readout over the game, and its unit.
     pub overlay: bool,
     pub speed_kmh: bool,
-    pub key_overlay: String,
-    /// Standalone mod: restarts force feedback (closes and reopens the wheel's effects).
-    pub key_ffb: String,
     /// Force feedback on the wheel (needs SDL3.dll next to the plugin and the wheel's driver software running).
     pub ffb: bool,
     /// Reverses the direction of the constant forces for a wheel that pushes the wrong way.
@@ -295,8 +290,6 @@ pub struct Settings {
     /// Cruise: how quickly a held speed climbs and falls, hundredths of m/s² (DriveLab: 1.50 and 2.00).
     pub cruise_accel: u32,
     pub cruise_decel: u32,
-    /// The keyboard key that switches the wheel off for a controller and back.
-    pub key_wheel: String,
     /// Degrees of rotation set in the wheel's software (Pit House): lock to lock.
     pub wheel_rotation: u32,
     /// 1:1 steering: the rim turns the front wheels by the car's own steering ratio instead of the ranges.
@@ -312,9 +305,14 @@ pub struct Settings {
     pub steer_range_boat: u32,
     /// Experiment: the brake pedal is a negative throttle at any speed (left-foot braking throws the car into reverse).
     pub insane_reverse: bool,
-    /// Gauge position (0 bottom right, 1 bottom centre, 2 bottom left, 3 top right, 4 top left) and size (percent).
+    /// Gauge position (an index into `gauge_place::PLACES`: 0 bottom right, 1 bottom centre, 2 bottom left, 3 top right, 4 top
+    /// left, 5 anywhere) and size (percent).
     pub gauge_pos: u32,
     pub gauge_size: u32,
+    /// Anywhere: how far across and down, tenths of a percent of the room beside it; the grid (`gauge_place::GRIDS`).
+    pub gauge_x: u32,
+    pub gauge_y: u32,
+    pub gauge_grid: u32,
     /// The menu and gauge colours, an index into `tune::THEMES`.
     pub theme: u32,
     /// The gauge's style, an index into `tune::GAUGE_STYLES`.
@@ -331,6 +329,10 @@ pub struct Settings {
     /// Cheats: the game's reduced grip, and nitrous in cars without it.
     pub drift_tyres: bool,
     pub nitrous_any: bool,
+    /// Sliding heats the tyres until they burst; how many seconds of drifting they last; what a burst does (`tyre_heat::BURSTS`).
+    pub tyre_heat: bool,
+    pub tyre_secs: u32,
+    pub tyre_burst: u32,
     /// A blinker goes off by itself after the turn.
     pub blinker_cancel: bool,
     /// How strongly flat tyres and bare rims feel, percent.
@@ -376,7 +378,7 @@ pub struct Settings {
     pub moving_first_person: u32,
     /// Experiment: look for the car's suspension and tyre data for force feedback (logs what it finds).
 
-    /// Opens the tuning menu over the game.
+    /// Opens the tuning menu over the game. The mod's only fixed key: everything else is in the menu (0.59.1).
     pub key_menu: String,
 }
 
@@ -391,14 +393,13 @@ impl Default for Settings {
             handbrake_button: PadButton::A,
             handbrake_threshold: 0.5,
             manual_ignition: false,
+            auto_start: true,
             direct_inputs: false,
             direct_steer_flip: false,
             direct_pad_triggers: false,
             direct_brake_pad_only: false,
             direct_brake_key: false,
-            key_direct: "F7".into(),
             key_mode: "none".into(),
-            key_manual: "F3".into(),
             start_in_car_mode: true,
             poll_hz: 125,
             foot_pedals_walk: true,
@@ -410,8 +411,6 @@ impl Default for Settings {
             pad_clutch: "LB".into(),
             overlay: true,
             speed_kmh: false,
-            key_overlay: "F2".into(),
-            key_ffb: "F4".into(),
             ffb: true,
             ffb_flip: false,
             ffb_strength: 50,
@@ -443,7 +442,6 @@ impl Default for Settings {
             limit_offset: 6,
             cruise_accel: 150,
             cruise_decel: 200,
-            key_wheel: "F8".into(),
             theme: 5,
             gauge_style: 0,
             dash_colours: 0,
@@ -482,6 +480,12 @@ impl Default for Settings {
             insane_reverse: false,
             gauge_pos: 0,
             gauge_size: 100,
+            gauge_x: 980,
+            gauge_y: 970,
+            gauge_grid: 0,
+            tyre_heat: false,
+            tyre_secs: 180,
+            tyre_burst: 0,
 
             ffb_safety: false,
             raw_steering: true,
@@ -495,7 +499,7 @@ impl Default for Settings {
 }
 
 /// Written into saved profiles; older numbers get `migrate`d on load.
-pub const PROFILE_VERSION: u32 = 19;
+pub const PROFILE_VERSION: u32 = 20;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -649,6 +653,10 @@ impl Profile {
 
     /// Brings settings written by an older version up to date.
     fn migrate(&mut self) {
+        // Auto start is on by default since 0.59.1; 0.59.0 saved it as off without anyone asking for that.
+        if self.version < 20 {
+            self.settings.auto_start = true;
+        }
         // the pedals no longer go to the game's controller in direct mode. They were there for Manual 6 to
         // find the car (the gearbox reads the car itself now); with them the game saw a controller in use while the
         // mouse moved and switched between controller and keyboard every frame (prompts reloaded, the frame rate fell).
@@ -818,6 +826,22 @@ mod tests {
         p.buttons.push(ButtonBinding { device: k, button: 2, to: PadButton::B });
         p.migrate();
         assert_eq!(p.buttons.len(), 2, "the rim's own B, set up after, stays B");
+    }
+
+    #[test]
+    fn auto_start_comes_on_once_and_stays_off_when_switched_off() {
+        assert!(Settings::default().auto_start);
+        // as 0.59.0 saved it, with the keys that are gone
+        let mut p = loaded("auto-start", r#"{"version": 19, "settings": {"auto_start": false, "ffb_strength": 70, "key_wheel": "F8", "key_ffb": "F4", "key_direct": "F7", "key_manual": "F3", "key_overlay": "F2"}}"#);
+        assert!(p.settings.auto_start);
+        assert_eq!(p.settings.ffb_strength, 70, "the rest stays");
+        p.settings.auto_start = false;
+        let path = std::env::temp_dir().join(format!("wg-auto-start-saved-{}.json", std::process::id()));
+        p.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(!text.contains("key_wheel") && text.contains("key_menu"), "{text}");
+        assert!(!loaded("auto-start-2", &text).settings.auto_start);
     }
 
     #[test]

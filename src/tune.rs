@@ -1,6 +1,7 @@
 //! The in-game tuning menu's model: pages of settings, a selection, and what each navigation does. Drawing and input
 //! belong to the overlay and the device thread; this part is plain and tested.
 
+use crate::gauge_place;
 use crate::profile::{AxisRole, Profile, Settings};
 use crate::tandem::Ask;
 
@@ -39,8 +40,8 @@ enum Kind {
     CarTraction,
     /// A tuning guide entry: its help says what to change.
     Guide,
-    /// Does something at once; its value says what it stands at (`Menu::set_tandem`).
-    Button(Ask),
+    /// Does something at once; its value says what it stands at (`Menu::set_tandem`, `Menu::set_now`).
+    Button(Action),
 }
 
 /// What a menu row asks the device thread to do.
@@ -55,6 +56,27 @@ pub enum Action {
     One(crate::wizard::Slot),
     /// The route and the tandem partner.
     Tandem(Ask),
+    /// Four good, cold tyres on the car you are in.
+    RepairTyres,
+    /// Manual or automatic.
+    Gearbox,
+    /// The wheel off (a controller drives) or on again.
+    WheelOnOff,
+    /// Closes the wheel's force and opens it again.
+    RestartForce,
+}
+
+/// What the mod's own buttons stand at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Now {
+    pub wheel_on: bool,
+    pub manual: bool,
+}
+
+impl Default for Now {
+    fn default() -> Now {
+        Now { wheel_on: true, manual: false }
+    }
 }
 
 struct Item {
@@ -76,8 +98,8 @@ macro_rules! switch {
         Item { label: $label, help: $help, kind: Kind::Switch { get: |s| s.$f, set: |s, v| s.$f = v } }
     };
 }
-fn button(label: &'static str, help: &'static str, ask: Ask) -> Item {
-    Item { label, help, kind: Kind::Button(ask) }
+fn button(label: &'static str, help: &'static str, does: Action) -> Item {
+    Item { label, help, kind: Kind::Button(does) }
 }
 fn guide(label: &'static str, help: &'static str) -> Item {
     Item { label, help, kind: Kind::Guide }
@@ -122,6 +144,7 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
         (
             "Wheel & pedals",
             vec![
+                button("Wheel on or off", "Off: the wheel goes limp and does nothing, and a controller or the keyboard drives. You rarely need it: the wheel already rests by itself while you use one of those. There is a wheel button for it on the Controls page.", Action::WheelOnOff),
                 header("Something works backwards?"),
                 invert("Invert steering", AxisRole::Steering),
                 invert("Invert throttle", AxisRole::Throttle),
@@ -157,7 +180,7 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
                 switch!("Wheel in the car", "The steering wheel in the car turns exactly as far as yours. Wheel rotation above has to be right. Off: it moves the way the game does it.", cabin_wheel),
                 switch!("Hands slide on the wheel", "On big turns the driver's hands let the rim slide through instead of crossing the arms. Needs Wheel in the car.", hands_slide),
                 header("How your wheel reaches the game"),
-                switch!("Direct inputs", "Your wheel and pedals drive the car directly (F7 switches it too). Off: the game thinks you use a controller, which is less exact.", direct_inputs),
+                switch!("Direct inputs", "Your wheel and pedals drive the car directly. Off: the game thinks you use a controller, which is less exact.", direct_inputs),
                 switch!("Raw steering", "Takes out the game's own steering help, so the car steers exactly as you do. Needs Direct inputs.", raw_steering),
                 switch!("Brake via pad only", "Sends the brake pedal as a controller's trigger instead of directly. Leave this off unless the brake does not work with Direct inputs.", direct_brake_pad_only),
             ],
@@ -166,7 +189,7 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
             "Force feedback",
             vec![
                 switch!("Force feedback", "Everything you feel in the wheel, on or off.", ffb),
-                header("Strength"),
+                button("Restart force feedback", "Press this when the wheel went limp, for example after you switched to another window. The force is back about a second later.", Action::RestartForce),
                 num!("Wheelbase maximum torque", "Set this first: the most your wheelbase can push, from its box or manual. Moza R3 3.9, R5 5.5, R9 9, CSL DD 8. Every force is measured against it.", v3_wheelbase_nm10, 10, 250, 1, "~1 Nm"),
                 num!("Overall strength", "How strong everything is. The bar at the bottom shows the force now. If it often turns red, the wheel is at its limit and loses detail: lower this.", ffb_strength, 0, 100, 5, "%"),
                 num!("Cornering for full force", "How hard you have to corner before the wheel pushes back fully. Higher = lighter steering, lower = heavier. 15 is a good start; 9.8 is a corner at 1 g.", v3_full_lat10, 30, 400, 5, "~1 m/s²"),
@@ -256,7 +279,8 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
             "Gearbox",
             vec![
                 header("Shifting"),
-                switch!("Start in manual", "The gearbox starts in manual. F3, or both shift buttons together, switches between manual and automatic at any time.", start_manual),
+                button("Manual or automatic", "Switches the gearbox now. Both paddles together do the same while you drive, and so does the Shift mode button from the Controls page.", Action::Gearbox),
+                switch!("Start in manual", "The gearbox starts in manual every time you start the game.", start_manual),
                 switch!("Paddles shift directly", "The paddles change gear. Off: they act as controller buttons.", paddles_direct),
                 Item {
                     label: "H-shifter",
@@ -314,7 +338,8 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
                 num!("Cruise slows down", "How briskly cruise comes down to a lower limit.", cruise_decel, 50, 400, 25, "~2 m/s²"),
                 header("In the car"),
                 switch!("Blinkers cancel", "A blinker goes off by itself once you have straightened up after the turn.", blinker_cancel),
-                switch!("Ignition button", "You start and stop the engine yourself, with the Ignition button (set it on the Controls page). The engine then keeps running when you get out. Off: the game does it.", manual_ignition),
+                switch!("Auto start", "The engine starts by itself when you get in. Off: press the gas to start it. Does nothing while Ignition button is on.", auto_start),
+                switch!("Ignition button", "Your wheel starts and stops the engine only with the Ignition button (set one on the Controls page), standing still with the brake pressed, or the clutch in manual. The engine keeps running when you get out. Off: Auto start or the gas starts it.", manual_ignition),
                 header("On foot"),
                 switch!("Walk with pedals", "The gas pedal walks forward, the brake or clutch walks back.", foot_pedals_walk),
                 switch!("Turn with wheel", "Your wheel turns you around.", foot_wheel_turns),
@@ -323,17 +348,25 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
         (
             "Drifting",
             vec![
-                header("Drifting"),
                 switch!("Drift tyres", "Less grip, so the car slides easily. The grip is back when you switch it off or get out. Also a wheel button (Controls page), or on a controller: left, right, left, right, LB, RB, LB, RB.", drift_tyres),
                 num!("Gradual handbrake", "A handbrake lever brakes by how far you pull it, instead of all or nothing: a little to set the angle, all the way to lock the rear wheels. The number is the force at a full pull, against the car's own. 100% is a good start. Needs Direct inputs.", handbrake_pull, 0, 300, 10, "%", "off"),
                 switch!("Drift score", "Points for angle and speed while the rear slides. Changing direction keeps the run going; a spin or a crash loses it. Front, rear and all-wheel drive are scored fairly against each other.", drift_score),
-                header("Drift partner (experimental)"),
-                button("1. Record a route", "Press, close the menu and drive the route the way the partner should. For a lap, drive on past your start until it says recorded. Standing still for 5 seconds, or pressing this again, ends it. A new route replaces the old one.", Ask::Record),
+                header("Tyre heat"),
+                switch!("Tyre heat", "Sliding and wheelspin heat each tyre, rolling cools it. A hot tyre loses grip, and if you keep pushing, the pressure inside builds until it bursts. The gauge shows it. Drift tyres last longest; road, track, muscle, off-road and vintage tyres go sooner. Bulletproof tyres never burst.", tyre_heat),
+                num!("Tyre life", "How many seconds of drifting a set of tyres lasts. Only sliding counts; a rest gives a third of its time back. 180 is 3 minutes. Drift tyres, and tyres the game does not name, last that long. Road and track tyres last about two thirds of it, vintage ones half.", tyre_secs, 10, 1800, 10, " s"),
+                Item {
+                    label: "A burst tyre",
+                    help: "To the rim: the tyre comes off and you drive on the bare rim. Goes flat: the tyre stays on, without air.",
+                    kind: Kind::Choice { get: |s| s.tyre_burst.min(1), set: |s, v| s.tyre_burst = v, options: crate::tyre_heat::BURSTS },
+                },
+                button("Repair tyres", "Four good, cold tyres again, on the spot, also after a shooting. There is a wheel button for it on the Controls page. Works with Tyre heat off too.", Action::RepairTyres),
+                header("Drift partner"),
+                button("1. Record a route", "Press, close the menu and drive the route the way the partner should. For a lap, drive on past your start until it says recorded. Standing still for 5 seconds, or pressing this again, ends it. A new route replaces the old one.", Action::Tandem(Ask::Record)),
                 switch!("Copy of your car", "The partner drives a copy of your car: same paint, parts and engine power. Off: it takes a car that stands nearby.", partner_copy),
-                button("2. Partner's car", "Puts the partner's car and its driver 10 metres in front of you: leave room there. With Copy of your car off it takes the car you got out of last, or else the nearest one.", Ask::Car),
-                button("3. Partner drives", "Be near the start of the route. It counts to four, then the partner drifts it after your recording. It steers by itself and keeps to your line, a little different each lap. Leave it a metre of room on both sides: it does not see walls or traffic. It can still spin. Press again to stop it.", Ask::Go),
+                button("2. Partner's car", "Puts the partner's car and its driver 10 metres in front of you: leave room there. With Copy of your car off it takes the car you got out of last, or else the nearest one.", Action::Tandem(Ask::Car)),
+                button("3. Partner drives", "Be near the start of the route. It counts to four, then the partner drifts it after your recording. It steers by itself and keeps to your line, a little different each lap. Leave it a metre of room on both sides: it does not see walls. Press again to stop it.", Action::Tandem(Ask::Go)),
                 num!("Partner speed", "How fast it drives, against your recording. Stay close to 100%: a slide only works near the speed it was driven at, so it keeps between 85 and 110% while it copies you.", partner_speed, 50, 130, 5, "%"),
-                button("Let the partner go", "Takes the partner's car and driver away. If they came from the street, the game gets them back.", Ask::LetGo),
+                button("Let the partner go", "Takes the partner's car and driver away. If they came from the street, the game gets them back.", Action::Tandem(Ask::LetGo)),
             ],
         ),
         (
@@ -384,7 +417,7 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
             "Display",
             vec![
                 header("Gauge"),
-                switch!("Show the gauge", "The gauge on your screen (F2 switches it too).", overlay),
+                switch!("Show the gauge", "The gauge on your screen.", overlay),
                 Item {
                     label: "Gauge style",
                     help: "The first four are plain. Sunrise: a sun that climbs with the revs. Cockpit: a rev arc with pedals, tyres and cornering. Orbit: rings. Circuit: glowing traces. Pulse: the last seconds of your driving. Blades: rising rev blades.",
@@ -397,8 +430,15 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
                 },
                 Item {
                     label: "Gauge position",
-                    help: "Where it sits on the screen.",
-                    kind: Kind::Choice { get: |s| s.gauge_pos, set: |s, v| s.gauge_pos = v, options: &["bottom right", "bottom centre", "bottom left", "top right", "top left"] },
+                    help: "Where it sits on the screen. Or pull the gauge itself with the mouse while you are here in the menu: that makes it Anywhere.",
+                    kind: Kind::Choice { get: |s| s.gauge_pos, set: |s, v| s.gauge_pos = v, options: &gauge_place::PLACES },
+                },
+                num!("Gauge across", "With Gauge position on Anywhere: 0% is the left edge of the screen, 100% the right edge.", gauge_x, 0, 1000, 5, "~1%"),
+                num!("Gauge down", "With Gauge position on Anywhere: 0% is the top of the screen, 100% the bottom.", gauge_y, 0, 1000, 5, "~1%"),
+                Item {
+                    label: "Gauge grid",
+                    help: "Off: the gauge goes exactly where you pull it. With a grid it jumps to the nearest line, which makes it easy to line up. The two settings above step along the same lines.",
+                    kind: Kind::Choice { get: |s| s.gauge_grid.min(gauge_place::GRIDS.len() as u32 - 1), set: |s, v| s.gauge_grid = v, options: &gauge_place::GRIDS },
                 },
                 num!("Gauge size", "How big it is.", gauge_size, 50, 200, 10, "%"),
                 switch!("Speed in km/h", "Off: mph.", speed_kmh),
@@ -501,6 +541,8 @@ pub struct Menu {
     car: u32,
     /// What the route's and the partner's buttons stand at.
     tandem: crate::tandem::Rows,
+    /// What the mod's own buttons stand at.
+    now: Now,
 }
 
 fn selectable(k: &Kind) -> bool {
@@ -515,9 +557,24 @@ fn applies(label: &str, s: &Settings) -> bool {
         "Hands slide on the wheel" => s.cabin_wheel,
         "Bleed-off time" => s.hold_boost,
         "Caster" => s.sim_steering,
+        "Auto start" => !s.manual_ignition,
+        "Tyre life" | "A burst tyre" => s.tyre_heat,
+        "Gauge across" | "Gauge down" => s.gauge_pos == gauge_place::ANYWHERE,
         "Weight transfer" | "Weight left in a slide" | "Goes light after" => !s.sim_steering,
         _ => true,
     }
+}
+
+/// The two that move the gauge: they step along its grid.
+fn on_the_grid(label: &str) -> bool {
+    matches!(label, "Gauge across" | "Gauge down")
+}
+
+/// The gauge pulled with the mouse: there it stays.
+pub fn move_gauge(s: &mut Settings, at: [u32; 2]) -> Outcome {
+    let was = (s.gauge_pos, s.gauge_x, s.gauge_y);
+    (s.gauge_pos, s.gauge_x, s.gauge_y) = (gauge_place::ANYWHERE, at[0], at[1]);
+    Outcome { changed: was != (s.gauge_pos, s.gauge_x, s.gauge_y), action: None }
 }
 
 /// "This car" rows' limits.
@@ -569,6 +626,10 @@ impl Menu {
         self.tandem = rows;
     }
 
+    pub fn set_now(&mut self, now: Now) {
+        self.now = now;
+    }
+
     /// A page clicked in the sidebar.
     pub fn go_page(&mut self, page: usize) {
         if page < pages().len() && page != self.page {
@@ -596,6 +657,7 @@ impl Menu {
                 let s = &mut p.settings;
                 let raw = *min as f32 + (*max - *min) as f32 * f.clamp(0.0, 1.0);
                 let v = (min + (((raw - *min as f32) / *step as f32).round() as u32) * step).clamp(*min, *max);
+                let v = if on_the_grid(it.label) { gauge_place::snap(v, s.gauge_grid) } else { v };
                 let changed = v != get(s);
                 set(s, v);
                 Outcome { changed, action: None }
@@ -679,7 +741,7 @@ impl Menu {
                 let dir: i64 = if n == Nav::Left { -1 } else { 1 };
                 if let Kind::Button(a) = items[i].kind {
                     // only a press: left and right change values, and there is none here
-                    return Outcome { changed: false, action: (n == Nav::Select).then_some(Action::Tandem(a)) };
+                    return Outcome { changed: false, action: (n == Nav::Select).then_some(a) };
                 }
                 if matches!(items[i].kind, Kind::CarPower | Kind::CarTraction) {
                     let (car, name) = (self.car, crate::cars::label(self.car));
@@ -747,6 +809,7 @@ impl Menu {
                     Kind::Number { get, set, min, max, step, .. } => {
                         let v = i64::from(get(s)) + dir * i64::from(*step);
                         let v = v.clamp(i64::from(*min), i64::from(*max)) as u32;
+                        let v = if on_the_grid(items[i].label) { gauge_place::next(get(s), s.gauge_grid, dir > 0) } else { v };
                         let changed = v != get(s);
                         set(s, v);
                         Outcome { changed, action: None }
@@ -822,10 +885,15 @@ impl Menu {
                     Kind::Guide => row.value = "?".to_string(),
                     Kind::Button(a) => {
                         row.value = match a {
-                            Ask::Record => self.tandem.record.clone(),
-                            Ask::Car => self.tandem.car.clone(),
-                            Ask::Go => self.tandem.go.clone(),
-                            Ask::LetGo => "let go".to_string(),
+                            Action::Tandem(Ask::Record) => self.tandem.record.clone(),
+                            Action::Tandem(Ask::Car) => self.tandem.car.clone(),
+                            Action::Tandem(Ask::Go) => self.tandem.go.clone(),
+                            Action::Tandem(Ask::LetGo) => "let go".to_string(),
+                            Action::RepairTyres => "repair".to_string(),
+                            Action::Gearbox => if self.now.manual { "manual" } else { "automatic" }.to_string(),
+                            Action::WheelOnOff => if self.now.wheel_on { "on" } else { "off" }.to_string(),
+                            Action::RestartForce => "restart".to_string(),
+                            _ => String::new(),
                         }
                     }
                     Kind::CarRange => {
@@ -1009,6 +1077,77 @@ mod tests {
         let at = pages()[m.page].1.iter().position(|i| i.label == "1. Record a route").unwrap();
         assert_eq!(m.click(&mut p, at, None).action, Some(Action::Tandem(Ask::Record)));
         assert_eq!(p, before);
+    }
+
+    /// 0.59.1, his words: "take out f7, f3, f2, f8 it lives in the menu, f4 can live in the menu as a button".
+    #[test]
+    fn what_the_function_keys_did_is_in_the_menu_and_only_f5_is_left() {
+        let mut p = Profile::default();
+        let mut m = Menu::default();
+        for (label, action, first, then) in [
+            ("Manual or automatic", Action::Gearbox, "automatic", "manual"),
+            ("Wheel on or off", Action::WheelOnOff, "on", "off"),
+            ("Restart force feedback", Action::RestartForce, "restart", "restart"),
+        ] {
+            m.set_now(Now::default());
+            go_to(&mut m, &mut p, 0, label);
+            assert_eq!(value(&mut m, &p, label), first);
+            assert_eq!(m.nav(&mut p, Nav::Select), Outcome { changed: false, action: Some(action) });
+            m.set_now(Now { wheel_on: false, manual: true });
+            assert_eq!(value(&mut m, &p, label), then);
+        }
+        for (label, get) in [("Show the gauge", (|s| s.overlay) as fn(&Settings) -> bool), ("Direct inputs", |s| s.direct_inputs)] {
+            go_to(&mut m, &mut p, 0, label);
+            let was = get(&p.settings);
+            assert!(m.nav(&mut p, Nav::Select).changed && get(&p.settings) != was, "{label}");
+        }
+        let keys = serde_json::to_value(Settings::default()).unwrap();
+        let keys: Vec<&String> = keys.as_object().unwrap().keys().filter(|k| k.starts_with("key_")).collect();
+        assert_eq!(keys, ["key_menu", "key_mode"]);
+        for text in texts() {
+            for key in ["F2", "F3", "F4", "F7", "F8"] {
+                assert!(!text.split(|c: char| !c.is_alphanumeric()).any(|w| w == key), "{key} in: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_repair_button_asks_for_new_tyres_with_tyre_heat_off_too() {
+        let mut p = Profile::default();
+        let mut m = Menu::default();
+        go_to(&mut m, &mut p, 0, "Repair tyres");
+        assert_eq!(value(&mut m, &p, "Repair tyres"), "repair");
+        assert_eq!(m.nav(&mut p, Nav::Select), Outcome { changed: false, action: Some(Action::RepairTyres) });
+        assert!(m.view(&p).rows.iter().any(|r| r.label == "Tyre life" && r.inactive));
+        go_to(&mut m, &mut p, 0, "Tyre heat");
+        m.nav(&mut p, Nav::Right);
+        assert!(p.settings.tyre_heat && m.view(&p).rows.iter().any(|r| r.label == "Tyre life" && !r.inactive));
+    }
+
+    #[test]
+    fn the_gauge_moves_anywhere_or_along_its_grid() {
+        let mut p = Profile::default();
+        let mut m = Menu::default();
+        go_to(&mut m, &mut p, 0, "Gauge position");
+        assert!(m.view(&p).rows.iter().any(|r| r.label == "Gauge across" && r.inactive), "a fixed place: nothing to set");
+        m.nav(&mut p, Nav::Left);
+        assert_eq!(value(&mut m, &p, "Gauge position"), "anywhere");
+        go_to(&mut m, &mut p, 0, "Gauge across");
+        assert_eq!(value(&mut m, &p, "Gauge across"), "98.0%");
+        m.nav(&mut p, Nav::Left);
+        assert_eq!(value(&mut m, &p, "Gauge across"), "97.5%");
+        p.settings.gauge_grid = 3;
+        m.nav(&mut p, Nav::Left);
+        m.nav(&mut p, Nav::Left);
+        assert_eq!(p.settings.gauge_x, 800, "along the grid");
+        let at = pages()[DISPLAY_PAGE].1.iter().position(|i| i.label == "Gauge down").unwrap();
+        m.click(&mut p, at, Some(0.33));
+        assert_eq!(p.settings.gauge_y, 300);
+        // pulled with the mouse from a fixed place
+        p.settings.gauge_pos = 0;
+        assert!(move_gauge(&mut p.settings, [250, 40]).changed);
+        assert_eq!((p.settings.gauge_pos, p.settings.gauge_x, p.settings.gauge_y), (5, 250, 40));
+        assert!(!move_gauge(&mut p.settings, [250, 40]).changed);
     }
 
     #[test]
@@ -1305,17 +1444,10 @@ mod tests {
         assert!(!s.ffb_safety && !s.cabin_wheel && s.clutch_bite == 0);
         assert!(!s.drift_camera && s.moving_first_person == 0);
         assert_eq!((s.v3_nose, s.ffb_kerbs, s.ffb_water), (0, 0, 0));
-        assert!(!s.sim_steering);
+        assert!(!s.sim_steering && !s.tyre_heat);
+        assert_eq!((s.gauge_pos, s.gauge_size), (0, 100), "the gauge stays where it was");
         let old: Profile = serde_json::from_str("{\"settings\":{\"ffb\":true}}").unwrap();
         assert_eq!(old.settings, s, "and in a profile from before");
-    }
-
-    #[test]
-    fn the_menu_says_that_the_partner_is_experimental_and_sees_nothing() {
-        let pages = pages();
-        let drifting = &pages.iter().find(|p| p.0 == "Drifting").unwrap().1;
-        assert!(drifting.iter().any(|i| i.label == "Drift partner (experimental)"));
-        assert!(drifting.iter().find(|i| i.label == "3. Partner drives").unwrap().help.contains("does not see walls or traffic"));
     }
 
     #[test]
@@ -1378,7 +1510,7 @@ mod tests {
     #[test]
     fn every_setting_the_menu_had_is_still_in_it() {
         // 0.50.0's, before the pages were regrouped and renamed: a setting goes out only on purpose
-        const HAD: &str = "added_psi bleed_secs blinker_cancel cabin_wheel caster10 clutch_bite clutch_threshold cruise_accel cruise_decel dash_colours direct_brake_pad_only direct_inputs drift_camera drift_camera_share drift_score drift_tyres ffb ffb_flat ffb_flip ffb_kerbs ffb_landing ffb_nitrous ffb_rear ffb_road ffb_safety ffb_shift ffb_strength ffb_water foot_pedals_walk foot_wheel_turns gauge_pos gauge_size gauge_style h_shifter handbrake_pull hands_slide hold_boost insane_reverse limit_offset manual_ignition moving_first_person nitrous_any overlay pad_clutch pad_shift_down pad_shift_up paddles_direct partner_copy partner_speed rain rain_level raw_steering sim_steering slow_motion slow_percent smoke smoke_bright soft_lock speed_kmh speed_limit start_manual steer_one_to_one steer_range_bike steer_range_boat steer_range_car steer_ratio theme v3_collision v3_fade_end v3_fade_min v3_full_lat10 v3_nose v3_resist v3_resist_deadband v3_resist_from v3_resist_full v3_scrub v3_scrub_break v3_scrub_full10 v3_scrub_relax v3_scrub_stiff v3_scrub_zero10 v3_smooth_ms v3_viscous v3_viscous_max v3_wheelbase_nm10 wet_road wheel_rotation";
+        const HAD: &str = "added_psi auto_start bleed_secs blinker_cancel cabin_wheel caster10 clutch_bite clutch_threshold cruise_accel cruise_decel dash_colours direct_brake_pad_only direct_inputs drift_camera drift_camera_share drift_score drift_tyres ffb ffb_flat ffb_flip ffb_kerbs ffb_landing ffb_nitrous ffb_rear ffb_road ffb_safety ffb_shift ffb_strength ffb_water foot_pedals_walk foot_wheel_turns gauge_grid gauge_pos gauge_size gauge_style gauge_x gauge_y h_shifter handbrake_pull hands_slide hold_boost insane_reverse limit_offset manual_ignition moving_first_person nitrous_any overlay pad_clutch pad_shift_down pad_shift_up paddles_direct partner_copy partner_speed rain rain_level raw_steering sim_steering slow_motion slow_percent smoke smoke_bright soft_lock speed_kmh speed_limit start_manual steer_one_to_one steer_range_bike steer_range_boat steer_range_car steer_ratio theme tyre_burst tyre_heat tyre_secs v3_collision v3_fade_end v3_fade_min v3_full_lat10 v3_nose v3_resist v3_resist_deadband v3_resist_from v3_resist_full v3_scrub v3_scrub_break v3_scrub_full10 v3_scrub_relax v3_scrub_stiff v3_scrub_zero10 v3_smooth_ms v3_viscous v3_viscous_max v3_wheelbase_nm10 wet_road wheel_rotation";
         let mut has: Vec<String> = Vec::new();
         for (_, items) in pages() {
             for item in items {
@@ -1419,7 +1551,7 @@ mod tests {
         let names: Vec<&str> = pages().iter().map(|p| p.0).collect();
         let mut all = texts();
         // and in what the mod says over the game
-        for src in [include_str!("native/input.rs"), include_str!("guard.rs")] {
+        for src in [include_str!("native/input.rs"), include_str!("native/cabin.rs"), include_str!("guard.rs")] {
             all.extend(src.lines().filter(|l| l.contains("overlay::message(") || l.contains("(Wheel & pedals page)")).map(String::from));
         }
         let mut found = 0;
@@ -1430,6 +1562,23 @@ mod tests {
             }
         }
         assert!(found > 20);
+    }
+
+    #[test]
+    fn the_message_for_a_switched_off_ignition_button_names_the_page_it_is_on() {
+        // it said "enable in Car buttons", a page that is gone since 0.51.0
+        let page = pages().iter().find(|(_, items)| items.iter().any(|i| i.label == "Ignition button")).unwrap().0;
+        let src = include_str!("native/cabin.rs");
+        assert!(src.contains(&format!("\"the Ignition button is off: switch it on in the menu, {page} page\"")));
+        assert!(!src.contains("Car buttons"));
+    }
+
+    #[test]
+    fn auto_start_is_dimmed_while_the_ignition_button_is_on() {
+        let mut s = Settings::default();
+        assert!(s.auto_start && applies("Auto start", &s));
+        s.manual_ignition = true;
+        assert!(!applies("Auto start", &s));
     }
 
     #[test]

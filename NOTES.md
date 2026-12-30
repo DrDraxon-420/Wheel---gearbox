@@ -90,6 +90,40 @@ also settles the game's sign); a front wheel off the ground takes half the grip 
 The game reports the car's motion about 30 times a second; **Prediction** carries the force along its trend between
 readings and one reading ahead, and the force goes to the wheel up to 125 times a second.
 
+## Forces started again on a timer (0.57.2 and 0.56.1-public, `FfbDriver::renew` in `src/ffb.rs`; not run on a wheel)
+
+- Report: Biqjunior, Simagic Alpha EVO Sport, vodka and larp-more-better, 0.56.0-public: no force after "exactly 35 secs", F4 brings it back. 0 updates refused, status "playing" all the time.
+- SDL (3.2 and main, `SDL_dinputhaptic.c`): dwDuration = length * 1000 in 32 bits. u32::MAX gives 4294966296 us, not INFINITE (4294967295), and no length can give that. In ms, cut to 16 bits: 35126 = 35.1 s.
+- Every effect is run again 20 s after the last start of all of them once |constant| < 10%, at 28 s at the latest; under 32.767 s, the other limit reported for wheels. A wake (pause, focus) restarts the count. No constant force on the
+  wheel: the spring decides. Refused: again every second, logged once. After a restart all strengths are sent again. The device is never closed.
+- If the Simagic still goes slack: the restart does not reset its timer. Next: the real INFINITE by DirectInput directly, as gta6-wheel does (Biqjunior: works fine on his wheel). That replaces SDL for the forces, a bigger change.
+- Not taken: wheel-bridge's 0.3 s effects renewed every 0.1 s. Its main pull is a spring; ours is a constant force, and ten restarts a second could be felt.
+- Tests: `haptic::short_timer` is a stand-in wheel with the 16-bit timer.
+
+## The force straight through DirectInput (0.58.0, `src/native/dinput.rs`; not run on a real wheel)
+
+- His ask: "a third with the rewrite to direct input". `haptic::Player` is what plays effects: `HapticDevice` (SDL) or `dinput::Direct`. `FfbDriver` holds either; `renew` does nothing when `for_ever()`.
+- **One exclusive owner:** SDL opens every joystick with DISCL_EXCLUSIVE | DISCL_BACKGROUND (`SDL_dinputjoystick.c`), so a second device object cannot get force feedback. The effects are made on SDL's own IDirectInputDevice8: found by
+  reading the SDL_Joystick object (64 words, then 4 words into each thing it points to) for an object whose function table is DirectInput's, compared with a device made for that; then its instance must be in the list of
+  force feedback wheels. Found in SDL 3.2.28 and 3.4.4. Only when guid byte 14 is 0 (read by DirectInput).
+- Read another way (raw HID): a device of our own, by vendor and product, only if there is exactly one.
+- Same steps and order as SDL: reset, motors on, gain 10000, centring off, CARTESIAN | OBJECTOFFSETS, direction 1 on the first force axis, up to 3 axes. Numbers: `Effect::params`. Updates send only DIEP_TYPESPECIFICPARAMS (SDL 3.2 sends all, 3.4 what changed).
+- DIPROP_ numbers (7 gain, 9 centring) are passed as the pointer itself; the `windows` crate's constants are GUIDs with that value, which DirectInput does not take.
+- "the wheel's own centring not switched: not while it is in use": SDL's call is refused the same way on the stand-in. Whether Windows' own DirectInput refuses it is not known; the log line will say.
+- Lost wheel: the update takes it again and starts what was playing; if SDL's reading took it first, the one-second check does.
+- Test with a stand-in DirectInput: `research/fake-wheel/README.txt`.
+
+### The wheel stays open while something else drives (0.59.1; not run in game)
+
+- **Biqjunior, 0.58.0, vodka, Simagic:** F8, then no wheel and no menu. Log: "the mod's device thread has not run for 3.4 s (stuck at: reading devices)", and no "wheel: off". Between that stage and that line there is only `silence` and
+  dropping the driver (stop and remove four effects, stop all, stop all again, Unacquire, Acquire). Two handovers in the same log did the same and came back. Which call hung is not known.
+- **`rest` / `wake`:** wheel off and handover send zero and keep sending it (every 0.25 s); the device stays open, effects stay made. `wake` starts all four again and sends every strength anew. If none starts, the wheel is opened again.
+- **`let_go` in input.rs** is the only place that closes: the restart button, no effect started after a rest, force feedback off / wheel gone / lost, the game closing. `f8_and_a_controller_taking_over_do_not_close_the_wheel` counts them.
+- **`Direct::drop`** leaves SDL's hold alone (no second stop-all, no Unacquire and Acquire). A hold of our own is still released.
+- **`haptic::asking`** marks what the wheel's driver is asked; the watchdog's line ends with it. Reading through SDL is marked too.
+- **Not on a thread of its own**, though that was the first idea: SDL reads the wheel through the same DirectInput device on the device thread, so a stuck release would most likely stop the reading too. A release that hangs still takes the
+  menu with it; the restart button is where a player can still get there.
+
 ## Raw steering
 
 Every frame the game writes its own steering for the player's car into the car's requested inputs, through the same
@@ -647,6 +681,7 @@ Read from other mods for facts; write our own code and credit them. Addresses ar
 - The same code as the test version 0.56.0. The difference (`0.56.0-public.patch`): the version name, "(experimental)" on the partner's header in the Drifting page, one help text and a test for them, and README, CHANGELOG and TEST-RESULTS written for players.
 - Nothing is taken out any more: Head movement went in on 2026-12-27 ("in FPV its nice"), the partner and route recording as an experiment.
 - To leave the partner out again: `0.54.0-public.patch` has a one-word switch (`tandem::PARTNER`, `partner_rows()`). Head movement cut out: the same patch.
+- 0.56.1-public (2026-12-27) is 0.56.0-public plus only the forces started again on a timer.
 - README and CHANGELOG go out to players: only what they get, compared with the last version they had.
 
 ## Cleanup in 0.48.0 (what went, so nobody looks for it)
@@ -733,3 +768,47 @@ Read from other mods for facts; write our own code and credit them. Addresses ar
   The lightest tenth of his slides: 0.33, 0.30, 0.18 before, 0.41, 0.42, 0.38 now. Full force never reached, also not at 10 m/s² (1.1 to 1.2 Nm in a slide, 2.7 at most).
 - Rear slide (his 80%) is a tug of our own at the start of a slide; sims have none, the caster does it. Left on; to be tried off.
 - His tyres change (sport, track, ...). The force over load and the peak are the game's, so other tyres are felt by themselves, but the peak is read once per start of the game: after a tyre change the wheel eases off at the old tyres' angle until the next start.
+
+## Tyre heat and blowouts (0.57.0 and 0.57.1, `src/tyre_heat.rs` the rules, `src/native/tyre_heat.rs` the game; 0.57.0 ran on jaxe 2026-12-27)
+
+- His ask: real damage, a tyre that pops from heat and pressure; drift tyres last longer, the others less; a repair button; bulletproof tyres checked and on the gauge. Size and stretched tyres: dropped by him.
+- **Ours, not the game's:** every number of heat, pressure and grip. The game has nothing like it to read, only a wear number of its own at wheel+0xbec, which the half-minute line logs so we learn what it does.
+  Since 0.57.1: life L = Tyre life in seconds x the kind's share (drift and unknown 1, road 0.7, ... vintage 0.5). Slide counts above 1 m/s + 0.04 per m/s of speed, in full from 3 m/s over that (work 0 to 1).
+  Pressure goes by (work - (1 - work) / 3) / L a second, burst at 1. Heat goes toward 1.5 x work with a time of L / 2: 1.3 at the burst. Grip down to 80% between 0.5 and 1.5 of heat. Loose ground counts a quarter, so nothing bursts on it.
+  0.57.0 had fixed rates and a percentage: about 35 s of drifting on unknown tyres at 100% in his Sultan, "short as hell for a drift car".
+- **Parts beside the slots (0.57.1):** the game's own add command (ADD_MOD_ITEM_TO_VEHICLE, used by trainers) puts a part on beside what the slot has, and the slot read does not see it: it says 0 or the old part (Kerosene's vehshop.cpp, issue #363:
+  "a forced tire read 00000000"). His Sultan with drift tyres read tyre_presets 0 and tread FAE74955 ("Tread 11", in none of the Sultan's own kits, so not its factory tread). GET_MOD_ITEMS_ON_VEHICLE lists everything; `tandem::parts_of` reads it.
+  Drift tyres anywhere in it win. That his own were left there by the trainer is the likely reason, not seen yet: the 0.57.1 log shows it.
+- **In game, 0.57.0 (jaxe, Sultan):** the grip hook goes in, the burst goes down to the rim on command (4 of 4, twice), the repair works, also from the wheel. The game's own wear number grows while sliding (0.01 to 0.10) and the repair sets it to 0.
+- **Commands:** SET_VEHICLE_TYRE_BURST (car, tyre 0/1/4/5, down to the rim, 1000.0), SET_VEHICLE_TYRE_FIXED (car, 0 to 7, safe on any), GET_VEHICLE_TYRES_CAN_BURST (no = bulletproof), GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE
+  (car, slot; the slot's own hash back = no answer). Other mods only ever used the burst with "to the rim" off; on works in game. Read back 0.3 s later; three refusals and the car is left alone.
+- **Slots** (hashes of the names): tyre_presets 90C4FF07, tyre_presets_rear 113E14BB, tyres_tread 892F1B11, tyres_wall 17937B6A, tyres_performance 40665BB5, tyre_armour C496B855. The bulletproof part is 814A5969, in tyre_armour.
+  Cars that come with it: Emancipator Stallion, Tsunami Zorrusso, chino, landstalker2, patriot3. Parts named only "Tyre Preset N" are not in our list: they last the whole Tyre life, and the log gives their hash.
+- **Grip:** wheel+0xbe0, one multiplier per wheel. game+0x5191270 (step in rcx, its wheel part at +0x10) sets it from what is there, once per car and physics step; the same step's tyre calculation multiplies by it (game+0x4ea9fa3).
+  Ours goes in when that function returns and comes out before its next call, by exact compare. DriveLab's find on a larp image; three places are compared before the hook goes in, and it only goes in once Tyre heat is on and you sit in a car.
+  DriveLab's own Tyre heat uses the same function: whoever is there first keeps it, ours then says who and works without grip loss.
+- **What it touches:** Sim steering and the old force read the game's tyre forces, so a hot front tyre feels lighter by itself. The car's grip reading (`GripMeter`) is not taken from hot fronts. The drift score works from angle and speed: unchanged.
+  A route recorded on hot tyres is driven by a partner with cold ones.
+- Bikes, six wheels: no heat. The repair works on anything.
+- No command for flying pieces was found (VISE's, Kerosene's and gta6.gg's lists).
+
+## The gauge anywhere (0.57.0, `src/gauge_place.rs`)
+
+- Kept as a share of the free room (tenths of a percent), so it never leaves the screen at any size. Position 5 = anywhere; 0 to 4 as before.
+- The plain gauges have a window of their own now (`GAUGE`), beside the menu's, the banner's and the dashboards'. On the Display page the gauge's window takes the mouse and stays in front of the menu; everywhere else it lets the mouse through.
+- `the_mouse_pulls_the_gauge` (left out of the normal run) does it on real windows: Xvfb and `DISPLAY` in the small Wine environment. `plain_gauge_pictures` draws the plain ones.
+
+## Starting the engine (0.59.0, `cabin_logic::Starter`, `native/cabin.rs`; Auto start works in game)
+
+- **Found in his own logs:** in 0.44.2 the engine was off as he sat down and stayed off for 17 s with the wheel steering, until the keyboard or a controller drove (handover at 65.98 s, engine on at 67.1). So the game does not always start it by
+  itself when you sit down. Biqjunior says only the keyboard starts it. Why the game does not take the wheel's gas for it: not looked into. The mod starts it itself now.
+- `SET_VEHICLE_ENGINE_ON` (car, 1, 0 not instantly, 0 the game may go on starting it). The Ignition button passes 1 as the last one; its starts were confirmed after 0.3 to 0.7 s in his logs.
+- **On by default since 0.59.1:** profile version 20 switches it on once (0.59.0 had saved it as off for everyone).
+- **Auto start:** off for 0.5 s on end after getting in, then up to 3 tries, 2.5 s each. Over once it has run for 2 s, so nothing starts it as you get out. (0.33.0 log: on, off 0.1 s later, on by itself 1.1 s after that.)
+- **Gas:** from 10% of the wheel's own pedal, before cruise and the limiter; one try per press, let go to 5% for the next. Gas that was down while the engine ran does not count. 0 with the menu open, in a setup, or the game not in front.
+- **Ignition button on (and a button set):** `Starter::stand_down`, only the button. The game's own start from the keyboard is not blocked. Switched on without a button set, it counts as off, as before.
+- A mission that wants the car dead would be started by the gas too. Not seen, only thought of.
+- Log: "engine: off, start asked for by Auto start / the gas pedal", "engine: runs, 0.6 s after ...", "engine: did NOT start after ...", "engine: runs, started by the game or another key". At most 12 a car.
+- **Shift mode button** (`hshifter::next_mode`): automatic, H, H with clutch, manual with paddles (h_shifter 0), automatic. From the paddles to automatic h_shifter goes back to 2, as it always was in automatic after a round:
+  otherwise both paddles or the menu's button would switch to manual with a dead lever.
+- **Keys (0.59.1):** only `key_menu` (F5) and `key_mode` ("none", by hand in the settings file) are left. The menu's own buttons are `tune::Action::{Gearbox, WheelOnOff, RestartForce}`; what they stand at comes in with `Menu::set_now`.

@@ -75,7 +75,7 @@ pub const GROUPS: &[(&str, &[Place])] = {
             C("Roof", Slot::Car(0x2021)),
             C("Windows", Slot::Car(0x2005)),
         ]),
-        ("Radio and engine", &[
+        ("Radio, engine and tyres", &[
             C("Radio on / off", Slot::Car(actions::RADIO_TOGGLE_ID)),
             C("Station back", Slot::Car(actions::RADIO_PREV_ID)),
             C("Station next", Slot::Car(actions::RADIO_NEXT_ID)),
@@ -83,6 +83,7 @@ pub const GROUPS: &[(&str, &[Place])] = {
             C("Volume up", Slot::Car(actions::RADIO_VOLUME_UP_ID)),
             C("Radio menu", Slot::Car(0x1004)),
             C("Ignition", Slot::Car(actions::IGNITION_ID)),
+            C("Repair tyres", Slot::Car(actions::REPAIR_ID)),
         ]),
         ("Mod", &[
             C("Wheel on / off", Slot::Hotkey(hotkey::WHEEL)),
@@ -249,7 +250,7 @@ pub fn help(p: &Profile, devices: &[DeviceSnapshot], at: usize) -> String {
         Some(Place::Control(label, slot)) => {
             let what = match slot {
                 Slot::Car(id) => actions::by_id(id).map_or(String::new(), |a| format!("{} ", a.help)),
-                Slot::Gear(hshifter::MODE_BUTTON) => "Goes round: automatic, H-shifter, H-shifter with clutch. ".into(),
+                Slot::Gear(hshifter::MODE_BUTTON) => "Goes round: automatic, H-shifter, H-shifter with clutch, manual with paddles. ".into(),
                 Slot::Hotkey(w) => format!("{}. ", hotkey::name(w)),
                 Slot::Axis(_) | Slot::Gear(_) | Slot::Paddle(_) => String::new(),
                 Slot::Pad(_) => format!("The rim button that is the controller's {label}. "),

@@ -1,34 +1,109 @@
 # Changelog
 
-## 0.56.0 – Sim steering, Head movement, and a drift partner to try
+## 0.59.1 – Only F5 is left, F8 no longer freezes the mod, Auto start on
 
-**Sim steering.** One switch on the Force feedback page, off until switched on. Off, the force is the same as before.
+DrDraxon: "auto start works and should be on by default", "take out f7, f3, f2, f8 it lives in the menu, f4 can live in the menu as a button". Biqjunior: "If i Press f8 wheel stop working and cant even open the wheel menu(F5)".
+
+- **F2, F3, F4, F7 and F8 are gone**, also when set to another key in the settings file. New buttons in the menu: **Manual or automatic** (Gearbox page), **Wheel on or off** (Wheel & pedals page),
+  **Restart force feedback** (Force feedback page). The gauge and Direct inputs were switches in the menu already. "Wheel on / off" and "Shift mode" stay on the Controls page, for a button on the wheel.
+- **Fixed: switching the wheel off could freeze the mod, menu included** (0.58.0 and 0.59.0). The mod let go of the wheel, and in Biqjunior's log that never came back. Now the wheel goes limp and stays open, also when a
+  controller or the keyboard takes over, and the force comes back without opening it again.
+- **Letting go of the wheel asks less of its driver**, where it still has to be done (Restart force feedback, force feedback switched off, unplugged, the game closing): two calls fewer.
+- **The log names the step** if the wheel's driver does not answer again: "the wheel's driver was asked to let go and has not answered".
+- **Auto start is on by default.** It is switched on once for everyone who had 0.59.0; switched off after that, it stays off.
+- Not tried in the game yet.
+
+## 0.59.0 – Auto start, and the Shift mode button goes all the way round
+
+Biqjunior: with the ignition button off "the car only turn on using the keyboard". DrDraxon: "add an auto start toggle that auto starts the car when you enter and when off defaults to pressing gas".
+
+- **New: Auto start** (Everyday driving page, off until switched on). The engine starts when you get in.
+- **New: the wheel's gas pedal starts the engine** when Auto start is off, or when the engine went off later. One press, one try. Not while the menu is open.
+- **Ignition button on: neither of the two does anything.** The wheel starts the engine only with that button, standing still with the brake pressed, or the clutch in manual, as before.
+- **The Shift mode button goes on to manual with paddles** after H-shifter with clutch, then back to automatic. In that step the lever does nothing. Before, it went from H-shifter with clutch straight to automatic.
+- **Fixed: the message for a switched off Ignition button** named a page that is gone ("enable in Car buttons"). It says where the switch is now: Everyday driving.
+- The log says who started the engine and how long it took.
+- Not tried in the game yet.
+
+## 0.58.0 – The force straight through DirectInput
+
+DrDraxon: "do a third with the rewrite to direct input with the latest build".
+
+- **The force goes to Windows' DirectInput directly**, no longer through SDL. It says "for ever" with the value Windows has for that, which SDL cannot send. So a wheel with a small timer (Biqjunior's Simagic, 35 seconds)
+  has nothing to end, and nothing is started again every 20 to 28 seconds.
+- **The same force:** strengths, direction, Reverse force direction, spring, damper and vibration go out with the same numbers as before. SDL still reads the wheel, pedals and buttons. Settings stay.
+- **When it does not work on a wheel, the force goes through SDL as in 0.57.2**, with the restart on a timer. Also after the wheel stopped answering three times; F4 tries DirectInput again.
+- The log says which way the force goes, and why when it is SDL.
+- Not tried in the game yet, and not on a real wheel.
+
+## 0.57.2 – The force no longer goes away after 35 seconds
+
+- **Fixed: the force went away after about 35 seconds on a Simagic Alpha EVO Sport, until F4** (Biqjunior). The mod tells the wheel to play its forces for ever, but on Windows that arrives as a very long
+  time instead. A driver with a small timer reads it as about 35 seconds, and goes on saying the forces are playing. That fits the 35 seconds to the second; the driver itself could not be looked into.
+- **The forces are started again before that**: 20 seconds after the last start, as soon as the steering force is under 10%, and at 28 seconds whatever it is. On every wheel, without closing it. How strong the
+  force is and how it feels is not changed.
+- Each restart is a line in the log, with the seconds, the force at that moment and how many of the four effects started. A refused one says so and is tried again every second.
+- Not tried in the game yet, and not on a Simagic.
+
+## 0.57.1 – Tyre life in seconds, and drift tyres from a trainer
+
+DrDraxon, after driving 0.57.0: "thats short as hell for a drift car", "i did do it through a trainer and in shop shows em but idk what game reads em as so we should have that setting in secs".
+
+- **Tyre life is in seconds of drifting**: 10 to 1800, 180 to start with. Only sliding counts, a real slide counts in full whatever its angle and speed, and a second without sliding gives a third of a second back.
+  Before, 100% came to about 35 seconds in his drive, and nothing said so. The old percentage is not taken over.
+- **Tyres the game does not name last the whole Tyre life**, like drift tyres. So the number is right whatever the game says is on. Before, they counted as road tyres. Named others last a share of it: road 70%,
+  sport 67%, track and lowrider 65%, muscle and rally 60%, off-road and drag 55%, vintage 50%.
+- **Fixed: drift tyres put on by a trainer were not seen.** A trainer can add a part with the game's own command, which leaves it beside the slot the shop reads, and the slot still says none. The mod now also reads
+  the list of all parts on the car, every 5 seconds while Tyre heat is on. Bulletproof tyres are found the same way.
+- Heat, the colour on the gauge and the loss of grip come slowly over the life of the tyres now. The gauge blinks in the last tenth or so of it, not for most of it.
+- The log says after how many seconds of sliding a tyre burst, and lists all parts of the car when none says what tyres are on.
+- Not tried in the game yet.
+
+## 0.57.0 – Tyre heat, blowouts, and a gauge you can move
+
+DrDraxon: "id like it to damage the tire and pop like burst into pieces if possible due to the excess heat and air pressure that would build". Tyre heat is off until switched on.
+
+- **New: Tyre heat** (Drifting page). Each of the four tyres heats up by how hard it slides or spins, and cools as it rolls. Hot, it loses up to a fifth of its grip. Kept hot, the pressure inside builds until that tyre
+  really bursts, with the game's own command. Only the car you drive; the drift partner and traffic are left alone. Cars with four wheels only, no bikes.
+- **The tyres that are on decide how long they last**, read from the car's own parts: drift tyres longest, then road, sport, track and lowrider, muscle and rally, off-road and drag, vintage. The Drift tyres switch counts as drift tyres.
+  Worked out: a burnout on the spot bursts a road tyre after about 25 seconds, a drift tyre after about 40, a vintage one after about 16.
+- **Tyre life** makes them last from a quarter to four times as long. **A burst tyre**: down to the rim, or flat.
+- **New: Repair tyres**, a button on the Drifting page and one for the wheel (Controls page). Four good, cold tyres on the spot, whatever broke them. Works with Tyre heat off too.
+- **New: bulletproof tyres are recognised**, from the game's own answer and from the part for it. They get hot and slip, but never burst.
+- **On all ten gauges:** the four tyres go from grey over amber to red, blink shortly before they burst, and have a white edge and the word BULLETPROOF when they cannot. TYRES HOT is a new sign on the dashboards.
+  With Tyre heat off the Cockpit's tyres show the sliding, as before, and the other gauges look as before.
+- **New: the gauge goes anywhere.** On the Display page, pull it with the mouse, or use Gauge position "anywhere" with Gauge across and Gauge down. **Gauge grid** makes it jump to lines 2, 5 or 10% apart. The five fixed places are as they were.
+  The four plain gauges now show on the Display page too, as the dashboards did.
+- **No pieces flying off:** no command for that was found in this game. The tyre is gone down to the rim instead.
+- Not tried in the game yet.
+
+## 0.56.0 – Sim steering
+
+DrDraxon: "can we try to copy assetto corsa? that one felt the best". One switch on the Force feedback page, off until switched on. Off, the force is the same as before.
 
 - **New: Sim steering.** The front tyres' force, which was always the game's own, now pulls through the two levers it has in a real car and in Assetto Corsa:
   the suspension's (caster), which stays in a slide and turns the wheel into the countersteer, and the tyre's own, which is gone just before the front lets go.
 - **New: Caster**, 0 to 12 degrees, 5 to start with. Higher = heavier and a harder pull into the countersteer. Lower = lighter, and a clearer warning before the front slides.
-- **What it replaces while it is on:** Weight transfer, Weight left in a slide, Goes light after. They are dimmed and keep their values.
-- **A firmer middle, and what keeps it calm:** the wheel is firmer around straight ahead. A little extra damping there, only while the front tyres grip, is meant to keep it from
-  swinging with the hands off. In a slide it runs as free as before.
+- **What it replaces while it is on:** Weight transfer, Weight left in a slide, Goes light after. They are dimmed and keep their values. In his drifts Weight transfer took the wheel down to half on the gas, on top of the 70% left in a slide.
+- **On his own three recordings** (nothing else changed): the wheel is a fifth to a half heavier in a slide and steadier, and about as heavy as before at the hardest corner. It never reached the wheelbase's limit.
+- **A firmer middle, and what keeps it calm:** the wheel is firmer around straight ahead. A little extra damping there, only while the front tyres grip, is meant to keep it from swinging with the hands off. In a slide it runs as free as before.
 - The log says every 30 seconds how strong the pull was with the front tyres gripping and sliding, with Sim steering on or off, so the two can be compared.
 - Assetto Corsa's own code is closed. This is written from what its makers and others say about it, and from tyre textbooks.
-- Tried in the game on a 3.9 Nm Moza R3. Not tried on any other wheel yet.
+- Not tried in the game yet.
 
-**Head movement.** On the Camera & slow-mo page, off until switched on.
+## 0.55.0 – steering help for the drift partner
 
-- **New: Head movement.** In first person the driver's head turns into corners and slides, leans with the turn and moves a little under braking and gas. It rests while you look
-  around, look back or aim. The number is how strong it is. It writes the direction and place of the game's first person camera; switched off, it writes nothing.
-- The idea is from WheelFFB (gorys4121) and fp-drivecam (reqlay); the code is our own.
-
-**The drift partner, experimental.** On the Drifting page. How to use it and what it cannot do: README, "The drift partner".
-
-- **New: record a route** by driving it once. It keeps your line, speed, angle, pedals, clutch and gear, and lasts between sessions.
-- **New: a partner that drifts it.** The mod has the game make a copy of your car and a driver for it, and steers that car itself, like a controller with steering help.
-  Your recording is the suggestion, staying on your line comes first.
-- Stuck, it gets itself free or is put back on the route. It never backs into your car. **Let the partner go** removes car and driver.
-- **New: `partner-data.csv`** beside the log, only while you record or the partner drives: what both cars did, for finding out why it lost the car.
-- It does not see walls, traffic or parked trailers, and it can still spin. Tried on jaxe only.
-
+- **Changed: the partner steers by itself, like a controller with the game's steering help.** The front wheels follow where the car slides, and go so much further that the front
+  tyres push as hard as the car needs. Before, your recorded steering was the base and could be corrected by 8 degrees or so. That was too little in DrDraxon's Elegy, whose front
+  wheels spin along, and it lost the car. The help reads how fast its tyres turn, so it is not made for one car.
+- **Your recording is the suggestion:** angle, speed, turning, gas, brake, handbrake, clutch and gear. Your steering itself is not copied any more. Off the line, the line comes first.
+- **Fixed: no drift where your gear is too high for it.** His Coquette's partner crept along in third at 1500 rpm. It takes a lower gear when it bogs, and goes back to yours.
+- **Fixed: wedged in a semi trailer** it pushed for nine seconds and tried again. Now one try back and one forward, then it is put back 10 metres further on.
+- It never locks its wheels on the brake in a slide.
+- The log says "its driver died" instead of "its driver is gone" when that is what happened. New lines at each checkpoint: "partner's steering help" and "partner's slides", with what
+  the game's own steering help wanted to add in the partner's car and in yours.
+- The game's own help is not used: whether it works for a car with a driver of the game's is not known. The new line will tell.
+- Not tried in the game yet. The settings of the help were searched on models of his three cars, made from his partner-data.csv.
 
 ## 0.54.0 – two more Christmas looks
 
@@ -38,25 +113,28 @@ Only colours. Everything of 0.53.1 is in it, and nothing drives differently.
 - **North Pole:** a blue night, the pages in the colours of the northern lights. On the gauge the revs go from green to ice blue, then red.
 - Both are in Menu theme and in Gauge colours, after Christmas. Nobody gets them without picking them.
 - The knob of a switch is dark where the switch is nearly white. Blade and Christmas look as before.
+- Not tried in the game yet.
 
 ## 0.53.1 – the grip reading, right
 
-- **Fixed: a car's grip peak could be read far too high.** The log said 16.5 degrees for an Elegy, a recording of that drive shows about 6. When a quick slide went past
+- **Fixed: a car's grip peak could be read far too high.** The log said 16.5 degrees for DrDraxon's Elegy, his own recording of that drive shows about 6. When a quick slide went past
   the angles in between, the mod took the first one it had seen after the gap. Now every degree around the peak has to be read first. The fault is older than 0.53.0, but 0.53.0 kept
   the number for the next drive.
-- **Fixed: grass and sand no longer count.** They grip less at every angle and bent the road's curve; two odd readings of a Sultan (3.5 and 9.5 degrees) came after driving on them.
+- **Fixed: grass and sand no longer count.** They grip less at every angle and bent the road's curve; two odd readings of his Sultan (3.5 and 9.5 degrees) came after driving on them.
 - A reading takes longer now, and driving only on loose ground gives none. A wrong number kept by 0.53.0 goes with the next reading.
-- Tried on three recordings from hundreds of starting points: 5.5 to 8.5 degrees, nearly all 5.5 to 7.5. It was 5.5 to 20.5.
+- Tried on his three recordings from hundreds of starting points: 5.5 to 8.5 degrees, nearly all 5.5 to 7.5. It was 5.5 to 20.5.
+- Not tried in the game yet.
 
 ## 0.53.0 – each car's grip, remembered
 
 - **New: the grip peak read from a car's front tyres is kept for the next drive.** The wheel goes light past it in a slide, and until it was read, nothing went light: a minute
-  of driving in one log, with the rear out over nine times, after every start. A car that has been read once now has it from the first corner.
+  of driving in DrDraxon's 0.51.0 log, with the rear out over nine times, after every start. A car that has been read once now has it from the first corner.
 - The car is still read again after every start, and the newest reading is kept: a car can have other tyres by then. When the two differ, the wheel goes over to the new one
   in a few seconds.
 - **Changed: a car's very first reading comes in over 5 seconds.** It came in at once, in the middle of the slide that gave it.
 - Kept in a small file of its own, `wheel-gearbox-grip.json`, beside the settings. The settings file is not touched. Deleting it is safe: the cars are read anew.
 - No new setting. With a reading in place the force is worked out as before.
+- Not tried in the game yet.
 
 ## 0.52.0 – Christmas colours
 
@@ -67,6 +145,7 @@ Only colours. Nothing drives differently, and every setting stays as it is: whoe
 - **Gauge colours, Christmas:** the same for the six dashboards, with any menu theme.
 - Blade was known to the code as "the last theme". A theme after it would have taken its page colours; it has a name of its own now. Its menu is the same as in
   0.51.0, pixel for pixel.
+- Not tried in the game yet.
 
 ## 0.51.0 – a menu that explains itself
 
@@ -106,15 +185,18 @@ stay: they are kept under names of their own, not under what the menu calls them
 | Handbrake by pull | **Gradual handbrake** | Drifting |
 | Anti-lag bleed-off | **Bleed-off time** | Turbo & cheats |
 | Slow motion (the switch) | **Slow motion button** | Camera & slow-mo |
+| Moving first person | **Head movement** | Camera & slow-mo |
 | Pad: shift up, shift down, clutch | **Shift up button**, **Shift down button**, **Clutch button** | Gearbox |
 | Limit offset, Cruise slows | **Over or under the limit**, **Cruise slows down** | Everyday driving |
 | Gauge overlay, Dashboard colours | **Show the gauge**, **Gauge colours** | Display |
 | Controls: Dashboard | **Gauge style** | Controls |
 
 Same name, other page: Force in this car and Range in this car (This car), Rear slide, Gear shifts, Landings, Nitrous kick, Collisions and Flat tyres (Road & car
-effects), Drift tyres and Drift score (Drifting), Anti-lag, Added boost, Nitrous in any car and Insane reverse (Turbo & cheats), Rain and Tyre smoke
+effects), Drift tyres, Drift score and the partner (Drifting), Anti-lag, Added boost, Nitrous in any car and Insane reverse (Turbo & cheats), Rain and Tyre smoke
 (Weather & smoke), Drift camera (Camera & slow-mo), Ignition button, Blinkers cancel, Speed limit, Walk with pedals and Turn with wheel (Everyday driving),
 the Invert lines, Reverse force direction and Force safety (Wheel & pedals), the tuning guide (Help).
+
+- Not tried in the game yet.
 
 ## 0.50.0 – second cleanup
 
@@ -125,12 +207,13 @@ Everything of 0.49.0 is in it. Nothing new in the menu, and every setting that i
 - **Gone inside: checks whose question is answered.** What the car's steering does against the wheel (dips, flicks, the assist's share), how
   often the game reads the wheel's presses, where the camera is a frame later, whether the rim follows the force (never clear in a real
   drive; the hands-off check after a steering setup stays), which way the force swings near centre, what name and grip a puddle has, what
-  number a road surface has, and the suspension data. With them nearly half of the lines in the log.
+  number a road surface has, and the suspension data. With them nearly half of the lines in the log (197 of 433 in his 0.48.0 log).
 - **Lighter on the way:** a wheel is read from the game in one go instead of eleven, the gearbox is looked up 4 times a second instead of over 100,
   the game's tyre curve is no longer gathered once its grip peak is known, and the game is no longer asked for its steering angle once the
   car's steering lock is measured.
 - **Fixed: "weight transfer: from 0%" in the log.** That was no car, not a light nose.
 - The tuning guide says how to make countersteering lighter: Minimum strength, on FFB tuning.
+- Not tried in the game yet.
 
 ## 0.49.0 – anti-lag that spools faster and bleeds off slowly
 
@@ -143,13 +226,15 @@ Everything of 0.49.0 is in it. Nothing new in the menu, and every setting that i
 - **Changed: Added boost goes in steps of 1 psi.**
 - Removed: the one try whether the engine takes more than full pressure (it does not: the game keeps 14.5 psi at most), the 30 second torque
   line and the counting of kept writes. The line about a lift is shorter: what was there, what was left, how long to full.
+- Not tried in the game yet.
 
 ## 0.48.0 – cleaned up
 
 Everything of 0.47.0 is in it. Nothing new in the menu, and every setting that is still there keeps its value.
 
-- **Gone from the menu: Sensitivity** (it cancelled itself out, and above 100% it stopped the car short of full lock) and **Full rim** as a steering
-  mode (set the range to your Wheel rotation: the same thing; a profile that was on it is changed over by itself).
+- **Gone from the menu: Sensitivity** (it cancelled itself out, and above 100% it stopped the car short of full lock), **Full rim** as a steering
+  mode (set the range to your Wheel rotation: the same thing; a profile that was on it is changed over by itself) and **Partner on drift
+  tyres** (a route knows which tyres it was recorded on; one from before 0.44.2 gets normal tyres until it is recorded again).
 - **Gone inside:** the old force feedback model, which the menu could not reach any more, the old suspension kick that Kerbs and bumps replaced,
   and 32 of the 140 saved settings, which did nothing. The force itself is worked out as before.
 - **Fixed: the check for a reversed force direction never ran.** It sat inside the old model. The log now says every so often whether the rim moves
@@ -157,6 +242,7 @@ Everything of 0.47.0 is in it. Nothing new in the menu, and every setting that i
 - **Fixed: "a game reading every 35 ms" in the log was a fixed number.** It is measured now.
 - **Fixed: with Direct inputs off the range did not steer.** The soft lock held the rim at the range while the car was still steered over the
   whole rim. Fixed ratio and the ranges now count there too.
+- Not tried in the game yet.
 
 ## 0.47.0 – a clutch kick builds boost
 
@@ -168,6 +254,7 @@ Everything of 0.47.0 is in it. Nothing new in the menu, and every setting that i
 - Off the clutch nothing changes. Without Anti-lag nothing builds. In a car without a turbo it needs Added boost, as before.
 - The log's line about a kick now says what the clutch built and what was left half a second later.
 - The one try whether the engine takes more than full pressure never got its turn in the last drive; it now needs a shorter pull.
+- Not tried in the game yet.
 
 ## 0.46.0 – kerbs, water and the weight on the nose, felt in the wheel
 
@@ -182,6 +269,7 @@ Everything of 0.47.0 is in it. Nothing new in the menu, and every setting that i
   about four times too fast.
 - One landing does not hit twice: while the landing thump plays, the knocks leave it alone.
 - The log says how many knocks and puddles there were, and whether the game itself gives less grip in a puddle.
+- Not tried in the game yet.
 
 ## 0.45.0 – turbo pressure, anti-lag, added boost, landings and the nitrous in the wheel
 
@@ -195,22 +283,78 @@ Everything of 0.47.0 is in it. Nothing new in the menu, and every setting that i
 - The log says whether a car has a turbo, what every lift did to the pressure, with and without Anti-lag, whether the game keeps the
   value it is given, and how the torque goes with the pressure. In a turbo car with Added boost on it also tries once, for a quarter
   second, whether the engine takes more than the gauge's own full pressure.
+- The partner's copy of your car gets the power set in the menu, not the added boost.
+- Not tried in the game yet.
 
-## 0.44.2 – slow motion on one press
+## 0.44.5 – the partner stays closer and gets itself unstuck
 
+- **The partner stays closer to your line on a lap.** It was allowed 3 m to either side and met something that stood there, on both laps.
+  Now it aims to stay within a metre, still a little differently every lap. It cannot see walls or posts, only your line.
+- **New: stuck, it gets itself free.** Standing for over a second, it backs up 5 m with its nose turning to the line, drives over to the
+  line and goes on. Three tries, 8 and 11 m the next times, then it is put back on the route as before. It does not back into your car.
+- The log says each time where it was stuck, how far it backed up, and whether it got back.
+- Not tried in the game yet.
+
+## 0.44.4 – a lap that goes round at speed
+
+- **Fixed: the partner ran wide at the start line of a lap and hit things.** A lap began with your pulling away, and the mod wrote the speed
+  you came round at over it: 46 mph, straight on, at full gas, into a bend. Now the recording runs on past the start until you are as fast
+  and as sideways as the first time, and the lap goes round there. Your pulling away is kept as you did it, and the partner does it once.
+- **Fixed: pulling away, the partner steered on into any turn it was in** instead of for the line.
+- More than 5 m wide of its line the partner comes off the gas and slows down. When it is lost, the game's driver brings it back at 22 mph at most.
+- Laps from before this version still load, but keep their wrong start: record a new one. The log says so.
+- Not tried in the game yet.
+
+## 0.44.3 – the partner drives in your gear
+
+- **Fixed: the partner's car shifted by itself in the middle of a slide.** A route now also records your gear and clutch, and the partner's
+  car is held in that gear, the way manual does it in your own car, and gets your clutch. Pulling away it still shifts by itself. Routes
+  from before this version know no gears: record a new one.
+- Where you slide past 45 degrees the partner goes only half as far beyond that, so the drift lasts.
+- After losing the car it takes over again where the route is calm for a bit, or after 2.5 seconds back on the line.
+- **New: `partner-data.csv`** beside the log: your car while you record and the partner's while it drives, twenty times a second (speeds,
+  angles, pedals, gears, the tyres' loads and forces). Rewritten at every start, 8 MB at most. It only reads.
+- The log says how long the partner was in your gear, and what it was doing when it lost the car.
+- Not tried in the game yet.
+
+## 0.44.2 – the partner catches its slides
+
+- **Fixed: the partner kept spinning.** Where you hold the front wheels nearly straight in a deep slide, it did the same but could only
+  correct them by about 8 degrees, too little to catch the car. Now it can countersteer all the way from there.
+- **The partner gets the tyres you recorded on.** A route now knows whether you were on drift tyres. The menu's switch only counts for
+  routes recorded before this version.
 - **Changed: the Slow motion button** switches on with one press and off with the next, so there is nothing to hold while you drive.
   Getting out of the car ends it too.
+- The log no longer says "the WRONG way round" about a driver who hardly countersteers, and says per checkpoint how far the partner's
+  front wheels were corrected.
+- Not tried in the game yet.
 
-## 0.44.0, 0.44.1 – cameras
+## 0.44.1 – left is left, and first person on the camera button
+
+- **Fixed: the partner did not drive like the recording.** The mod did steer the partner's car, but read its front wheels with left and
+  right swapped, took that for a no and left the driving to the game. The recorded front wheels were swapped the same way. A route
+  recorded with 0.42.0 to 0.44.0 is put right when it is loaded: no need to record it again.
+- Which side the game counts as left is now measured on your own car, and the log says it. While the mod drives the partner it also
+  checks once that the car turns the way it is steered; if not, the game's driver takes over instead of steering the wrong way.
+- The log also says once per run what the partner's foot brake did, as it does for the handbrake.
+- **Fixed: the Change camera button left first person out** when you drove from outside. The mod only knew the view while first person was
+  already on. If it still has to leave it out, the log says why.
+- Not tried in the game yet.
+
+## 0.44.0 – cameras
 
 - **New: Drift camera** (Drift & handbrake page, off until picked). The outside camera looks where the car is really going, and a
   little into the corner, instead of where the nose points. Drift camera angle sets how much of the slide it turns with. It goes back
   behind the car in reverse, at walking pace and in a spin. The mouse has the camera first, until it rests for 1.5 seconds.
+- **New: Moving first person** (same page, off until switched on). The driver's head turns into corners and slides, leans with the turn
+  and moves a little under braking and gas. It rests while you look around, look back or aim. The number is how strong it is.
 - **New: Change camera button** (Controls page). Normal, drift camera, first person, and round again. jaxe's own V key keeps working.
-  First person that you went into with the button ends when you get out of the car. If it has to leave first person out, the log says why.
-- The drift camera writes five numbers into the game's camera each frame. Switched off, it writes nothing.
+  First person that you went into with the button ends when you get out of the car.
+- The drift camera writes five numbers into the game's camera each frame. The moving first person writes the camera's direction and
+  place. Switched off, neither writes anything.
 - The log says every 30 seconds whether the game takes the drift camera's direction, and which view the game is in.
-- The idea is from WheelFFB (gorys4121); where the game finishes its first person camera is from fp-drivecam (reqlay). The code is our own.
+- The ideas are from WheelFFB (gorys4121) and fp-drivecam (reqlay); the code is our own.
+- Not tried in the game yet.
 
 ## 0.43.0 – the driver's hands on the wheel
 
@@ -223,11 +367,25 @@ Everything of 0.47.0 is in it. Nothing new in the menu, and every setting that i
   changes them, and the log says how far off it was.
 - Known: a long sleeve may not follow the arm all the way. The hands do not let go and grab again (hand over hand).
 - How the game poses a person was found by VISE, gta6-vr (vilaherba-design) and VIper; the code is our own.
+- Not tried in the game yet.
 
-## 0.42.0 – steering at the last step built in
+## 0.42.0 – the partner drives like your recording
 
-- **Steering at the last step is built in.** The switch is gone; it is part of Raw steering now.
+- **The partner copies how you drove.** Recording a route now also keeps your steering, gas, brake, handbrake and the angle of the
+  car, every 2 m. The mod drives the partner's car with that and corrects it all the time, so it should slide where you slid.
+- **A lap is driven freely**: up to 3 m off your line and a little different every time. A route from one place to another is
+  driven close to the line.
+- Before each run it checks, with a short turn of the front wheels during the count of four, whether its steering reaches that car. If
+  not, it tries once more while rolling, and else the game's own driver follows the line as before. The log says which.
+- When it spins or slides 12 m off, the game's driver brings it back to the line, and the mod takes over again.
+- A route recorded before this version still works, but only for the line and the speed. Record it again.
+- **Fixed: the partner crept round at 14 mph.** It was sent to a point too close ahead and slowed down for it.
+- **Fixed: the partner's car appeared far away.** The copy is now made 10 m in front of your car, and the screen says where it is and
+  how far, again when it is put on the start line.
 - **Fixed: a Sultan was scored as rear drive** when its wheels were read just after getting in.
+- **Steering at the last step is built in.** The switch is gone; it is part of Raw steering now.
+- Partner speed only counts between 85 and 110% while it drives like your recording.
+- Not tried in the game yet. In a simulated car (not the game's physics) it got through every one of 75 tries.
 
 ## 0.41.0 – gradual clutch
 
@@ -240,6 +398,7 @@ Everything of 0.47.0 is in it. Nothing new in the menu, and every setting that i
 - It uses the game's own state for a slipping clutch and gives the game's own values back before every gearbox update.
 - The log has one line for every release: how long the bite took, and what the revs and the speed did.
 - The idea is from gta6-wheel (kipavy) and WheelFFB (gorys4121); the code is our own.
+- Not tried in the game yet.
 
 ## 0.40.0 – the steering wheel inside the car
 
@@ -249,6 +408,7 @@ Everything of 0.47.0 is in it. Nothing new in the menu, and every setting that i
 - It stands aside while the game drives the car itself, while a controller drives, and where another mod already turns that wheel.
 - The log says whether it works in the car you are in, with the game's angle and yours.
 - Where the game turns that wheel was found by kipavy for gta6-wheel; the code is our own.
+- Not tried in the game yet.
 
 ## 0.39.0 – force safety
 
@@ -273,14 +433,36 @@ Everything of 0.47.0 is in it. Nothing new in the menu, and every setting that i
   would have been.
 - Found by kipavy for gta6-wheel; the code is our own.
 
-## 0.37.0 – drift score
+## 0.37.1 – the partner's own driver, in a copy of your car
+
+- **Copy of your car** (on; a switch on the Score & partner page). The partner gets the car you drive, or drove last: same model,
+  paint, parts and dirt, and the engine power this mod adds. Power from a trainer is not copied. Switched off, it takes a car
+  that stands there, as in 0.37.0.
+- **Its own driver.** The mod has the game make one, a character the game's files call a racer, so nobody has to walk nearby any
+  more. If the game will not make one, someone from the street is taken as before, and the log says why.
+- **Let the partner go** removes the driver and then the copy. A car someone sits in is never deleted, it is left to the game.
+- Partner drives can be pressed while the partner is still on its way; it goes once it is there.
+- A wrong value in these game calls crashes the game. The mod reads what they need from the game each time and does not call when
+  any of it is not as expected. The log's last line before such a call starts with "making a car" or "making a person".
+- Not tried in the game yet.
+
+## 0.37.0 – drift score and a first tandem partner
 
 Made from 0.33.0. The clutch kick, boost and anti-lag of 0.34.0 to 0.36.0 are not in it.
 
+- **New page: Score & partner.** Everything on it is in the menu; no wheel buttons.
 - **Drift score** (on; a switch turns it off). Points for angle and speed while the rear tyres slide, shown at the top of the
   screen while you drift. Balanced for rear and all-wheel drive: full angle points at 40 degrees with rear drive, 38 in the '90
   Elegy, 34 in the Sultan, by how much of the drive goes to the front. Changing direction keeps a run going for 1.2 seconds; a
   spin or a crash loses it. The log has every run with and without the balance.
+- **Record a route** by driving it once. Back at the start makes it a lap. Kept for the next time you play.
+- **A tandem partner.** Takes the car you got out of last, or the nearest one, puts someone who walks nearby at the wheel, and
+  sends it round your route, checkpoint by checkpoint, at the speed you drove (50 to 130%), on normal or drift tyres. It waits
+  if you fall far behind and is put back when it gets stuck. It drives with the game's own driver, which is not expected to
+  drift on purpose: this version is to see what it does.
+- Once for each partner the mod pulls its handbrake for half a second and steers it for 0.4 s on a straight, and the log says whether
+  that reaches the car. The next step, the mod drifting it, depends on that.
+- Not tried in the game yet.
 
 ## 0.33.0 – front drive, line lock and two-step taken out
 
@@ -311,6 +493,7 @@ Made from 0.33.0. The clutch kick, boost and anti-lag of 0.34.0 to 0.36.0 are no
 - **Handbrake by pull** (off by default): the handbrake brakes by how far you pull it.
 - **Line lock, Two-step and Slow motion** (off by default): buttons that work while held. Set them on the Controls page.
 - Backfires are not in: no name for the game's own backfire effect was found, and the mod does not guess one.
+- None of this has been tried in the game yet.
 
 ## 0.30.1 – rain stays on jaxe
 
@@ -327,7 +510,7 @@ Made from 0.33.0. The clutch kick, boost and anti-lag of 0.34.0 to 0.36.0 are no
 - Drawn with plain DirectX 12 in jaxe's FSR step, so it is not tied to NVIDIA. It needs FSR as the upscaler in the launcher.
 - Nothing is drawn, and FSR's call is passed on untouched, while it is off or 14 seconds after the last smoke.
 - The log says when it connects, the first picture with smoke, what it costs the graphics card, and why it is not drawn.
-- The game's own tyre smoke is still there too, other cars do not push
+- Not tried in the game or on a real graphics card yet. The game's own tyre smoke is still there too, other cars do not push
   the smoke, and FSR is not told how the smoke moves, so it may smear a little.
 
 ## 0.29.2 – rain works on this game

@@ -390,6 +390,13 @@ pub fn current_model() -> u32 {
 /// two), 3 something without wheels (a boat, or anything the car map finds no wheels on).
 static KIND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
+/// How many wheels it has (0: not known).
+static WHEELS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn wheel_count() -> u8 {
+    WHEELS.load(Relaxed)
+}
+
 pub fn vehicle_kind() -> u8 {
     KIND.load(Relaxed)
 }
@@ -1021,6 +1028,7 @@ impl Probe {
             let found = wheels(ent);
             let kind = kind_of_wheels(found.as_ref().map_or(0, |w| w.len()));
             KIND.store(kind, Relaxed);
+            WHEELS.store(found.as_ref().map_or(0, |w| w.len() as u8), Relaxed);
             log::line(format!("vehicle: {}", ["?", "car", "bike", "no wheels (boat or other)"][kind as usize]));
             match found {
                 Ok(w) => log::line(format!(
@@ -1102,8 +1110,8 @@ impl Probe {
                 for (cell, v) in FRONT_LOADS.iter().zip(front_loads(&w, current_mass()).unwrap_or([f32::NAN; 3])) {
                     cell.store(v.to_bits(), Relaxed);
                 }
-                // the game's tyre curve
-                for x in w.iter().take(2) {
+                // the game's tyre curve; not from tyres that lost grip to heat
+                for x in w.iter().take(2).filter(|_| !super::tyre_heat::fronts_weakened()) {
                     if on_the_curve(x) {
                         if let Some(p) = self.grip.add(x.side_slip.clamp(-10.0, 10.0).atan(), x.fy.abs() / x.load) {
                             TYRE_PEAK.store(p.to_bits(), Relaxed);

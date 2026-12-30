@@ -4,7 +4,7 @@
 //! click-through window of our own kept over the game's window, painted 20 times a second with plain GDI into an
 //! off-screen bitmap (no flicker). The new dashboards (`crate::dash`) have a window of their own with real see-through
 //! edges and glow, 30 times a second. Everything sits on solid rounded panels, scaled with the game window's height
-//! (1080p is 1:1). It only shows while the game window is in front. F2 (`key_overlay`) hides the gauge.
+//! (1080p is 1:1). It only shows while the game window is in front. "Show the gauge" in the menu hides the gauge.
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
@@ -13,7 +13,7 @@ use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, REC
 use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateDIBSection, DIB_RGB_COLORS,
     BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePolygonRgn, CreateRoundRectRgn, CreateSolidBrush,
-    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, FillRgn, GetDC, GetTextExtentPoint32W, InvalidateRect, ReleaseDC,
+    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, FillRgn, GetDC, GetTextExtentPoint32W, InvalidateRect, ReleaseDC, ScreenToClient,
     SelectObject, SetBkMode, SetTextColor, DT_CENTER, DT_CALCRECT, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
     DT_WORDBREAK, HDC, HFONT, PAINTSTRUCT, SRCCOPY,
 };
@@ -21,15 +21,16 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetWindowLongPtrW, LoadCursorW, SetCursor, SetWindowLongPtrW, GWL_EXSTYLE, IDC_ARROW, MA_NOACTIVATE,
+    CreateWindowExW, DefWindowProcW, GetWindowLongPtrW, LoadCursorW, SetCursor, SetWindowLongPtrW, GWL_EXSTYLE, GetCursorPos, GetWindowRect, IDC_ARROW, IDC_SIZEALL, MA_NOACTIVATE,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SETCURSOR, DispatchMessageW, EnumWindows, GetClientRect, GetForegroundWindow, GetMessageW,
     GetWindowThreadProcessId, IsWindowVisible, RegisterClassW, SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow,
     TranslateMessage, HWND_TOPMOST, LWA_ALPHA, LWA_COLORKEY, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, UpdateLayeredWindow, WM_ERASEBKGND, WM_PAINT,
     WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use super::{gearbox, tick};
+use super::{gearbox, log, tick, tyre_heat as heat};
 use crate::dash;
+use crate::gauge_place;
 use crate::theme::{rgb, Theme, THEMES};
 use crate::tune::View;
 
@@ -45,6 +46,8 @@ static OUR: AtomicIsize = AtomicIsize::new(0);
 static BANNER: AtomicIsize = AtomicIsize::new(0);
 /// The new dashboards' window.
 static DASH: AtomicIsize = AtomicIsize::new(0);
+/// The plain gauges' window.
+static GAUGE: AtomicIsize = AtomicIsize::new(0);
 /// When the game (any window of this process) was last in front (ms): the overlay hides only after a moment
 /// without it, so a focus blip does not make it flicker.
 static FRONT_SEEN: AtomicU64 = AtomicU64::new(0);
@@ -52,13 +55,19 @@ static GAME: AtomicIsize = AtomicIsize::new(0);
 /// The scale the window was last laid out at (f32 bits), so painting matches placing.
 static SCALE: AtomicU32 = AtomicU32::new(0x3F80_0000);
 /// The scale each window was last laid out at (the gauge has its own size setting); `SCALE` is set from the right
-/// one before a window is placed or painted (both windows run on the overlay's one thread).
+/// one before a window is placed or painted (all windows run on the overlay's one thread).
 static SCALE_BANNER: AtomicU32 = AtomicU32::new(0x3F80_0000);
 static SCALE_MAIN: AtomicU32 = AtomicU32::new(0x3F80_0000);
+static SCALE_GAUGE: AtomicU32 = AtomicU32::new(0x3F80_0000);
 /// Where the gauge sits (0 bottom right, 1 bottom centre, 2 bottom left, 3 top right, 4 top left) and its size
 /// (percent).
 pub static GAUGE_POS: AtomicU32 = AtomicU32::new(0);
 pub static GAUGE_SIZE: AtomicU32 = AtomicU32::new(100);
+/// Anywhere: how far across and down, tenths of a percent, and the grid the mouse pulls it along (`gauge_place`).
+pub static GAUGE_AT: [AtomicU32; 2] = [AtomicU32::new(980), AtomicU32::new(970)];
+pub static GAUGE_GRID: AtomicU32 = AtomicU32::new(0);
+/// The gauge being pulled with the mouse: where on it the button went down.
+static PULLED: Mutex<Option<[i32; 2]>> = Mutex::new(None);
 /// The gauge's style, in the order of `tune::GAUGE_STYLES`: the plain ones, then the dashboards from `dash::FIRST`.
 pub static GAUGE_STYLE: AtomicU32 = AtomicU32::new(0);
 pub static DASH_COLOURS: AtomicU32 = AtomicU32::new(0);
@@ -157,6 +166,33 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// What a plain gauge shows: the drive, or outside a car a made-up one while you choose it in the menu.
+fn shown_gauge() -> Option<Gauge> {
+    gauge().or_else(|| {
+        if !SHOW_GAUGE.load(Relaxed) || !choosing() {
+            return None;
+        }
+        let secs = (tick::now_ms() % 3_600_000) as f32 / 1000.0;
+        let d = dash::Data::demo(secs);
+        let kmh = KMH.load(Relaxed);
+        Some(Gauge {
+            gear: d.gear,
+            manual: d.manual,
+            clutch: d.clutch,
+            known: true,
+            rpm: d.rpm,
+            revs: d.revs,
+            refused: false,
+            speed: d.mps * if kmh { 3.6 } else { 2.237 },
+            unit: if kmh { "km/h" } else { "mph" },
+            pad: false,
+            tyres: d.tyres,
+            heat: heat::ENABLED.load(Relaxed).then(|| dash::demo_heat(secs)),
+            bulletproof: false,
+        })
+    })
+}
+
 /// What the gauge shows now (None: nothing to show).
 #[derive(Clone, Debug, PartialEq)]
 struct Gauge {
@@ -170,6 +206,9 @@ struct Gauge {
     speed: f32,
     unit: &'static str,
     pad: bool,
+    tyres: [crate::extras::Tyre; 4],
+    heat: Option<[crate::tyre_heat::Tyre; 4]>,
+    bulletproof: bool,
 }
 
 fn gauge() -> Option<Gauge> {
@@ -199,6 +238,9 @@ fn gauge() -> Option<Gauge> {
         speed: if kmh { speed * 3.6 } else { speed * 2.237 },
         unit: if kmh { "km/h" } else { "mph" },
         pad: WHEEL.load(Relaxed) && !tick::DIRECT_ACTIVE.load(Relaxed),
+        tyres: super::carfx::tyres(),
+        heat: heat::tyres(),
+        bulletproof: heat::bulletproof(),
     })
 }
 
@@ -322,7 +364,7 @@ fn banner_lines(g: Option<&Gauge>) -> Vec<(String, bool, bool)> {
         Some(m) => out.push((m, false, false)),
         None => {
             if pad_reminder {
-                out.push(("pad steering - F7 for the wheel".to_string(), false, true));
+                out.push(("pad steering - Direct inputs in the menu for the wheel".to_string(), false, true));
             }
         }
     }
@@ -380,21 +422,67 @@ unsafe fn hide(hwnd: HWND) {
 
 /// Where a gauge this big sits in the game's window (`s` the scale).
 fn gauge_corner(r: &RECT, w: i32, h: i32, s: f32) -> POINT {
-    let m = (28.0 * s) as i32;
-    let pos = GAUGE_POS.load(Relaxed);
-    let x = match pos {
-        1 => (r.right - w) / 2,
-        2 | 4 => m,
-        _ => r.right - w - m,
-    };
+    let share = [0, 1].map(|i: usize| GAUGE_AT[i].load(Relaxed));
     // at the top, below the banner's place
-    POINT { x, y: if pos >= 3 { (160.0 * s) as i32 } else { r.bottom - h - m } }
+    let [x, y] = gauge_place::corner(GAUGE_POS.load(Relaxed), share, [r.right, r.bottom], [w, h], [28.0, 160.0].map(|v| (v * s) as i32));
+    POINT { x, y }
+}
+
+/// The menu is open on the page with the gauge's settings: the gauge shows, and the mouse can pull it.
+fn choosing() -> bool {
+    MENU.lock().is_ok_and(|m| m.as_ref().is_some_and(|m| m.page == crate::tune::DISPLAY_PAGE))
+}
+
+fn is_gauge(hwnd: HWND) -> bool {
+    let h = hwnd as isize;
+    h != 0 && (h == GAUGE.load(Relaxed) || h == DASH.load(Relaxed))
+}
+
+/// Only a window the mouse has business with takes it; the others let it through to the game.
+unsafe fn take_mouse(hwnd: HWND, takes: bool) {
+    // SAFETY: our window.
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let want = if takes { ex & !(WS_EX_TRANSPARENT as isize) } else { ex | WS_EX_TRANSPARENT as isize };
+        if want != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
+        }
+    }
+}
+
+/// The mouse moved with the button down on the gauge: it follows at once, and the setting with it.
+unsafe fn pull(hwnd: HWND) {
+    let Some(grab) = PULLED.lock().ok().and_then(|p| *p) else { return };
+    let game = GAME.load(Relaxed) as HWND;
+    if game.is_null() || !choosing() {
+        return;
+    }
+    // SAFETY: plain window calls on our window and the game's.
+    unsafe {
+        let (mut r, mut own, mut at): (RECT, RECT, POINT) = (std::mem::zeroed(), std::mem::zeroed(), std::mem::zeroed());
+        GetClientRect(game, &mut r);
+        GetWindowRect(hwnd, &mut own);
+        if GetCursorPos(&mut at) == 0 || ScreenToClient(game, &mut at) == 0 {
+            return;
+        }
+        // a click alone does not take it off its fixed place
+        let mut from = POINT { x: own.left, y: own.top };
+        ScreenToClient(game, &mut from);
+        if GAUGE_POS.load(Relaxed) != gauge_place::ANYWHERE && (at.x - grab[0] - from.x).abs().max((at.y - grab[1] - from.y).abs()) < 5 {
+            return;
+        }
+        let share = gauge_place::pulled([at.x - grab[0], at.y - grab[1]], [r.right, r.bottom], [own.right - own.left, own.bottom - own.top], GAUGE_GRID.load(Relaxed));
+        let was = [0, 1].map(|i: usize| GAUGE_AT[i].swap(share[i], Relaxed));
+        if GAUGE_POS.swap(gauge_place::ANYWHERE, Relaxed) != gauge_place::ANYWHERE || was != share {
+            push_click(Click::Gauge(share));
+        }
+    }
 }
 
 unsafe fn place(hwnd: HWND) {
     let game = GAME.load(Relaxed) as HWND;
     let menu = menu_view();
-    let g = gauge();
+    let g = shown_gauge();
     // SAFETY: plain window calls.
     unsafe {
         if game.is_null() || !front() {
@@ -405,10 +493,11 @@ unsafe fn place(hwnd: HWND) {
         GetClientRect(game, &mut r);
         let s = ((r.bottom - r.top) as f32 / 1080.0).clamp(0.7, 2.5);
         let is_banner = hwnd as isize == BANNER.load(Relaxed);
-        // the gauge alone (no menu) has its own size
-        let s = if !is_banner && menu.is_none() { s * (GAUGE_SIZE.load(Relaxed).clamp(50, 200) as f32 / 100.0) } else { s };
+        let is_plain = hwnd as isize == GAUGE.load(Relaxed);
+        // the gauge has its own size
+        let s = if is_plain { s * (GAUGE_SIZE.load(Relaxed).clamp(50, 200) as f32 / 100.0) } else { s };
         SCALE.store(s.to_bits(), Relaxed);
-        (if is_banner { &SCALE_BANNER } else { &SCALE_MAIN }).store(s.to_bits(), Relaxed);
+        (if is_banner { &SCALE_BANNER } else if is_plain { &SCALE_GAUGE } else { &SCALE_MAIN }).store(s.to_bits(), Relaxed);
         let (w, h, mut corner) = if is_banner {
             let lines = banner_lines(g.as_ref());
             if lines.is_empty() {
@@ -424,35 +513,34 @@ unsafe fn place(hwnd: HWND) {
             let w = widest + sc(BANNER_PAD) * 2 + sc(14);
             let h = heights.iter().sum::<i32>() + sc(BANNER_PAD) * 2 + sc(8) * (heights.len() as i32 - 1);
             (w, h, POINT { x: (r.right - w) / 2, y: sc(48) })
-        } else {
-            if menu.is_none() && (g.is_none() || is_dash()) {
+        } else if is_plain {
+            // under the menu only where you choose it
+            if g.is_none() || is_dash() || (menu.is_some() && !choosing()) {
                 hide(hwnd);
                 return;
             }
-            match &menu {
-                Some(v) => {
-                    let h = sc(menu_height(v.rows.len()));
-                    (sc(MW), h, POINT { x: sc(40), y: ((r.bottom - h) / 2).max(sc(10)) })
-                }
-                None => {
-                    let (dw, dh) = gauge_dims();
-                    let (gw, gh) = (sc(dw), sc(dh));
-                    (gw, gh, gauge_corner(&r, gw, gh, s))
-                }
-            }
+            let (dw, dh) = gauge_dims();
+            let (gw, gh) = (sc(dw), sc(dh));
+            (gw, gh, gauge_corner(&r, gw, gh, s))
+        } else {
+            let Some(v) = &menu else {
+                hide(hwnd);
+                return;
+            };
+            let h = sc(menu_height(v.rows.len()));
+            (sc(MW), h, POINT { x: sc(40), y: ((r.bottom - h) / 2).max(sc(10)) })
         };
         ClientToScreen(game, &mut corner);
         // Every time: topmost, shown, in place. A flag of our own could go stale when the game or Windows hides us
         // (alt-tab, a fullscreen switch), which left the gauge gone until something else changed.
-        // The menu takes clicks; the gauge and banner let them through to the game.
+        // The menu takes clicks, and the gauge while you place it; the banner lets them through to the game.
         if !is_banner {
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let want = if menu.is_some() { ex & !(WS_EX_TRANSPARENT as isize) } else { ex | WS_EX_TRANSPARENT as isize };
-            if want != ex {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
-            }
+            take_mouse(hwnd, !is_plain || choosing());
         }
-        SetWindowPos(hwnd, HWND_TOPMOST, corner.x, corner.y, w.max(1), h.max(1), SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        // The gauge you are placing stays in front of the menu.
+        let front = (if is_dash() { &DASH } else { &GAUGE }).load(Relaxed) as HWND;
+        let after = if !is_banner && !is_plain && choosing() && IsWindowVisible(front) != 0 { front } else { HWND_TOPMOST };
+        SetWindowPos(hwnd, after, corner.x, corner.y, w.max(1), h.max(1), SWP_NOACTIVATE | SWP_SHOWWINDOW);
         InvalidateRect(hwnd, std::ptr::null(), 0);
     }
 }
@@ -484,6 +572,7 @@ unsafe fn paint_gauge(dc: HDC, top: i32, w: i32, g: &Gauge) {
             let rpm = format!("{} rpm", group(g.rpm));
             draw(dc, &rpm, r(120, 80, GW - 16, 104), sc(19), 600, if g.refused { th().warn } else { th().text }, ONE | DT_RIGHT);
         }
+        plain_tyres(dc, left, top, g, 126, 14, (124, 84));
         // rev lights
         if g.known {
             let n = 18;
@@ -507,6 +596,45 @@ unsafe fn paint_gauge(dc: HDC, top: i32, w: i32, g: &Gauge) {
                 round(dc, rect(left + sc(a as i32), top + sc(108), left + sc((a + seg) as i32) - sc(2).max(1), top + sc(116)), sc(2), color);
             }
         }
+    }
+}
+
+/// The four tyres of a plain gauge, 26 by 50 at `x`, `y` (unscaled): grey, amber, red; a flat one is short. Only while they
+/// heat up, are flat, or cannot burst: those have an edge of their own, and the word for it in `word`.
+unsafe fn plain_tyres(dc: HDC, left: i32, top: i32, g: &Gauge, x: i32, y: i32, word: (i32, i32)) {
+    let flat = g.tyres.iter().any(|t| *t != crate::extras::Tyre::Good);
+    if g.heat.is_none() && !g.bulletproof && !flat {
+        return;
+    }
+    let blink = tick::now_ms() % 700 < 350;
+    for i in 0..4usize {
+        let (tx, ty) = (x + (i as i32 % 2) * 16, y + (i as i32 / 2) * 27);
+        let at = |l: i32, t: i32, r: i32, b: i32| rect(left + sc(tx + l), top + sc(ty + t), left + sc(tx + r), top + sc(ty + b));
+        let t = g.heat.map_or_else(Default::default, |h| h[i]);
+        let w = dash::warmth(t.heat) * 2.0;
+        let warm = rgb(255, 184, 51); // dash::WARM
+        let colour = if w < 1.0 { mix(th().dim, warm, w) } else { mix(warm, th().warn, w - 1.0) };
+        let dim = |c: COLORREF| if blink { mix(c, th().panel, 0.6) } else { c };
+        // SAFETY: a valid device context.
+        unsafe {
+            if g.bulletproof {
+                round(dc, at(-2, -2, 12, 25), sc(4), th().text);
+                round(dc, at(-1, -1, 11, 24), sc(4), th().panel);
+            }
+            match g.tyres[i] {
+                crate::extras::Tyre::Good => round(dc, at(0, 0, 10, 23), sc(4), if t.pressure > dash::SOON { dim(colour) } else { colour }),
+                crate::extras::Tyre::Flat => round(dc, at(-1, 9, 11, 23), sc(4), dim(th().warn)),
+                crate::extras::Tyre::Rim => {
+                    round(dc, at(1, 4, 9, 20), sc(3), dim(th().warn));
+                    round(dc, at(3, 7, 7, 17), sc(2), th().panel);
+                }
+            }
+        }
+    }
+    if g.bulletproof {
+        let r = rect(left + sc(word.0), top + sc(word.1), left + sc(word.0 + 110), top + sc(word.1 + 16));
+        // SAFETY: as above.
+        unsafe { draw(dc, "BULLETPROOF", r, sc(11), 700, th().text, ONE | DT_LEFT) };
     }
 }
 
@@ -555,6 +683,7 @@ unsafe fn paint_compact(dc: HDC, top: i32, w: i32, g: &Gauge) {
         draw(dc, &g.gear, r(10, 6, 82, 76), sc(52), 800, gear_colour(g), ONE | DT_CENTER);
         draw(dc, &format!("{:.0}", g.speed), r(88, 4, gw - 12, 58), sc(46), 700, th().text, ONE | DT_RIGHT);
         draw(dc, g.unit, r(88, 54, gw - 12, 72), sc(14), 600, th().dim, ONE | DT_RIGHT);
+        plain_tyres(dc, left, top, g, 94, 10, (90, 64));
         rev_lights(dc, left, top, g, 10, gw - 10, 84, 6, 14);
     }
 }
@@ -569,7 +698,8 @@ unsafe fn paint_speed(dc: HDC, top: i32, w: i32, g: &Gauge) {
         round(dc, r(0, 0, gw, gh), sc(14), th().panel);
         sunset(dc, r(14, 0, gw - 14, 3));
         draw(dc, &format!("{:.0}", g.speed), r(8, 4, gw - 8, 70), sc(60), 800, th().text, ONE | DT_CENTER);
-        draw(dc, g.unit, r(8, 68, gw - 8, 88), sc(15), 600, th().dim, ONE | DT_CENTER);
+        plain_tyres(dc, left, top, g, 9, 12, (10, 72));
+        draw(dc, g.unit, r(8, 68, gw - 12, 88), sc(15), 600, th().dim, ONE | if g.bulletproof { DT_RIGHT } else { DT_CENTER });
     }
 }
 
@@ -582,7 +712,10 @@ unsafe fn paint_strip(dc: HDC, top: i32, w: i32, g: &Gauge) {
     unsafe {
         round(dc, r(0, 0, gw, gh), sc(12), th().panel);
         draw(dc, &g.gear, r(8, 2, 56, 54), sc(40), 800, gear_colour(g), ONE | DT_CENTER);
-        rev_lights(dc, left, top, g, 62, gw - 98, 22, 12, 20);
+        // the tyres take the start of the rev lights
+        let tyres = g.heat.is_some() || g.bulletproof || g.tyres.iter().any(|t| *t != crate::extras::Tyre::Good);
+        plain_tyres(dc, left, top, g, 62, 3, (100, 37));
+        rev_lights(dc, left, top, g, if tyres { 98 } else { 62 }, gw - 98, 22, 12, 20);
         draw(dc, &format!("{:.0}", g.speed), r(gw - 94, 2, gw - 10, 40), sc(30), 700, th().text, ONE | DT_RIGHT);
         draw(dc, g.unit, r(gw - 94, 36, gw - 10, 52), sc(12), 600, th().dim, ONE | DT_RIGHT);
     }
@@ -651,6 +784,8 @@ pub enum Click {
     /// The Skip and Stop buttons while something is being set up.
     Skip,
     Stop,
+    /// The gauge pulled there (`gauge_place`'s shares).
+    Gauge([u32; 2]),
 }
 
 #[derive(Clone, Copy)]
@@ -1019,8 +1154,7 @@ unsafe fn paint_board_foot(dc: HDC, area: RECT, b: &crate::board::Board, help: &
 fn dash_data(secs: f32) -> Option<dash::Data> {
     use super::carfx::{self, state};
     let Some(g) = gauge() else {
-        let choosing = SHOW_GAUGE.load(Relaxed) && menu_view().is_some_and(|m| m.page == crate::tune::DISPLAY_PAGE);
-        return choosing.then(|| dash::Data::demo(secs));
+        return (SHOW_GAUGE.load(Relaxed) && choosing()).then(|| dash::Data { heat: heat::ENABLED.load(Relaxed).then(|| dash::demo_heat(secs)), ..dash::Data::demo(secs) });
     };
     let f = |i: usize| f32::from_bits(tick::TELEM[i].load(Relaxed));
     let c = |i: usize| f32::from_bits(tick::CTRL[i].load(Relaxed));
@@ -1061,6 +1195,8 @@ fn dash_data(secs: f32) -> Option<dash::Data> {
         g: (-f(0) * f(3) / 9.81, forward),
         tyres: carfx::tyres(),
         slip,
+        heat: heat::tyres(),
+        bulletproof: heat::bulletproof(),
         engine: carfx::engine(),
         fuel: carfx::fuel(),
         left: is(state::LEFT),
@@ -1113,6 +1249,7 @@ unsafe fn show_dash(hwnd: HWND, dash: &mut dash::Dash) {
         }
         DeleteDC(dc);
         ReleaseDC(std::ptr::null_mut(), screen);
+        take_mouse(hwnd, choosing());
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     }
 }
@@ -1129,7 +1266,8 @@ unsafe fn paint(hwnd: HWND) {
         let mut r: RECT = std::mem::zeroed();
         GetClientRect(hwnd, &mut r);
         let (w, h) = (r.right.max(1), r.bottom.max(1));
-        SCALE.store((if hwnd as isize == BANNER.load(Relaxed) { &SCALE_BANNER } else { &SCALE_MAIN }).load(Relaxed), Relaxed);
+        let is_plain = hwnd as isize == GAUGE.load(Relaxed);
+        SCALE.store((if hwnd as isize == BANNER.load(Relaxed) { &SCALE_BANNER } else if is_plain { &SCALE_GAUGE } else { &SCALE_MAIN }).load(Relaxed), Relaxed);
         let dc = CreateCompatibleDC(screen);
         let bmp = CreateCompatibleBitmap(screen, w, h);
         let old = SelectObject(dc, bmp as _);
@@ -1137,10 +1275,12 @@ unsafe fn paint(hwnd: HWND) {
         fill(dc, rect(0, 0, w, h), KEY);
         if hwnd as isize == BANNER.load(Relaxed) {
             paint_banner(dc, w, h);
+        } else if is_plain {
+            if let Some(g) = shown_gauge() {
+                paint_gauge(dc, 0, w, &g);
+            }
         } else if let Some(v) = menu_view() {
             paint_menu(dc, w, h, &v);
-        } else if let Some(g) = gauge() {
-            paint_gauge(dc, 0, w, &g);
         }
         BitBlt(screen, 0, 0, w, h, dc, 0, 0, SRCCOPY);
         SelectObject(dc, old);
@@ -1155,7 +1295,7 @@ unsafe extern "system" fn find_game(hwnd: HWND, best: LPARAM) -> i32 {
     // SAFETY: plain window queries.
     unsafe {
         GetWindowThreadProcessId(hwnd, &mut pid);
-        if pid != GetCurrentProcessId() || hwnd as isize == OUR.load(Relaxed) || hwnd as isize == BANNER.load(Relaxed) || hwnd as isize == DASH.load(Relaxed) || IsWindowVisible(hwnd) == 0 {
+        if pid != GetCurrentProcessId() || hwnd as isize == OUR.load(Relaxed) || hwnd as isize == BANNER.load(Relaxed) || is_gauge(hwnd) || IsWindowVisible(hwnd) == 0 {
             return 1;
         }
         let mut r: RECT = std::mem::zeroed();
@@ -1186,21 +1326,31 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
         WM_SETCURSOR if menu_view().is_some() => {
             // SAFETY: a system cursor.
-            unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_ARROW)) };
+            unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), if is_gauge(hwnd) { IDC_SIZEALL } else { IDC_ARROW })) };
             1
         }
         WM_LBUTTONDOWN => {
-            mouse_at((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32, true);
+            let at = [(lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32];
+            if is_gauge(hwnd) {
+                if let Ok(mut p) = PULLED.lock() {
+                    *p = Some(at);
+                }
+            } else {
+                mouse_at(at[0], at[1], true);
+            }
             // SAFETY: our window.
             unsafe { SetCapture(hwnd) };
             0
         }
-        WM_RBUTTONDOWN => {
+        WM_RBUTTONDOWN if !is_gauge(hwnd) => {
             clear_at((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
             0
         }
         WM_MOUSEMOVE => {
-            if wp & 1 != 0 && DRAG.lock().is_ok_and(|d| d.is_some()) {
+            if wp & 1 != 0 && is_gauge(hwnd) {
+                // SAFETY: our window.
+                unsafe { pull(hwnd) };
+            } else if wp & 1 != 0 && DRAG.lock().is_ok_and(|d| d.is_some()) {
                 mouse_at((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32, false);
             }
             0
@@ -1208,6 +1358,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_LBUTTONUP => {
             if let Ok(mut d) = DRAG.lock() {
                 *d = None;
+            }
+            if PULLED.lock().is_ok_and(|mut p| p.take().is_some()) {
+                log::line(format!("gauge: pulled to {:.1}% across, {:.1}% down", GAUGE_AT[0].load(Relaxed) as f32 / 10.0, GAUGE_AT[1].load(Relaxed) as f32 / 10.0));
             }
             // SAFETY: our capture.
             unsafe { ReleaseCapture() };
@@ -1255,20 +1408,24 @@ pub fn run() {
         };
         let banner = make();
         let dash = make();
+        let plain = make();
         let hwnd = make();
-        if hwnd.is_null() || banner.is_null() || dash.is_null() {
-            super::log::line("overlay: could not create its windows");
+        if hwnd.is_null() || banner.is_null() || dash.is_null() || plain.is_null() {
+            log::line("overlay: could not create its windows");
             return;
         }
         OUR.store(hwnd as isize, Relaxed);
         BANNER.store(banner as isize, Relaxed);
         DASH.store(dash as isize, Relaxed);
+        GAUGE.store(plain as isize, Relaxed);
         // The key colour is see-through; the panels are slightly see-through too.
         SetLayeredWindowAttributes(hwnd, KEY, 236, LWA_COLORKEY | LWA_ALPHA);
+        SetLayeredWindowAttributes(plain, KEY, 236, LWA_COLORKEY | LWA_ALPHA);
         SetLayeredWindowAttributes(banner, KEY, 240, LWA_COLORKEY | LWA_ALPHA);
         SetTimer(banner, 2, 50, None);
         SetTimer(hwnd, 1, 50, None);
         SetTimer(dash, 3, 33, None);
+        SetTimer(plain, 4, 50, None);
         let mut last_find = 0u64;
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
@@ -1294,6 +1451,137 @@ mod tests {
         assert_eq!(super::group(4250), "4,250");
         assert_eq!(super::group(850), "850");
         assert_eq!(super::group(12000), "12,000");
+    }
+
+    /// What `paint` draws, into a file.
+    #[cfg(windows)]
+    fn picture(to: &std::path::Path, w: i32, h: i32, drawn: impl Fn(super::HDC)) {
+        use super::*;
+        // SAFETY: a picture of ours in memory, drawn as the window is.
+        unsafe {
+            let dc = CreateCompatibleDC(std::ptr::null_mut());
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            (info.bmiHeader.biWidth, info.bmiHeader.biHeight) = (w, -h);
+            (info.bmiHeader.biPlanes, info.bmiHeader.biBitCount) = (1, 32);
+            let mut px: *mut core::ffi::c_void = std::ptr::null_mut();
+            let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut px, std::ptr::null_mut(), 0);
+            let old = SelectObject(dc, bmp as _);
+            SetBkMode(dc, 1);
+            drawn(dc);
+            let bytes = std::slice::from_raw_parts(px.cast::<u8>(), (w * h * 4) as usize);
+            let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+            ppm.extend(bytes.chunks_exact(4).flat_map(|b| [b[2], b[1], b[0]]));
+            std::fs::write(to, ppm).unwrap();
+            SelectObject(dc, old);
+            DeleteObject(bmp as _);
+            DeleteDC(dc);
+        }
+    }
+
+    /// Pictures of the four plain gauges, each without tyres, with warm ones, and with bulletproof ones of which one is
+    /// flat: `MENU_OUT=<folder> cargo test plain_gauge_pictures -- --ignored` (Windows or Wine).
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn plain_gauge_pictures() {
+        use super::*;
+        let out = std::path::PathBuf::from(std::env::var("MENU_OUT").unwrap());
+        SCALE.store(2f32.to_bits(), Relaxed);
+        let hot = [0.1, 0.5, 1.15, 0.8].map(|heat| crate::tyre_heat::Tyre { heat, pressure: 0.0 });
+        for style in 0..dash::FIRST {
+            GAUGE_STYLE.store(style, Relaxed);
+            for n in 0..3 {
+                let mut g = Gauge { gear: "4".into(), manual: true, clutch: false, known: true, rpm: 7250, revs: 0.8, refused: false, speed: 128.0, unit: "mph", pad: false, tyres: Default::default(), heat: (n > 0).then_some(hot), bulletproof: n == 2 };
+                if n == 2 {
+                    g.tyres[1] = crate::extras::Tyre::Flat;
+                }
+                let (w, h) = gauge_dims();
+                picture(&out.join(format!("gauge-{style}-{n}.ppm")), sc(w), sc(h), |dc| unsafe { paint_gauge(dc, 0, sc(w), &g) });
+            }
+        }
+    }
+
+    /// The overlay's real windows over a stand-in for the game's: the plain gauge shows on the Display page, the mouse pulls
+    /// it, and with the menu closed it lets the mouse through again. Needs a desktop (Windows, or Wine with a display):
+    /// `cargo test the_mouse_pulls -- --ignored`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn the_mouse_pulls_the_gauge_where_it_should_go() {
+        use super::*;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{PeekMessageW, SendMessageW, SetCursorPos, SetForegroundWindow, GetWindow, GW_HWNDNEXT, PM_REMOVE, WS_VISIBLE};
+        // SAFETY: windows of our own, on this thread and the overlay's.
+        unsafe {
+            let class = wide("STATIC");
+            let game = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_POPUP | WS_VISIBLE, 0, 0, 1600, 900, std::ptr::null_mut(), std::ptr::null_mut(), GetModuleHandleW(std::ptr::null()), std::ptr::null());
+            assert!(!game.is_null());
+            SetForegroundWindow(game);
+            GAME.store(game as isize, Relaxed);
+            std::thread::spawn(run);
+            let wait = |ms: u64| {
+                let mut msg: MSG = std::mem::zeroed();
+                for _ in 0..ms / 10 {
+                    while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        DispatchMessageW(&msg);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            };
+            let mut menu = crate::tune::Menu::default();
+            menu.toggle();
+            menu.go_page(crate::tune::DISPLAY_PAGE);
+            let mut p = crate::profile::Profile::default();
+            set_menu(Some(menu.view(&p)));
+            for (style, window) in [(0, &GAUGE), (dash::FIRST, &DASH)] {
+                (p.settings.gauge_pos, p.settings.gauge_grid) = (0, 0);
+                GAUGE_POS.store(0, Relaxed);
+                GAUGE_GRID.store(0, Relaxed);
+                GAUGE_STYLE.store(style, Relaxed);
+                wait(400);
+                let hwnd = window.load(Relaxed) as HWND;
+                let ex = |h: HWND| GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TRANSPARENT as isize != 0;
+                assert!(IsWindowVisible(hwnd) != 0 && !ex(hwnd), "style {style}: shown, and the mouse can take it");
+                // the menu is behind it
+                let (mut h, mut behind) = (hwnd, false);
+                while !h.is_null() {
+                    h = GetWindow(h, GW_HWNDNEXT);
+                    behind |= h as isize == OUR.load(Relaxed);
+                }
+                assert!(behind, "style {style}: in front of the menu");
+                let at = || {
+                    let mut r: RECT = std::mem::zeroed();
+                    GetWindowRect(hwnd, &mut r);
+                    r
+                };
+                let from = at();
+                take_clicks();
+                let mouse = |msg: u32, x: i32, y: i32| {
+                    SetCursorPos(x, y);
+                    SendMessageW(hwnd, msg, 1, 10 | 12 << 16);
+                };
+                mouse(WM_LBUTTONDOWN, from.left + 10, from.top + 12);
+                mouse(WM_MOUSEMOVE, from.left + 11, from.top + 12);
+                assert_eq!(take_clicks(), [], "a click alone leaves it at its place");
+                mouse(WM_MOUSEMOVE, 210, 112);
+                wait(200);
+                let to = at();
+                assert!((to.left - 200).abs() <= 2 && (to.top - 100).abs() <= 2, "style {style}: {} {}", to.left, to.top);
+                let Some(Click::Gauge(share)) = take_clicks().last().copied() else { panic!("no setting") };
+                assert_eq!([GAUGE_AT[0].load(Relaxed), GAUGE_AT[1].load(Relaxed)], share);
+                // past the corner, along the grid
+                GAUGE_GRID.store(3, Relaxed);
+                mouse(WM_MOUSEMOVE, 2, 3);
+                assert_eq!(take_clicks().last(), Some(&Click::Gauge([0, 0])));
+                mouse(WM_LBUTTONUP, 2, 3);
+                mouse(WM_MOUSEMOVE, 500, 500);
+                assert_eq!(take_clicks(), [], "let go");
+            }
+            // closed: the gauge is only for a car, and never in the way
+            set_menu(None);
+            wait(200);
+            assert!(IsWindowVisible(DASH.load(Relaxed) as HWND) == 0 && IsWindowVisible(OUR.load(Relaxed) as HWND) == 0);
+        }
     }
 
     /// Pictures of every menu page to look at: `MENU_OUT=<folder> cargo test menu_pictures -- --ignored` (Windows or Wine).
@@ -1325,26 +1613,7 @@ mod tests {
                 }
                 m.nav(&mut p, crate::tune::Nav::Down);
             }
-            // SAFETY: a picture of ours in memory, drawn as the window is.
-            unsafe {
-                let dc = CreateCompatibleDC(std::ptr::null_mut());
-                let mut info: BITMAPINFO = std::mem::zeroed();
-                info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-                (info.bmiHeader.biWidth, info.bmiHeader.biHeight) = (w, -h);
-                (info.bmiHeader.biPlanes, info.bmiHeader.biBitCount) = (1, 32);
-                let mut px: *mut core::ffi::c_void = std::ptr::null_mut();
-                let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut px, std::ptr::null_mut(), 0);
-                let old = SelectObject(dc, bmp as _);
-                SetBkMode(dc, 1);
-                paint_menu(dc, w, h, &long.1);
-                let bytes = std::slice::from_raw_parts(px.cast::<u8>(), (w * h * 4) as usize);
-                let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
-                ppm.extend(bytes.chunks_exact(4).flat_map(|b| [b[2], b[1], b[0]]));
-                std::fs::write(out.join(format!("{page:02}.ppm")), ppm).unwrap();
-                SelectObject(dc, old);
-                DeleteObject(bmp as _);
-                DeleteDC(dc);
-            }
+            picture(&out.join(format!("{page:02}.ppm")), w, h, |dc| unsafe { paint_menu(dc, w, h, &long.1) });
         }
     }
 }

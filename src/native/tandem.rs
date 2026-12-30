@@ -923,7 +923,7 @@ unsafe fn walker() -> Result<Ent, String> {
 }
 
 /// The parts on a car (paint, wheels, engine and all).
-unsafe fn parts_of(car: Ent) -> Option<Vec<u32>> {
+pub(super) unsafe fn parts_of(car: Ent) -> Option<Vec<u32>> {
     // SAFETY: the caller's promise; vehicle, a pointer to a cell of ours.
     let list = unsafe { script_array(car, Native::GET_MOD_ITEMS_ON_VEHICLE, &[]) }?;
     let (count, size) = crate::make::parts_layout(&image::read(list, 0x28)?)?;

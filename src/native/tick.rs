@@ -214,6 +214,8 @@ unsafe fn tick(now: u64) {
     // SAFETY: the caller's promise (a game thread).
     unsafe { super::carfx::update(if driving { veh } else { [0, 0] }, now) };
     // SAFETY: as above.
+    unsafe { super::tyre_heat::update(if driving { veh } else { [0, 0] }, now) };
+    // SAFETY: as above.
     unsafe { super::drift::update(if driving { veh } else { [0, 0] }, now) };
     unsafe { super::cabin::update(if driving { veh } else { [0, 0] }, now) };
     // SAFETY: as above.

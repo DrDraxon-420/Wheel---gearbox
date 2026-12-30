@@ -142,14 +142,14 @@ static FX: Mutex<Fx> = Mutex::new(Fx {
 });
 
 /// A native on a vehicle. `None` when it is missing in this game.
-unsafe fn on(car: [u64; 2], n: Native, extra: &[u64]) -> Option<u64> {
+pub(super) unsafe fn on(car: [u64; 2], n: Native, extra: &[u64]) -> Option<u64> {
     let mut args = [car[0], car[1], 0, 0, 0];
     let len = 2 + extra.len().min(3);
     args[2..len].copy_from_slice(&extra[..len - 2]);
     // SAFETY: the caller's promise (the game's script thread); the arguments are as listed in `natives`.
     unsafe { natives::call(n, &args[..len]) }.map(|r| r[0])
 }
-unsafe fn yes(car: [u64; 2], n: Native, extra: &[u64]) -> Option<bool> {
+pub(super) unsafe fn yes(car: [u64; 2], n: Native, extra: &[u64]) -> Option<bool> {
     // SAFETY: as above.
     unsafe { on(car, n, extra) }.map(|r| r as u8 != 0)
 }
@@ -157,7 +157,7 @@ unsafe fn exists(car: [u64; 2]) -> bool {
     // SAFETY: as above.
     car != [0, 0] && unsafe { yes(car, Native::DOES_ENTITY_EXIST, &[]) } == Some(true)
 }
-fn bits(v: f32) -> u64 {
+pub(super) fn bits(v: f32) -> u64 {
     u64::from(v.to_bits())
 }
 

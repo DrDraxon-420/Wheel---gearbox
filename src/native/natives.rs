@@ -91,6 +91,14 @@ natives! {
     IS_VEHICLE_ANY_TYRE_BURST = 0xF6EE_A69D_3C3F_C26A, 0x04A8_9CD0;
     // vehicle, tyre (0 LF, 1 RF, 4 LR, 5 RR, 6/7 a bike), completely
     IS_VEHICLE_TYRE_BURST = 0x0522_993D_5719_2214, 0x04A8_AAF0;
+    // vehicle, tyre (0, 1, 4, 5, 6/7 a bike), down to the rim, damage (others give 1000)
+    SET_VEHICLE_TYRE_BURST = 0x7EBE_F0D1_E7E8_8C8D, 0x04A9_4C70;
+    // vehicle, tyre
+    SET_VEHICLE_TYRE_FIXED = 0xE96D_F8FD_94B9_3678, 0x04A9_4CE0;
+    // vehicle; no: bulletproof
+    GET_VEHICLE_TYRES_CAN_BURST = 0x04A1_1805_2839_F2CC, 0x04A8_72B0;
+    // vehicle, slot; the part in it, 0 none
+    GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE = 0x5F92_5840_40AF_FA8B, 0x04A8_2780;
     // vehicle; 0..1 in this game, not 0..1000
     GET_VEHICLE_ENGINE_HEALTH = 0xBC4D_DF7E_6F24_0053, 0x04A8_65D0;
     // vehicle

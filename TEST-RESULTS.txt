@@ -1,13 +1,54 @@
-Wheel + Gearbox 0.44.2-public - verification (2026-12-27)
+Wheel + Gearbox 0.59.1 - verification (2026-12-27)
 
-The public version: 0.44.2 without the features that are still being tested. What is in it is the same code as in 0.44.2; the drift score's game side moved to a
-file of its own (src/native/score.rs) and its switch to the Drift & handbrake page.
+New since 0.59.0: the wheel stays open while something else drives (src/ffb.rs `rest` and `wake`, src/native/input.rs), letting go of it with fewer calls (src/native/dinput.rs), the watchdog names what the wheel's driver
+was asked (src/haptic.rs `asking`), only F5 left as a key and three menu buttons (src/tune.rs), Auto start on by default (src/profile.rs).
 
-PASS: unit tests on Linux, the Windows-only code included (cargo test --locked --lib --features wincheck): 281.
-      New in this version: settings saved by a test version load without what is not here; no menu page mentions it.
-PASS: the compiler check for normal Windows, tests and wheel-setup included, without a warning (cargo check --lib --tests --bins --target x86_64-pc-windows-msvc).
-      No DLL was built.
-PASS: the same tests as Windows code under Wine (cargo test --lib --target x86_64-pc-windows-gnu): 292.
-PASS in 0.30.0, not run again (the smoke did not change): the smoke drawn on a software graphics device, and FSR's call through a stand-in for AMD's loader (Wine).
-NOT DONE: a normal Windows build, and this version in the game. BUILD-TEST.cmd does the first.
-No report from the game yet, in any version: slow motion with one press on and the next off; force safety on a real wheel.
+PASS: all 357 tests on Linux, 463 as Windows code under Wine. 4 are new.
+PASS: the real SDL3.dll (3.2.28) with the mod's code on a stand-in DirectInput wheel under Wine (research/fake-wheel): switched off it is limp with its four effects still there, SDL goes on reading it, and it is back
+      at the same strengths; closed afterwards, SDL reads on and its own way opens at once.
+PASS: the compiler check for normal Windows, tests and wheel-setup included, without a warning (cargo check --lib --bins --tests --target x86_64-pc-windows-msvc).
+NOT DONE: a normal Windows build (no DLL was built), any real wheel, the game. The freeze itself could not be made to happen here: which call into the wheel's driver hung on Biqjunior's PC is not known.
+
+----- 0.59.0 -----
+Wheel + Gearbox 0.59.0 - verification (2026-12-27)
+
+New since 0.58.0: Auto start and the gas pedal as a starter (src/cabin_logic.rs `Starter`, src/native/cabin.rs), one more step for the Shift mode button (src/hshifter.rs), the message for a switched off Ignition button.
+
+PASS: all 353 tests on Linux, 459 as Windows code under Wine. 8 are new.
+PASS: the compiler check for normal Windows, tests and wheel-setup included, without a warning (cargo check --lib --bins --tests --target x86_64-pc-windows-msvc).
+NOT DONE: a normal Windows build (no DLL was built), and 0.59.0 in the game. Not known: whether the game takes the start as you sit down, and how it looks with a car that is being hot-wired.
+
+----- 0.58.0 -----
+Wheel + Gearbox 0.58.0 - verification (2026-12-27)
+
+New since 0.57.2: the force through DirectInput (src/native/dinput.rs), chosen in src/native/input.rs; SDL is the way back.
+
+PASS: 345 tests on Linux, 451 as Windows code under Wine.
+PASS: the real SDL3.dll (3.2.28 and 3.4.4) with the mod's code on a stand-in DirectInput wheel under Wine (research/fake-wheel). Through SDL its force ends after 35 s; straight through DirectInput it still pushes an hour
+      later. All four effects arrive with the same numbers both ways but for the length. SDL goes on reading the wheel. Lost and taken again, closed, and opened through SDL afterwards: all work.
+PASS: the compiler check for normal Windows, tests and wheel-setup included, without a warning (cargo check --lib --bins --tests --target x86_64-pc-windows-msvc).
+NOT DONE: a normal Windows build (no DLL was built), Windows' own DirectInput, any real wheel, the game.
+
+----- 0.57.2 -----
+Wheel + Gearbox 0.57.2 - verification (2026-12-27)
+
+Only the force restart (src/ffb.rs, one call in src/native/input.rs) is new since 0.57.1.
+
+PASS: all 343 tests on Linux. 5 are new, on a stand-in wheel that ends every effect after 35.1 seconds and still says it plays, as the Simagic seems to: the old way goes slack at 35 s; with the restart it never does
+      in 10 minutes, with corners and with a force that is never low; under 10% it restarts at 20 s, else at 28 s; a restart after a pause counts from there; a refused one is tried every second.
+PASS: the compiler check for normal Windows, tests and wheel-setup included, without a warning (cargo check --lib --bins --tests --target x86_64-pc-windows-msvc).
+NOT RUN: the Windows-only tests. BUILD-TEST.cmd runs them and does the normal Windows build. No DLL was built here.
+NOT DONE: this version in the game or on any real wheel. Not known: whether a Simagic counts anew when the forces are started again without closing the wheel (F4 closes it), and whether a restart can be felt.
+
+----- 0.57.1 -----
+Wheel + Gearbox 0.57.1 - verification (2026-12-27)
+
+PASS: the compiler check for normal Windows, tests and wheel-setup included (cargo check --lib --bins --tests --target x86_64-pc-windows-msvc), without a warning.
+NOT RUN: the tests. DrDraxon runs them himself when he compiles (BUILD-TEST.cmd). New or changed: how long tyres last in seconds, the breaks, drift tyres a trainer put on (rules and game side). The times those tests
+      expect were worked out separately: 10, 60, 180 and 1200 seconds of drifting burst a drift tyre after exactly that; with 5 seconds of straight after every 20 of drifting, 180 becomes 195.
+From 0.57.0, before this change: all tests passed, 337 on Linux and 440 as Windows code under Wine. The grip hook, the burst, the repair and the gauge's places did not change since.
+In game (jaxe, 0.57.0): the grip hook, bursting to the rim and the repair work.
+NOT DONE: a normal Windows build (no DLL was built), and 0.57.1 in the game. Not known before that: whether the list of all parts shows his trainer's drift tyres.
+With Tyre heat off nothing that drives, steers or feels was changed since 0.56.0.
+PASS in 0.30.0, not run again (the smoke did not change): the smoke drawn on a software graphics device, and FSR's call through a
+      stand-in for AMD's loader (Wine).

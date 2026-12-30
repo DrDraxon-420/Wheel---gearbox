@@ -304,7 +304,33 @@ impl Sdl {
 
 const SDL_INIT_HAPTIC: u32 = 0x0000_1000;
 
+/// An open joystick, for opening its force feedback without SDL. Valid until the next [`Sdl::poll`].
+pub struct Handle {
+    pub joystick: *mut c_void,
+    pub guid: String,
+    pub name: String,
+}
+
+impl Handle {
+    /// SDL reads it through DirectInput: byte 14 of its guid, the letter of the way it is read, is 0.
+    pub fn by_directinput(&self) -> bool {
+        self.guid.get(28..30) == Some("00")
+    }
+
+    /// USB vendor and product number from the guid (bytes 4-5 and 8-9, low byte first; the bytes after each are 0).
+    pub fn vendor_product(&self) -> Option<(u16, u16)> {
+        let word = |at: usize| u16::from_str_radix(self.guid.get(at..at + 4)?, 16).ok().map(u16::swap_bytes);
+        (word(12)? == 0 && word(20)? == 0).then_some((word(8)?, word(16)?)).filter(|(v, _)| *v != 0)
+    }
+}
+
 impl Sdl {
+    /// The open joystick with this key.
+    pub fn handle(&self, key: &DeviceKey) -> Option<Handle> {
+        let o = self.open.iter().find(|o| o.guid == key.guid && o.index == key.index)?;
+        Some(Handle { joystick: o.handle, guid: o.guid.clone(), name: o.name.clone() })
+    }
+
     /// Devices (already seen by `poll`) that report force-feedback support, with their names.
     pub fn haptic_devices(&mut self) -> Vec<(DeviceKey, String)> {
         let Some(hf) = self.haptic else { return Vec::new() };
@@ -394,6 +420,16 @@ pub fn loose_guid(guid: &str) -> String {
 
 #[cfg(test)]
 mod loose_tests {
+    #[test]
+    fn a_guid_says_which_wheel_it_is_and_how_sdl_reads_it() {
+        let h = |guid: &str| super::Handle { joystick: std::ptr::null_mut(), guid: guid.into(), name: String::new() };
+        let g920 = h("030020ab6d04000062c2000000000000");
+        assert_eq!((g920.vendor_product(), g920.by_directinput()), (Some((0x046d, 0xc262)), true));
+        assert!(!h("030020ab6d04000062c2000000006800").by_directinput(), "read as raw HID");
+        assert_eq!(h("05002345536f6d6520776865656c0000").vendor_product(), None, "a guid made from a name");
+        assert_eq!(h("").vendor_product(), None);
+    }
+
     #[test]
     fn a_renamed_g920_is_the_same_device() {
         assert_eq!(super::loose_guid("030000b86d04000062c2000000000000"), super::loose_guid("030020ab6d04000062c2000000000000"));

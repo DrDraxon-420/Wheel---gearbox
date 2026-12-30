@@ -24,6 +24,7 @@ pub const IN_SMOKE: u32 = 16;
 pub const IN_LAST_STEP: u32 = 32;
 pub const IN_HANDS: u32 = 64;
 pub const IN_CAMERA: u32 = 128;
+pub const IN_TYRES: u32 = 256;
 
 /// Marks a hook as entered until dropped.
 pub struct Inside(u32);
@@ -51,7 +52,7 @@ pub fn stage(s: u32) {
 
 fn hooks(bits: u32) -> String {
     let names: Vec<&str> =
-        [(IN_TICK, "the frame tick"), (IN_GEARBOX, "the gearbox"), (IN_STEER, "raw steering"), (IN_XINPUT, "the pad (XInput)"), (IN_SMOKE, "the tyre smoke"), (IN_LAST_STEP, "the last steering step"), (IN_HANDS, "the hands on the wheel"), (IN_CAMERA, "the camera")].iter().filter(|(b, _)| bits & b != 0).map(|(_, n)| *n).collect();
+        [(IN_TICK, "the frame tick"), (IN_GEARBOX, "the gearbox"), (IN_STEER, "raw steering"), (IN_XINPUT, "the pad (XInput)"), (IN_SMOKE, "the tyre smoke"), (IN_LAST_STEP, "the last steering step"), (IN_HANDS, "the hands on the wheel"), (IN_CAMERA, "the camera"), (IN_TYRES, "the tyre heat")].iter().filter(|(b, _)| bits & b != 0).map(|(_, n)| *n).collect();
     if names.is_empty() {
         "none of the mod's hooks (the freeze is in the game's own code)".to_string()
     } else {
@@ -86,7 +87,7 @@ pub fn run() {
         if device > 3000 && DEVICE_BEAT.load(Relaxed) != 0 {
             if !device_reported {
                 device_reported = true;
-                log::line_now(format!("watchdog: the mod's device thread has not run for {:.1} s (stuck at: {stage})", device as f64 / 1000.0));
+                log::line_now(format!("watchdog: the mod's device thread has not run for {:.1} s (stuck at: {stage}{})", device as f64 / 1000.0, crate::haptic::asked_now()));
             }
         } else if device_reported {
             device_reported = false;

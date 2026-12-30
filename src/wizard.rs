@@ -373,7 +373,7 @@ impl Wizard {
             }
             Kind::Button(p, what) => format!("PAD {}: press the {what} (or skip)", p.label()),
             Kind::Gear(hshifter::MODE_BUTTON) => {
-                "SHIFT MODE: press the button you want to switch automatic / H-shifter / H with clutch (or skip)".into()
+                "SHIFT MODE: press the button you want to switch automatic / H-shifter / H with clutch / paddles (or skip)".into()
             }
             Kind::Gear(g) => format!("SHIFTER: put it in {} (or skip a gear you do not have)", hshifter::gear_name(*g)),
             Kind::Hotkey(w) => format!("{}: press the wheel button for it (or skip)", hotkey::name(*w).to_uppercase()),

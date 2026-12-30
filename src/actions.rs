@@ -69,6 +69,9 @@ pub const RADIO_VOLUME_UP: u32 = 1 << 13;
 /// The change camera button: `native::input` takes it out before the car's functions get the rest.
 pub const CAMERA_ID: u16 = 0x2033;
 pub const CAMERA: u32 = 1 << 14;
+/// New tyres (`native::tyre_heat`), taken out there too.
+pub const REPAIR_ID: u16 = 0x2034;
+pub const REPAIR: u32 = 1 << 15;
 pub const VOLUME_MASK: u32 = RADIO_VOLUME_DOWN | RADIO_VOLUME_UP;
 pub const CABIN_MASK: u32 = IGNITION | RADIO_TOGGLE | RADIO_PREV | RADIO_NEXT | VOLUME_MASK;
 
@@ -91,6 +94,7 @@ pub const LIST: &[GameAction] = &[
     native(RADIO_VOLUME_DOWN_ID, "RADIO_VOLUME_DOWN", "Volume down", "The game's radio volume down a step (10%).", RADIO_VOLUME_DOWN),
     native(RADIO_VOLUME_UP_ID, "RADIO_VOLUME_UP", "Volume up", "The game's radio volume up a step (10%).", RADIO_VOLUME_UP),
     native(CAMERA_ID, "CHANGE_CAMERA", "Change camera", "The next camera, in a car: normal, drift camera, first person, and round again.", CAMERA),
+    native(REPAIR_ID, "SET_VEHICLE_TYRE_FIXED", "Repair tyres", "Four good, cold tyres again, on the spot. The same as the button on the Drifting page.", REPAIR),
     switch(SLOW_ID, "SLOW_MOTION", "Slow motion", "Slow motion, in a car: one press on, the next press off. Switch on Slow motion button first (Camera & slow-mo page)."),
     pad(0x1004, "pad D-pad left hold", "Radio menu", "Opens the game's radio and car menu, as holding D-pad left on a controller.", 0x0004, 700),
 ];

@@ -1,7 +1,7 @@
 //! The six dashboards.
 
 use super::canvas::{ink, Canvas, P};
-use super::{arrow, limit, signs, Frame, SCOPE_HZ, SCOPE_S};
+use super::{arrow, limit, signs, warmth, Frame, SCOPE_HZ, SCOPE_S, SOON};
 use crate::extras::Tyre;
 use crate::theme::{mix, Palette, Rgb};
 use std::f32::consts::{PI, TAU};
@@ -45,6 +45,42 @@ fn meter(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, v: f32, colour: Rgb, ba
     if v > 0.01 {
         let k = ink(colour).glow(6.0, 0.35);
         if h > w { c.bar(x, y + h * (1.0 - v), w, h * v, k) } else { c.bar(x, y, w * v, h, k) }
+    }
+}
+
+/// A tyre's colour by its heat: grey, amber, then the one for trouble, the same in every scheme.
+fn heat_colour(p: &Palette, heat: f32) -> Rgb {
+    let w = warmth(heat) * 2.0;
+    if w < 1.0 { mix(p.dim, super::WARM, w) } else { mix(super::WARM, p.hot, w - 1.0) }
+}
+
+/// One tyre. `v`: how strongly it shows, 0 to 1; `soon`: about to burst.
+#[allow(clippy::too_many_arguments)]
+fn tyre(c: &mut Canvas, f: &Frame, x: f32, y: f32, w: f32, h: f32, state: Tyre, colour: Rgb, v: f32, soon: bool) {
+    let p = &f.p;
+    let (cut, lit) = (w * 0.27, !soon || f.blink());
+    match state {
+        Tyre::Good => c.plate(x, y, w, h, cut, 0.0, ink(colour).alpha(if lit { 0.35 + 0.6 * v } else { 0.3 }).glow(w * 0.4, 0.4 * v)),
+        Tyre::Flat => c.plate(x - w * 0.13, y + h * 0.32, w * 1.27, h * 0.68, cut, 0.0, ink(p.hot).alpha(if f.blink() { 0.95 } else { 0.4 })),
+        Tyre::Rim => c.plate(x + w * 0.13, y + h * 0.16, w * 0.73, h * 0.68, w * 0.2, w * 0.147, ink(p.hot).alpha(if f.blink() { 1.0 } else { 0.45 }).glow(w * 0.4, 0.4)),
+    }
+    c.plate(x, y, w, h, cut, 1.0, ink(if state == Tyre::Good { colour } else { p.hot }).alpha(0.8));
+    if f.d.bulletproof {
+        c.plate(x - 2.0, y - 2.0, w + 4.0, h + 4.0, cut + 1.0, 1.2, ink(p.text).alpha(0.9));
+    }
+}
+
+/// The four tyres small, on the dashboards without a place of their own for them: while they heat up, or cannot burst.
+const SMALL: (f32, f32) = (24.0, 38.0);
+fn small_tyres(c: &mut Canvas, f: &Frame, at: P) {
+    if f.d.heat.is_none() && !f.d.bulletproof {
+        return;
+    }
+    let (w, h) = (8.0, 16.0);
+    for i in 0..4 {
+        let (x, y) = (at.0 + (i % 2) as f32 * (SMALL.0 - w), at.1 + (i / 2) as f32 * (SMALL.1 - h));
+        let t = f.d.heat.map_or_else(Default::default, |h| h[i]);
+        tyre(c, f, x, y, w, h, f.d.tyres[i], heat_colour(&f.p, t.heat), warmth(t.heat), t.pressure > SOON);
     }
 }
 
@@ -124,6 +160,7 @@ fn sunrise(c: &mut Canvas, f: &Frame) {
     limit(c, f, (250.0, 90.0));
     arrow(c, f, (92.0, 24.0), -1.0, 14.0);
     arrow(c, f, (184.0, 24.0), 1.0, 14.0);
+    small_tyres(c, f, (28.0, 56.0));
     signs(c, f, 466.0, 184.0, 1.0);
 }
 
@@ -197,18 +234,14 @@ fn cockpit(c: &mut Canvas, f: &Frame) {
         c.line(to(a + spoke, 6.0), to(a + spoke, 25.0), 5.0, ink(p.dim));
     }
     c.arc(hub, 25.0, 4.0, 0.0, TAU, ink(p.dim), false);
-    // the tyres: cool rolling, hot sliding
+    // the tyres: cool rolling, hot sliding; with tyre heat on, how hot each one is
     for (i, (x, y)) in [(484.0, 88.0), (514.0, 88.0), (484.0, 138.0), (514.0, 138.0)].into_iter().enumerate() {
-        let (tyre, slip) = (f.d.tyres[i], f.d.slip[i].clamp(0.0, 1.0));
-        let colour = mix(p.b, p.hot, slip);
-        match tyre {
-            Tyre::Good => c.plate(x, y, 15.0, 38.0, 4.0, 0.0, ink(colour).alpha(0.35 + 0.6 * slip).glow(6.0, 0.4 * slip)),
-            Tyre::Flat => {
-                c.plate(x - 2.0, y + 12.0, 19.0, 26.0, 4.0, 0.0, ink(p.hot).alpha(if f.blink() { 0.95 } else { 0.4 }));
-            }
-            Tyre::Rim => c.plate(x + 2.0, y + 6.0, 11.0, 26.0, 3.0, 2.2, ink(p.hot).alpha(if f.blink() { 1.0 } else { 0.45 }).glow(6.0, 0.4)),
-        }
-        c.plate(x, y, 15.0, 38.0, 4.0, 1.0, ink(if tyre == Tyre::Good { colour } else { p.hot }).alpha(0.8));
+        let slip = f.d.slip[i].clamp(0.0, 1.0);
+        let (colour, v, soon) = match f.d.heat {
+            Some(h) => (heat_colour(p, h[i].heat), warmth(h[i].heat), h[i].pressure > SOON),
+            None => (mix(p.b, p.hot, slip), slip, false),
+        };
+        tyre(c, f, x, y, 15.0, 38.0, f.d.tyres[i], colour, v, soon);
     }
     c.line((506.5, 92.0), (506.5, 172.0), 1.2, ink(p.line));
     let g = |v: f32| (v / 1.2).clamp(-1.0, 1.0) * 30.0;
@@ -283,6 +316,7 @@ fn orbit(c: &mut Canvas, f: &Frame) {
     c.text(f.mode(), (138.0, 75.0), 7.0, 0.16, 0.0, 0.5, ink(f.gear()).alpha(0.9));
     arrow(c, f, (89.0, 172.0), -1.0, 14.0);
     arrow(c, f, (187.0, 172.0), 1.0, 14.0);
+    small_tyres(c, f, (174.0, 101.0));
     signs(c, f, 138.0, 268.0, 0.5);
 }
 
@@ -381,6 +415,7 @@ fn circuit(c: &mut Canvas, f: &Frame) {
     }
     arrow(c, f, (36.0, 15.0), -1.0, 13.0);
     arrow(c, f, (564.0, 15.0), 1.0, 13.0);
+    small_tyres(c, f, (120.0, 6.0));
     signs(c, f, 300.0, 6.0, 0.5);
 }
 
@@ -443,6 +478,7 @@ fn pulse(c: &mut Canvas, f: &Frame) {
     limit(c, f, (112.0, 113.0));
     arrow(c, f, (30.0, 18.0), -1.0, 14.0);
     arrow(c, f, (166.0, 18.0), 1.0, 14.0);
+    small_tyres(c, f, (154.0, 108.0));
     signs(c, f, 210.0, 26.0, 0.0);
 }
 
@@ -494,5 +530,9 @@ fn blades(c: &mut Canvas, f: &Frame) {
     let foot = 133.0;
     meter(c, 112.0, foot, 196.0, 4.0, f.d.throttle, p.b, p.line);
     meter(c, 316.0, foot, 196.0, 4.0, f.d.brake, p.hot, p.line);
+    if f.d.heat.is_some() || f.d.bulletproof {
+        panel(c, p, 336.0, 20.0, 40.0, 50.0, 6.0);
+    }
+    small_tyres(c, f, (344.0, 26.0));
     signs(c, f, 558.0, 1.0, 1.0);
 }

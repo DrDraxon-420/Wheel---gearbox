@@ -12,6 +12,7 @@ pub const REVERSE: i8 = -1;
 pub const TEACH_ORDER: [i8; 8] = [1, 2, 3, 4, 5, 6, 7, REVERSE];
 
 /// The H-shifter setting: 0 off, 1 no clutch needed, 2 clutch needed.
+pub const PADDLES: u32 = 0;
 pub const NO_CLUTCH: u32 = 1;
 pub const WITH_CLUTCH: u32 = 2;
 
@@ -121,15 +122,15 @@ impl Lead {
     }
 }
 
-/// The mode button: automatic, H with no clutch, H with the clutch, back to automatic. Takes (manual, h mode) and
-/// gives the next.
+/// The mode button: automatic, H with no clutch, H with the clutch, manual with the paddles, back to automatic. Takes
+/// (manual, h mode) and gives the next.
 pub fn next_mode(manual: bool, h: u32) -> (bool, u32) {
     match (manual, h) {
         (false, _) => (true, NO_CLUTCH),
         (true, NO_CLUTCH) => (true, WITH_CLUTCH),
-        (true, WITH_CLUTCH) => (false, WITH_CLUTCH),
-        // manual with the paddles (H off): to H
-        (true, _) => (true, NO_CLUTCH),
+        (true, WITH_CLUTCH) => (true, PADDLES),
+        // the lever is back in for the next time manual comes on by another way (both paddles, the menu)
+        (true, _) => (false, WITH_CLUTCH),
     }
 }
 
@@ -277,14 +278,15 @@ mod tests {
     }
 
     #[test]
-    fn the_mode_button_cycles_automatic_h_and_h_with_clutch() {
+    fn the_mode_button_cycles_through_manual_with_paddles_and_back_round() {
         let mut m = (false, NO_CLUTCH);
         let mut seen = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..5 {
             m = next_mode(m.0, m.1);
             seen.push(mode_name(m.0, m.1));
         }
-        assert_eq!(seen, ["H-shifter", "H-shifter with clutch", "Automatic", "H-shifter"]);
-        assert_eq!(next_mode(true, 0), (true, NO_CLUTCH));
+        assert_eq!(seen, ["H-shifter", "H-shifter with clutch", "Manual (paddles)", "Automatic", "H-shifter"]);
+        // switched to manual with both paddles or in the menu after a round, the lever still works
+        assert_eq!(next_mode(true, PADDLES), (false, WITH_CLUTCH));
     }
 }

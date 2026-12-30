@@ -11,6 +11,7 @@ pub mod cars;
 pub mod clutch;
 pub mod ffb;
 pub mod ffb3;
+pub mod gauge_place;
 pub mod grip;
 pub mod guard;
 pub mod hands;
@@ -38,6 +39,7 @@ pub mod theme;
 pub mod trail;
 pub mod tune;
 pub mod turbo;
+pub mod tyre_heat;
 pub mod unstuck;
 pub mod wizard;
 

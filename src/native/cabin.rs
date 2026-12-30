@@ -2,8 +2,8 @@
 //! The guarded direct radio override is ported from the earlier Enhanced Motion v0.2.5
 //! and LARP radio-v0.9.64 reference (GotTwoApples / TideOPL and contributors, GPL-3.0).
 use super::{gearbox, image, log, natives::{self, Native}, overlay, tick};
-use crate::{actions::{IGNITION, RADIO_NEXT, RADIO_PREV, RADIO_TOGGLE, RADIO_VOLUME_DOWN, RADIO_VOLUME_UP, VOLUME_MASK}, cabin_logic::{self, RADIO_OFF}};
-use std::{collections::{BTreeMap, VecDeque}, path::Path, sync::{Mutex, OnceLock, atomic::{AtomicBool, Ordering::Relaxed}}};
+use crate::{actions::{IGNITION, RADIO_NEXT, RADIO_PREV, RADIO_TOGGLE, RADIO_VOLUME_DOWN, RADIO_VOLUME_UP, VOLUME_MASK}, cabin_logic::{self, Engine, StartBy, Starter, RADIO_OFF}};
+use std::{collections::{BTreeMap, VecDeque}, path::Path, sync::{Mutex, OnceLock, atomic::{AtomicBool, AtomicU32, Ordering::Relaxed}}};
 
 type Vehicle = [u64; 2];
 #[derive(Clone, Copy)]
@@ -11,6 +11,10 @@ struct Command { car: Vehicle, bit: u32, at: u64, brake: f32, clutch: f32 }
 static QUEUE: Mutex<VecDeque<Command>> = Mutex::new(VecDeque::new());
 static NAMES: OnceLock<BTreeMap<u32,String>> = OnceLock::new();
 pub static IGNITION_ENABLED: AtomicBool = AtomicBool::new(false);
+/// Auto start: the engine starts when you get in. Off, the gas starts it. The Ignition button, switched on, goes before both.
+pub static AUTO_START: AtomicBool = AtomicBool::new(false);
+/// The wheel's gas pedal as pressed, 0..1 (f32 bits), while it may start the engine.
+static GAS: AtomicU32 = AtomicU32::new(0);
 static BLOCK_DRIVE: AtomicBool = AtomicBool::new(false);
 static ENABLE_INPUT: AtomicBool = AtomicBool::new(false);
 
@@ -28,6 +32,8 @@ struct Cabin {
     next_engine_poll: u64,
     engine_read_at: u64,
     manual_was_enabled: bool,
+    starter: Starter,
+    starts_logged: u32,
     // Remember the last requested persistence flag for this driver session. The game retains it on exit.
     keep_running_applied: Option<bool>,
 }
@@ -57,9 +63,15 @@ pub fn configure_names(dir: &Path) {
 
 pub fn set_input_active(active: bool) {
     let was = ENABLE_INPUT.swap(active, Relaxed);
+    if !active { GAS.store(0,Relaxed); }
     if !active && was {
         if let Ok(mut q) = QUEUE.lock() { q.clear(); }
     }
+}
+
+/// Device thread, after [`set_input_active`]: the gas pedal, before cruise or the limiter shape it.
+pub fn set_gas(gas: f32) {
+    GAS.store(if ENABLE_INPUT.load(Relaxed) { gas.to_bits() } else { 0 },Relaxed);
 }
 
 /// Device thread, one entry per button edge, including fast rotary detents.
@@ -287,7 +299,7 @@ unsafe fn apply_keep_running(s:&mut Cabin,wanted:bool) {
 }
 
 unsafe fn engine_command(s: &mut Cabin, cmd: Command, now:u64) {
-    if !IGNITION_ENABLED.load(Relaxed) { overlay::message("Ignition: enable in Car buttons",2.0); return; }
+    if !IGNITION_ENABLED.load(Relaxed) { overlay::message("the Ignition button is off: switch it on in the menu, Everyday driving page",3.0); return; }
     let Some(running)=(unsafe { boolean(Native::GET_IS_VEHICLE_ENGINE_RUNNING,&s.car) }) else {
         overlay::message("Ignition unavailable",2.0); return;
     };
@@ -306,6 +318,28 @@ unsafe fn engine_command(s: &mut Cabin, cmd: Command, now:u64) {
         BLOCK_DRIVE.store(true,Relaxed);
         log::line(format!("ignition: requested {}",if running {"off"} else {"on"}));
     } else { overlay::message("Ignition native unavailable",2.0); }
+}
+
+/// With the Ignition button off: Auto start and the gas pedal.
+unsafe fn start_engine(s:&mut Cabin,now:u64) {
+    let Some(running)=(unsafe { boolean(Native::GET_IS_VEHICLE_ENGINE_RUNNING,&s.car) }) else { return };
+    let auto=AUTO_START.load(Relaxed);
+    let Some(did)=s.starter.step(now,running,auto,f32::from_bits(GAS.load(Relaxed))) else { return };
+    let by=|b| if b==StartBy::Gas {"the gas pedal"} else {"Auto start"};
+    let said=match did {
+        Engine::Start(b)=>{
+            // not instantly, and the game may go on starting it by itself (the last argument)
+            let asked=unsafe { current_driver(s.car) &&
+                natives::call(Native::SET_VEHICLE_ENGINE_ON,&[s.car[0],s.car[1],1,0,0]).is_some() };
+            format!("engine: off, start asked for by {}{}",by(b),if asked {""} else {", but you are not its driver"})
+        }
+        Engine::Runs(b,ms)=>format!("engine: runs, {:.1} s after {} asked",ms as f32/1000.0,by(b)),
+        Engine::Refused(b)=>format!("engine: did NOT start after {} asked",by(b)),
+        Engine::RunsByItself=>format!("engine: runs, started by the game or another key (Auto start {})",if auto {"on"} else {"off"}),
+    };
+    // a bicycle or a wreck would say it for ever
+    s.starts_logged+=1;
+    if s.starts_logged<=12 { log::line(said); }
 }
 
 pub unsafe fn update(car:Vehicle,now:u64) {
@@ -337,7 +371,11 @@ pub unsafe fn update(car:Vehicle,now:u64) {
         s.ignition_pending=None;
         s.ignition_off_requested=false;
         BLOCK_DRIVE.store(false,Relaxed);
-    }
+        if now>=s.next_engine_poll && natives::has(Native::SET_VEHICLE_ENGINE_ON) {
+            s.next_engine_poll=now+100;
+            unsafe { start_engine(s,now) };
+        }
+    } else { s.starter.stand_down(); }
     if enabled && !s.manual_was_enabled && !natives::has(Native::SET_VEHICLE_KEEP_ENGINE_ON_WHEN_ABANDONED) {
         log::line("ignition: keep-running-on-exit native unavailable on this image");
         overlay::message("Ignition: keep running on exit unavailable",2.5);

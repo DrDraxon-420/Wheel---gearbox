@@ -20,6 +20,7 @@ pub mod cabin_wheel;
 pub mod driver_hands;
 pub mod carfx;
 pub mod carmap;
+pub mod dinput;
 pub mod drift;
 pub mod gearbox;
 pub mod handling;
@@ -45,6 +46,7 @@ pub mod tick;
 pub mod trace;
 pub mod traffic;
 pub mod turbo;
+pub mod tyre_heat;
 pub mod watchdog;
 pub mod xinput;
 

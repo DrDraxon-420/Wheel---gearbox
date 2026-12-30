@@ -38,6 +38,9 @@ pub struct Data {
     pub tyres: [Tyre; 4],
     /// How far past its grip each tyre is, 0 (rolling) to 1 (sliding).
     pub slip: [f32; 4],
+    /// Heat and pressure of each tyre while tyre heat is on, and whether they cannot burst.
+    pub heat: Option<[crate::tyre_heat::Tyre; 4]>,
+    pub bulletproof: bool,
     pub engine: Option<f32>,
     pub fuel: Option<f32>,
     pub left: bool,
@@ -76,6 +79,8 @@ impl Data {
             g: (turn * 0.9, 0.4 - lap * 0.3),
             tyres: [Tyre::Good; 4],
             slip: [turn.abs() * 0.5, turn.abs() * 0.7, turn.abs(), turn.abs() * 0.8],
+            heat: None,
+            bulletproof: false,
             engine: Some(0.95),
             fuel: Some(0.62),
             left: turn < -0.6,
@@ -89,6 +94,12 @@ impl Data {
             cruise: false,
         }
     }
+}
+
+/// Made-up tyre heat to go with [`Data::demo`]: the rears warm up and cool down again.
+pub fn demo_heat(t: f32) -> [crate::tyre_heat::Tyre; 4] {
+    let up = 0.5 - 0.5 * (t * 0.35).cos();
+    [0.35, 0.45, 1.15, 1.0].map(|most| crate::tyre_heat::Tyre { heat: most * up, pressure: ((most * up - 0.9) * 4.0).max(0.0) })
 }
 
 /// The size of a dashboard in design units (pixels at 1080p and 100%).
@@ -201,20 +212,34 @@ impl Dash {
     }
 }
 
+/// A tyre with this much pressure bursts soon: the last tenth or so of its life.
+pub const SOON: f32 = 0.88;
+
+/// A warm tyre, halfway to trouble.
+pub const WARM: crate::theme::Rgb = [1.0, 0.72, 0.2];
+
+/// How far along from cold to as hot as it should ever get, for a colour: cool, warm, then hot.
+pub fn warmth(heat: f32) -> f32 {
+    (heat / 1.1).clamp(0.0, 1.0)
+}
+
 /// The small signs that only show when there is something to say (at most four, the most pressing first), in a row with
 /// its left end, middle or right end (`align` 0, 0.5, 1) at `x`.
 fn signs(c: &mut Canvas, f: &Frame, x: f32, y: f32, align: f32) {
     let d = f.d;
     let flat = d.tyres.iter().any(|t| *t != Tyre::Good);
+    let bursting = d.heat.is_some_and(|h| h.iter().any(|t| t.pressure > SOON));
     let low = |v: Option<f32>, under: f32| v.is_some_and(|v| v < under);
     let list = [
         (flat, if d.tyres.contains(&Tyre::Rim) { "RIM" } else { "FLAT" }, f.p.hot, f.blink()),
+        (bursting, "TYRES HOT", f.p.hot, f.blink()),
         (low(d.engine, 0.4), "ENGINE", f.p.hot, f.blink()),
         (low(d.fuel, 0.12), "FUEL", f.p.hot, f.blink()),
         (d.handbrake, "HANDBRAKE", f.p.hot, true),
         (d.nitrous == Some(true), "NITROUS", f.p.b, true),
         (d.drift, "DRIFT", f.p.a, true),
         (d.cruise, "CRUISE", f.p.b, true),
+        (d.bulletproof, "BULLETPROOF", f.p.text, true),
         (d.high_beam, "HIGH", f.p.b, true),
         (d.lights && !d.high_beam, "LIGHTS", f.p.dim, true),
         (d.rain, "RAIN", f.p.dim, true),
@@ -286,7 +311,11 @@ mod tests {
                     dash.draw(style, colours, 0, 2.0, &Data::demo(start + i as f32 * 0.03), start + i as f32 * 0.03);
                 }
                 let mut d = Data::demo(start + 200.0 * 0.03);
+                if n == 1 {
+                    d.heat = Some([0.1, 0.45, 1.1, 0.8].map(|heat| crate::tyre_heat::Tyre { heat, pressure: heat - 0.2 }));
+                }
                 if n == 2 {
+                    d.bulletproof = true;
                     d.tyres[1] = Tyre::Flat;
                     d.drift = true;
                     d.handbrake = true;
