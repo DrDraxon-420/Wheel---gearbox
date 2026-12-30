@@ -220,7 +220,7 @@ scrolls. You can tune while driving; changes save by themselves. The bar at the 
 - **Help**: pick what is happening (too heavy, nervous at speed, numb, goes light in slides...) and it says which settings to change.
 
 **First:** set **Wheelbase maximum torque** to your wheelbase's rated torque (Moza R3 3.9, R5 5.5, CSL DD 8...), then
-see the **Help** page.
+tune it: [FFB-TUNING.md](FFB-TUNING.md) has a setup to copy and what to change for your wheel. The **Help** page has the short version.
 
 ## Keys
 
