@@ -19,6 +19,7 @@ pub mod haptic;
 pub mod hshifter;
 pub mod cruise;
 pub mod dash;
+pub mod engine_feel;
 pub mod drift;
 pub mod drive_cam;
 pub mod extras;
@@ -31,9 +32,15 @@ pub mod pad;
 pub mod profile;
 pub mod redrive;
 pub mod road_feel;
+pub mod rumble;
 pub mod score;
 pub mod sdl;
+pub mod seats;
+pub mod ground;
 pub mod smoke;
+#[cfg(test)]
+mod smoke_scenes;
+pub mod smoke_vk;
 pub mod tandem;
 pub mod theme;
 pub mod trail;
@@ -41,6 +48,7 @@ pub mod tune;
 pub mod turbo;
 pub mod tyre_heat;
 pub mod unstuck;
+pub mod wing_smoke;
 pub mod wizard;
 
 #[cfg(any(windows, feature = "wincheck"))]

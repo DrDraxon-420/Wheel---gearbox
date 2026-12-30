@@ -64,6 +64,7 @@ then the road stuff, Road & car effects page:
 | Collisions | 50% | 50% |
 | Gear shifts | 70% | 50% |
 | Landings | 50% | off |
+| Engine | 70% | off |
 | Rear slide | off | 50% |
 
 ## 4. Not on 3.9 Nm? Read this, it matters

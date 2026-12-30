@@ -1,5 +1,99 @@
 # Changelog
 
+## 0.66.1 – The camera fix is gone
+
+DrDraxon on jaxe: "it will not let me look at the car when i move the mouse, f8 changes auto center".
+
+- **The mod no longer turns the outside camera back behind the car** while the wheel drives. It did that past the loader's own hook, so F8 on jaxe and Vehicle Camera Auto-Center in WingVIn had no say. Every call goes on to the game and the loader as it came now.
+- It is not needed any more on jaxe: in 26 of DrDraxon's sessions the game itself asked for the follow in 99% of the frames.
+- **Drift camera** (off by default) still turns the view, and takes it back 1.5 seconds after the mouse rests. Head movement and the camera button are as before.
+- The log says every 30 seconds how often the camera was left alone, and how often the game itself held it.
+- Not tried in the game yet.
+
+## 0.66.0 – The 3D smoke in WingVIn
+
+- **3D tyre smoke, dust, grass bits, gravel and spray are drawn in WingVIn too**, with the same look and the same menu settings as on jaxe. WingVIn draws with Vulkan, so the smoke has a second way to the graphics card; its shaders are the same.
+- **It needs FSR or DLSS as WingVIn's upscaler.** With the built-in one, XeSS or none there is no step to draw in; a message and the log say so.
+- The mod looks at the game's own upscaler call there to know which part of the picture is in use. The call goes on unchanged.
+- The smoke is never drawn into a picture whose kind or camera is not known; the log says why.
+- On jaxe nothing changes: the shaders are the same to the byte. Not tried in the game yet.
+
+## 0.65.0 – The drift partner and controllers in WingVIn
+
+- **The drift partner can be made in WingVIn.** WingVIn keeps the game's list of thread data in a place of its own; the mod reads that place from the game's code now, instead of giving up.
+- **Controllers in WingVIn**: B / X shift, LB is the clutch, B + X together switch manual, View + Start opens the menu. WingVIn hands the mod every controller before the game gets it; the rules are the same as on jaxe.
+- A controller that goes away while its clutch button is held no longer leaves the clutch in (WingVIn).
+- The log says when the first controller came through, when a controller first shifted and when it opened the menu.
+- On jaxe the partner and controllers go the same way as before. Not tried in the game yet.
+
+## 0.64.1 – The hooks go in under WingVIn
+
+DrDraxon's log of 0.64.0 in WingVIn: it loads and the menu works, but nothing reaches the game ("no free page near the image for hook thunks").
+
+- **The hooks have a place now.** The game had taken all the memory around itself before the mod looked for room. The mod takes its room before the game starts, and WingVIn itself puts the hooks in.
+- **The mod's part that runs every frame cannot get stuck** when WingVIn or another mod asks the game for the player and that goes wrong.
+- The log says where the room is, how many hooks went in, and that the other hook on the car camera is most likely WingVIn's own.
+- On jaxe nothing changes. Not tried in the game yet.
+
+## 0.64.0 – Loads in WingVIn
+
+DrDraxon: "can we add this to the mods compatibility? in its own mod folder says it is made for another mod loader and wont load/enable".
+
+- **The DLL has WingVIn's start function** (`pengvin_mod_entry`) now. The same DLL still goes into jaxe's mods folder; there nothing changes.
+- **A folder ready for WingVIn** in the zip: `WingVIn\wheel_gearbox`, with the info file its launcher shows.
+- In WingVIn the mod waits for the game's first frame before it hooks anything, as WingVIn changes the game's code while it starts.
+- A second copy of the DLL, or another version of the game, is refused, and WingVIn's log for the mod says why.
+- The 3D smoke, dust and spray stay off there with a message: they need jaxe's FSR step.
+- The log says so when a loader did not let a hook into the game's code, under any loader.
+- Not tried in the game yet.
+
+## 0.63.0 – Spray in the rain, more grass, logs that stay
+
+DrDraxon, after a drive with 0.62.0: "only dust seems to work on dirt", "had rain on and it didnt seem to work".
+
+- **Rain gives spray.** Up to now only the game's number for a wet road counted, which no log has ever confirmed. Now the rain level the game gives counts too, whichever says more. A road that is still wet after the rain keeps its spray.
+- The rubber smoke gets less and dirt turns to mud in the rain by the same number.
+- **Grass a bit stronger**: dust 0.55 of dirt's (0.40), blades a third larger and about a third more of them.
+- **The last five logs are kept** as wheel-gearbox-1.log (the last start) to wheel-gearbox-5.log.
+- New log line: "ground: the game's road wetness 0.00, rain 0.80; taken as 1.00 wet".
+- Not tried in the game yet.
+
+## 0.62.0 – The engine in the wheel, and a look at the game's rumble
+
+DrDraxon, on the plan for the game's controller rumble: "no rumble?".
+
+- **New: Engine** (Road & car effects page), off by default: a soft beat at idle, a finer one with gas at high revs, almost nothing at a steady speed, nothing in electric cars or in the air. It is made from the
+  car's own revs and your gas, not from the controller's rumble. How strong it is, is our choice: at 100% and full Overall strength 0.08 Nm at idle, 0.22 Nm at most.
+- **The log tells what goes to a controller's motors**: each rumble with how long, how strong, the speed and the revs, and a summary every 30 s while the wheel drives. Nothing is changed on its way.
+- Not tried in the game yet.
+
+## 0.61.0 – Dirt, grass and spray
+
+DrDraxon, on Volumetriks' dust, clods, grass bits, gravel and spray: "yea lets use thier stuff".
+
+- **New: Dirt, grass and spray** (Weather & smoke page), on by default, only with the 3D smoke. How much goes by Tyre smoke (Light, Normal, Thick).
+- Dirt, sand, grass, gravel, mud and snow each give their own dust and their own bits: clods, grains, blades, stones that bounce. A wet road gives spray and drops, by speed. Soaked dirt flies as mud.
+- **The ground is read from the game**, tyre by tyre: it gives the name of what the tyre stands on ("terrain_grass_short"). Without a known name its own rough mark counts, as dirt.
+- The dust takes some of the colour the ground has in the picture. Kept lighter than in Volumetriks.
+- The smoke on a dry, hard road is not changed.
+- Off the road and in the wet the 3D smoke now runs all the time you drive, so it costs the same there as in a drift.
+- Not tried in the game yet.
+
+## 0.60.0 – Two kinds of tyre smoke
+
+DrDraxon: "update the smoke with things from voumetriks and then see how we can improve on that as well, we want it to be better than vanilla but we also dont want it to be over exaggerated either".
+
+- **New: Kind of smoke** (Weather & smoke page): "3D smoke" or "The game's own, fuller". Tyre smoke (Off, Light, Normal, Thick) counts for both and keeps its value.
+- **The game's own, fuller**: the game's tyre effect is started once more at each of your tyres that slides, as big as it slides, and stopped when it grips. Needs no FSR. Whether the game starts it for us is not known; the
+  log and a message say so if not.
+- **3D smoke made anew**, with parts of Volumetriks (MIT): cells of 12.5 cm around the car (25 before) and a 96 m trail; whirls at the tyres; smoke that thickens in the air; curls of four sizes; light from the
+  game's sun or moon; a shadow on the road; less smoke on a wet road; the six nearest cars push it.
+- **Ours on top**: the smoke lies on a road that slopes, and slow motion slows it too.
+- **Fixed: under 20 pictures a second the smoke ran in slow motion.** It keeps real time down to 10 now.
+- **New: 3D smoke replaces the game's** (on by default). While the 3D smoke is drawn, the game leaves its own tyre smoke out, for other cars too. It comes back on foot, with the smoke off, or without FSR.
+- Never drawn at more than 620 lines. On a software graphics device it takes about a third less time than the old smoke. On a real card: not measured.
+- Not tried in the game yet.
+
 ## 0.59.1 – Only F5 is left, F8 no longer freezes the mod, Auto start on
 
 DrDraxon: "auto start works and should be on by default", "take out f7, f3, f2, f8 it lives in the menu, f4 can live in the menu as a button". Biqjunior: "If i Press f8 wheel stop working and cant even open the wheel menu(F5)".

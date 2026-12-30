@@ -207,6 +207,22 @@ natives! {
     GET_VEHICLE_DIRT_LEVEL = 0x08DE_C777_10F8_6AAA, 0x04A8_63A0;
     // vehicle, float
     SET_VEHICLE_DIRT_LEVEL = 0x116E_A2F5_8A73_CB9F, 0x04A9_2AA0;
+    // effects: the asset's name (none back)
+    USE_PARTICLE_FX_ASSET = 0x3DCB_22ED_5EF2_4F80, 0x03C1_8490;
+    // effect, entity, offset, turn, size, four switches, 0; a number back, above 0 when it started
+    _START_PTFX_LOOPED_ON_ENTITY = 0x5841_BD56_08DD_AE5F, 0x03C1_6FD0;
+    // number, size
+    SET_PARTICLE_FX_LOOPED_SCALE = 0x672F_6C48_E561_E3F2, 0x03C1_82B0;
+    // number, 0
+    STOP_PARTICLE_FX_LOOPED = 0xF774_ECC4_DD68_F0C5, 0x03C1_7540;
+    DOES_PARTICLE_FX_LOOPED_EXIST = 0x9E17_70D5_622A_500A, 0x03C0_7810;
+    // effect, the one to use in its place; and back
+    SET_PARTICLE_FX_OVERRIDE = 0x6163_816A_418E_E5E9, 0x03C1_5A00;
+    RESET_PARTICLE_FX_OVERRIDE = 0x0818_D210_D8B4_C254, 0x03C1_1E80;
+    // from, to, what to hit (1: the map), an entity to leave out, 4; a number back
+    START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE = 0x5CE1_AA79_C886_F927, 0x0446_2E00;
+    // that number, then five places to write to: hit or not, where, the slope, the ground's name (hash), the entity; 2 when done
+    GET_SHAPE_TEST_RESULT_INCLUDING_MATERIAL = 0xCB8B_C037_6085_ADD5, 0x0445_F320;
 }
 
 static ADDR: [AtomicUsize; TABLE.len()] = [const { AtomicUsize::new(0) }; TABLE.len()];
@@ -279,6 +295,11 @@ unsafe fn call_filled(n: Native, args: &[u64], initial: u64) -> Option<[u64; 4]>
         handler(&mut ctx);
     }
     Some(out.0)
+}
+
+/// A vector as an argument: x and y share a cell, z has the next (as the game hands them out: [`vec3`]).
+pub fn cells(v: [f32; 3]) -> [u64; 2] {
+    [u64::from(v[0].to_bits()) | u64::from(v[1].to_bits()) << 32, u64::from(v[2].to_bits())]
 }
 
 /// x, y and z of a vector answer (x and y packed in the first cell, z in the second).

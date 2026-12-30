@@ -205,6 +205,9 @@ fn publish(profile: &Profile) {
     carfx::WET_ROAD.store(s.wet_road, Relaxed);
     super::smoke::AMOUNT.store(s.smoke, Relaxed);
     super::smoke::BRIGHT.store(s.smoke_bright, Relaxed);
+    super::game_smoke::KIND.store(s.smoke_kind, Relaxed);
+    super::ground_under::ON.store(s.smoke_ground, Relaxed);
+    super::game_smoke::HIDE.store(s.smoke_only, Relaxed);
     carfx::DRIFT.store(s.drift_tyres, Relaxed);
     super::tyre_heat::ENABLED.store(s.tyre_heat, Relaxed);
     super::tyre_heat::LIFE.store(s.tyre_secs.max(1), Relaxed);
@@ -418,6 +421,11 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
     let mut feel_logged = (0u32, 0u32, 0u32, 0u32);
     let mut landing_feel = crate::jolts::Landing::default();
     let mut nitrous_feel = crate::jolts::Nitrous::default();
+    let mut engine_feel = crate::engine_feel::EngineFeel::default();
+    let mut engine_most = 0.0f32;
+    let mut rumble_watch = crate::rumble::Watch::default();
+    let mut rumble_at = Instant::now();
+    let mut rumble_told = Instant::now();
     let mut road_feel = crate::road_feel::RoadFeel::default();
     let mut road_check = Instant::now();
     // weight transfer: the lightest and heaviest it made the wheel, for the log
@@ -443,6 +451,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
     // the rim's angle, degrees (right +), for the IKT model's damping and friction
     let mut rim_deg_now = 0.0f32;
     let mut xinput_checked = false;
+    let mut controller_seen = false;
     let started = Instant::now();
 
     loop {
@@ -572,10 +581,20 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
             }
         }
 
+        if !controller_seen && super::wingvin::hosted() && xinput::real_buttons().is_some() {
+            controller_seen = true;
+            log::line("controller: the first one came through WingVIn; its shift buttons, clutch button and View + Start work");
+        }
         // Whether the game reads pads through XInput at all (jaxe does not when SDL3.dll sits beside it).
         if !xinput_checked && started.elapsed() > Duration::from_secs(20) {
             xinput_checked = true;
-            if xinput::calls() == 0 {
+            if super::wingvin::hosted() {
+                if xinput::calls() == 0 {
+                    log::line("controller: WingVIn has not called the mod about controllers at all; no controller shifting and no View + Start until it does");
+                } else if !controller_seen {
+                    log::line("controller: WingVIn calls the mod about controllers, but none is connected yet (or its window was not in front)");
+                }
+            } else if xinput::calls() == 0 {
                 log::line("the game side never asked XInput for a pad: the loader reads pads its own way, so a real controller's shift buttons (Manual 6's controller rules) are off; the wheel itself does not need XInput (its buttons press the game's actions). If the wheel's pedals or a rim button act as a pad of the loader's own (a car that will not move, a button that pauses), that loader reads the wheel as a pad.");
             } else {
                 log::line("pads go through XInput: controller shifting is active");
@@ -801,6 +820,22 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         }
         let wheel_live = wheel_on && handed.is_none();
         super::camera::WHEEL_DRIVING.store(wheel_live && mode == Mode::Car && setup.is_none(), Relaxed);
+        // What the game sends to a controller's motors, for the log only.
+        if super::rumble::installed() {
+            let dt = rumble_at.elapsed().as_secs_f32().min(0.5);
+            rumble_at = Instant::now();
+            let scene = crate::rumble::Scene { wheel: wheel_live && mode == Mode::Car && setup.is_none(), mps: tick::forward_speed(), revs: gearbox::reading().revs, pad: xinput::real_buttons().is_some() };
+            if let Some(line) = rumble_watch.step(dt, super::rumble::motors(), scene) {
+                log::line(line);
+            }
+            if rumble_told.elapsed() >= Duration::from_secs(30) {
+                rumble_told = Instant::now();
+                let calls = super::rumble::take_calls();
+                if let Some(line) = rumble_watch.summary(calls) {
+                    log::line(line);
+                }
+            }
+        }
         let controls = read_controls(&profile, &devices).filter(|_| setup.is_none() && wheel_live).map(|mut c| {
             // How far the rim turns to the car's lock: 1:1 steering takes the car's own lock and the steering ratio, the
             // ranges this vehicle type's range. Past it the soft lock holds the rim.
@@ -1142,6 +1177,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         let combo = real & 0x0030 == 0x0030;
         if combo && !menu_prev_combo {
             menu.toggle();
+            log::line(if menu.open { "menu: opened with the controller (View + Start)" } else { "menu: closed with the controller (View + Start)" });
             if !menu.open {
                 overlay::set_menu(None);
             }
@@ -1629,12 +1665,25 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                         if n != Default::default() {
                             log::line(format!("road feel: {}", crate::road_feel::tell(&n, s.ffb_kerbs, s.ffb_water)));
                         }
+                        let felt = std::mem::take(&mut engine_most);
+                        if felt > 0.0 {
+                            log::line(format!("engine feel: up to {:.2} Nm (setting {}%)", felt * s.v3_wheelbase_nm10.clamp(5, 300) as f32 / 10.0, s.ffb_engine));
+                        }
                         let (lo, hi) = std::mem::replace(&mut nose_range, (1.0, 1.0));
                         if s.v3_nose > 0 && hi - lo > 0.01 {
                             log::line(format!("weight transfer: the steering went from {:.0}% (nose light) to {:.0}% (nose loaded) of itself", lo * 100.0, hi * 100.0));
                         }
                     }
                     forces.constant = (forces.constant + (shift.push + rear.push + landing.push + nitrous.push + road) * share).clamp(-1.0, 1.0);
+                    let engine = {
+                        let (idle, gears) = gearbox::idle_and_gears();
+                        let now = motion.filter(|_| live).map(|(t, _)| crate::engine_feel::Engine { revs: g.revs, idle, gas: gearbox::pedals().0, gears, in_air: t.in_air });
+                        engine_feel.step(dt, now, s.v3_wheelbase_nm10.clamp(5, 300) as f32 / 10.0, s.ffb_engine.min(200) as f32 / 100.0)
+                    };
+                    if engine.vibration * share > forces.vibration {
+                        (forces.vibration, forces.vibration_hz) = (engine.vibration * share, engine.hz);
+                        engine_most = engine_most.max(engine.vibration * share);
+                    }
                     if shift.vibration * share > forces.vibration {
                         (forces.vibration, forces.vibration_hz) = (shift.vibration * share, shift.hz);
                     }
@@ -1755,7 +1804,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
             let ticks = tick::TICK_COUNT.swap(0, Relaxed);
             let tick_sum = tick::TICK_US_SUM.swap(0, Relaxed);
             let tick_max = tick::TICK_US_MAX.swap(0, Relaxed);
-            for r in [super::last_step::report(secs), super::cabin_wheel::report(secs), super::driver_hands::report(), super::camera::report(secs), super::first_person::report(secs), super::tyre_heat::report(secs)].into_iter().flatten() {
+            for r in [super::last_step::report(secs), super::cabin_wheel::report(secs), super::driver_hands::report(), super::camera::report_passed(), super::camera::report(secs), super::first_person::report(secs), super::tyre_heat::report(secs)].into_iter().flatten() {
                 log::line(r);
             }
             if v3_steps > 0 {

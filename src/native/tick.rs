@@ -160,6 +160,10 @@ pub unsafe extern "C" fn before(regs: *mut Regs) {
     if ctx.is_null() || unsafe { (*ctx).argc } < 0 || DEAD.load(Relaxed) {
         return;
     }
+    // SAFETY: the thunk's saved registers.
+    if super::wingvin::a_guarded_call(unsafe { (*regs).ret } as usize) {
+        return;
+    }
     let _inside = super::watchdog::Inside::new(super::watchdog::IN_TICK);
     let now = now_ms();
     let since = now.saturating_sub(LAST_TICK_MS.load(Relaxed));

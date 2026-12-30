@@ -100,6 +100,11 @@ pub fn base() -> usize {
     BASE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The loader's own word on where the game is (`wingvin`).
+pub fn set_base(base: usize) {
+    BASE.store(base, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Whether `p` points into the game's image (a vtable, say).
 pub fn in_game(p: u64) -> bool {
     let base = BASE.load(std::sync::atomic::Ordering::Relaxed) as u64;

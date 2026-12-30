@@ -232,6 +232,7 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
                 num!("Puddles", "The wheel tugs to the side when a front tyre runs into a puddle, then goes light in it. 100% is a good start. To make the ground wet, see Ground wetness on the Weather & smoke page.", ffb_water, 0, 200, 10, "%", "off"),
                 header("Feel the car"),
                 num!("Rear slide", "A tug toward the countersteer when the rear steps out, and one back when it grips again.", ffb_rear, 0, 200, 10, "%", "off"),
+                num!("Engine", "A soft beat in the wheel while the engine idles, and a finer one when you give gas at high revs. Almost nothing at a steady speed, nothing in electric cars. 100% is meant to be light.", ffb_engine, 0, 200, 10, "%", "off"),
                 num!("Gear shifts", "A thump with every gear, harder at high revs. A gear that does not go in grinds.", ffb_shift, 0, 200, 10, "%", "off"),
                 num!("Landings", "A thump when the car comes down after a jump, harder the higher it was.", ffb_landing, 0, 200, 10, "%", "off"),
                 num!("Collisions", "A knock when the car hits something.", v3_collision, 0, 200, 10, "%", "off"),
@@ -395,10 +396,17 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
                 header("Tyre smoke"),
                 Item {
                     label: "Tyre smoke",
-                    help: "Real 3D smoke from tyres that spin or slide. It needs FSR chosen as the upscaler in jaxe's launcher, and costs some frame rate while there is smoke.",
+                    help: "More smoke from your tyres when they spin or slide, and how much of it. Which smoke it is: the next line.",
                     kind: Kind::Choice { get: |s| s.smoke.min(3), set: |s, v| s.smoke = v, options: crate::smoke::AMOUNTS },
                 },
-                num!("Smoke brightness", "Lower it if the smoke seems to glow, raise it if it looks dirty.", smoke_bright, 40, 200, 10, "%"),
+                Item {
+                    label: "Kind of smoke",
+                    help: "3D smoke: real clouds that swirl around the car. It needs FSR chosen as the upscaler in jaxe's launcher, or FSR or DLSS in WingVIn, and costs some frame rate while there is smoke. The game's own, fuller: the game's tyre smoke, more of it the harder a tyre slides. It needs no FSR.",
+                    kind: Kind::Choice { get: |s| s.smoke_kind.min(1), set: |s, v| s.smoke_kind = v, options: crate::smoke::KINDS },
+                },
+                switch!("Dirt, grass and spray", "With the 3D smoke: dust and clods from dirt, sand, blades of grass, gravel, and spray from a wet road. How much goes by Tyre smoke. While driving off the road or in the wet it costs the frame rate of the 3D smoke all the time.", smoke_ground),
+                switch!("3D smoke replaces the game's", "Only the 3D smoke is seen while it is drawn, not the game's own on top of it. While it is on, other cars' tyres do not smoke either.", smoke_only),
+                num!("Smoke brightness", "For the 3D smoke. Lower it if the smoke seems to glow, raise it if it looks dirty.", smoke_bright, 40, 200, 10, "%"),
             ],
         ),
         (
@@ -467,7 +475,7 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
                 guide("Too heavy when parked", "Force feedback page: lower Parked weight. Or Force details page: lower Parked: at most (1.00 to 0.60 Nm)."),
                 guide("Steering too slow or too quick", "Steering page: Range: cars. Lower is quicker; 540 to 720 works well. Only one car: Range in this car on the This car page."),
                 guide("Only one car feels wrong", "Get in it and open the This car page. What you set there is kept for that car alone."),
-                guide("Something does not work", "Send the file bin\\mods\\wheel_gearbox\\wheel-gearbox.log, with the car, what happened and which wheel you have. Your settings are in it."),
+                guide("Something does not work", "Send the file bin\\mods\\wheel_gearbox\\wheel-gearbox.log, with the car, what happened and which wheel you have. Your settings are in it. Played again since? The drive before is wheel-gearbox-1.log."),
             ],
         ),
     ]
@@ -1510,7 +1518,7 @@ mod tests {
     #[test]
     fn every_setting_the_menu_had_is_still_in_it() {
         // 0.50.0's, before the pages were regrouped and renamed: a setting goes out only on purpose
-        const HAD: &str = "added_psi auto_start bleed_secs blinker_cancel cabin_wheel caster10 clutch_bite clutch_threshold cruise_accel cruise_decel dash_colours direct_brake_pad_only direct_inputs drift_camera drift_camera_share drift_score drift_tyres ffb ffb_flat ffb_flip ffb_kerbs ffb_landing ffb_nitrous ffb_rear ffb_road ffb_safety ffb_shift ffb_strength ffb_water foot_pedals_walk foot_wheel_turns gauge_grid gauge_pos gauge_size gauge_style gauge_x gauge_y h_shifter handbrake_pull hands_slide hold_boost insane_reverse limit_offset manual_ignition moving_first_person nitrous_any overlay pad_clutch pad_shift_down pad_shift_up paddles_direct partner_copy partner_speed rain rain_level raw_steering sim_steering slow_motion slow_percent smoke smoke_bright soft_lock speed_kmh speed_limit start_manual steer_one_to_one steer_range_bike steer_range_boat steer_range_car steer_ratio theme tyre_burst tyre_heat tyre_secs v3_collision v3_fade_end v3_fade_min v3_full_lat10 v3_nose v3_resist v3_resist_deadband v3_resist_from v3_resist_full v3_scrub v3_scrub_break v3_scrub_full10 v3_scrub_relax v3_scrub_stiff v3_scrub_zero10 v3_smooth_ms v3_viscous v3_viscous_max v3_wheelbase_nm10 wet_road wheel_rotation";
+        const HAD: &str = "added_psi auto_start bleed_secs blinker_cancel cabin_wheel caster10 clutch_bite clutch_threshold cruise_accel cruise_decel dash_colours direct_brake_pad_only direct_inputs drift_camera drift_camera_share drift_score drift_tyres ffb ffb_engine ffb_flat ffb_flip ffb_kerbs ffb_landing ffb_nitrous ffb_rear ffb_road ffb_safety ffb_shift ffb_strength ffb_water foot_pedals_walk foot_wheel_turns gauge_grid gauge_pos gauge_size gauge_style gauge_x gauge_y h_shifter handbrake_pull hands_slide hold_boost insane_reverse limit_offset manual_ignition moving_first_person nitrous_any overlay pad_clutch pad_shift_down pad_shift_up paddles_direct partner_copy partner_speed rain rain_level raw_steering sim_steering slow_motion slow_percent smoke smoke_bright smoke_ground smoke_kind smoke_only soft_lock speed_kmh speed_limit start_manual steer_one_to_one steer_range_bike steer_range_boat steer_range_car steer_ratio theme tyre_burst tyre_heat tyre_secs v3_collision v3_fade_end v3_fade_min v3_full_lat10 v3_nose v3_resist v3_resist_deadband v3_resist_from v3_resist_full v3_scrub v3_scrub_break v3_scrub_full10 v3_scrub_relax v3_scrub_stiff v3_scrub_zero10 v3_smooth_ms v3_viscous v3_viscous_max v3_wheelbase_nm10 wet_road wheel_rotation";
         let mut has: Vec<String> = Vec::new();
         for (_, items) in pages() {
             for item in items {

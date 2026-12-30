@@ -15,7 +15,13 @@
 - **OnePunchDoge** (PixelRacoon): the camera fix and work on the larp-vr side.
 - **MrEikka and the jaxe contributors** (GPL-3.0-or-later): jaxe itself, and from its source where it calls FSR and where the
   game keeps the camera of the drawn picture, which the tyre smoke uses.
-- **robin00795** (gta6-volumetric-drift-smoke, NVIDIA cards): the idea of 3D tyre smoke in GTA VI. None of their code is used.
+- **PengVIn and WingVIn**: the way in for mods; the layouts of its tables are from their `pengvin-mod` (MIT licence, `licenses/PengVIn-mod-MIT.txt`).
+- **ash** (MIT or Apache-2.0): Vulkan's types and function tables for Rust, used by the smoke in WingVIn.
+- **robin00795** (gta6-volumetric-drift-smoke, NVIDIA cards): the idea of 3D tyre smoke in GTA VI. Since 0.60.0 the parts of that code that are in Volumetriks
+  under the MIT licence are used in the smoke's shaders; the names of the game's tyre effects are from it too.
+- **Volumetriks** (ztaxEvador, MIT licence, with parts by robin00795, `licenses/Volumetriks-MIT.txt`): much of the 3D smoke since 0.60.0 (the fine grid with a wide trail, whirls at the tyres,
+  transport and pressure steps, curls and their light, the shadow on the road, cars that push it), since 0.61.0 the dust and the bits that fly, and how a ground is known by its name, where the game keeps the direction of its light, and how its own tyre smoke is left out.
+- **Kerosene** (ACDevkit, MIT licence), once more: how an effect of the game's is started and made bigger.
 - **ikt**: the force feedback model. Our force feedback is a fresh GTA VI implementation of the FFB v3 formula and
   research from his Manual Transmission mod for GTA V, based on his published notes, his settings' descriptions and
   defaults, and telemetry from his mod. None of his code is used; the model's design is his work. If you drive GTA V

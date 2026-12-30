@@ -36,9 +36,14 @@ pub mod roads;
 pub mod overlay;
 pub mod padwriter;
 mod reins;
+pub mod game_smoke;
+pub mod ground_under;
+pub mod rumble;
 pub mod smoke;
 #[cfg(windows)]
 pub mod smoke_gpu;
+#[cfg(windows)]
+pub mod smoke_wing;
 pub mod steer;
 pub mod tandem;
 pub mod vehicle;
@@ -48,6 +53,7 @@ pub mod traffic;
 pub mod turbo;
 pub mod tyre_heat;
 pub mod watchdog;
+pub mod wingvin;
 pub mod xinput;
 
 use std::path::PathBuf;
@@ -108,7 +114,11 @@ fn start() {
     let data_dir = dll_dir.join(&stem);
     let _ = std::fs::create_dir_all(&data_dir);
     let exe_dir = module_path(0).and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
+    let kept = log::keep_last(&data_dir.join(LOG_FILE));
     log::open(&data_dir.join(LOG_FILE));
+    if let Err(e) = kept {
+        log::line(e);
+    }
     cabin::configure_names(&data_dir);
     // any panic in the mod is written to the log with where it happened (a crash used to leave no trace).
     std::panic::set_hook(Box::new(|info| {
@@ -143,6 +153,8 @@ fn start() {
     log::line(format!("game image found at {base:#x} (build {})", image::BUILD));
     // Let the layer finish putting the image together (imports, protections) before reading code.
     std::thread::sleep(Duration::from_secs(3));
+    // Under any other loader this changes nothing and does not wait.
+    let Some(base) = wingvin::settle(base) else { return };
 
     let missing = natives::bind(base);
     if missing.is_empty() {
@@ -246,7 +258,7 @@ fn start() {
             None
         }
     };
-    // The car camera follows the car while the wheel drives (truekeys' auto-center call).
+    // The drift camera, and the camera button's look at the view outside (truekeys' auto-center call).
     // SAFETY: the game's mapped image; checked before anything is written.
     let camera_ok = match unsafe { camera::prepare(base) } {
         Ok(p) => {
@@ -254,7 +266,7 @@ fn start() {
             true
         }
         Err(e) => {
-            log::line(format!("car camera follow not hooked ({e})"));
+            log::line(format!("drift camera off, and the camera button does not know the view outside: not hooked ({e})"));
             false
         }
     };
@@ -286,6 +298,11 @@ fn start() {
         // SAFETY: freshly prepared on unchanged code.
         match unsafe { hook::commit(&prepared) } {
             Ok(()) => {
+                // A loader may guard the game's code: what is there now counts, not that the write was tried.
+                let there = prepared.iter().filter(|p| image::read(p.at, p.bytes.len()).as_deref() == Some(&p.bytes[..])).count();
+                if there < prepared.len() {
+                    log::line(format!("hooks: only {there} of {} are in the game's code; the loader did not let the others in, so what they do stays off whatever the next line says", prepared.len()));
+                }
                 log::line(format!(
                     "hooked: frame tick {}, gearbox {}, raw steering {}, steering at the last step {}, wheel in the car {}, hands on the wheel {}, camera {}, first person {}",
                     if tick_hooked { "yes" } else { "no" },
@@ -306,7 +323,7 @@ fn start() {
                     gearbox::installed();
                 }
                 if camera_ok {
-                    log::line("car camera: follows the car while the wheel drives and the mouse rests 1.5 s (the game's auto-center; truekeys' find)");
+                    log::line("car camera: left to the game and the loader (the mod's own follow is gone); only the drift camera turns it, when it is on");
                 }
                 if pad_ok {
                     padwriter::installed();
@@ -323,9 +340,18 @@ fn start() {
             Err(e) => log::line(format!("hooks not written: {e}")),
         }
     }
-    match xinput::install() {
-        Ok(n) => log::line(format!("XInput: the program's XInputGetState goes through the mod ({n} import): controller shifting and the menu")),
-        Err(e) => log::line(format!("XInput not hooked ({e}): no controller shifting, no controller menu combo")),
+    if wingvin::hosted() {
+        // Not both ways: a controller must go through the gearbox once.
+        log::line("controller: WingVIn shows the mod every controller before the game gets it: controller shifting and the menu (View + Start)");
+    } else {
+        match xinput::install() {
+            Ok(n) => log::line(format!("XInput: the program's XInputGetState goes through the mod ({n} import): controller shifting and the menu")),
+            Err(e) => log::line(format!("XInput not hooked ({e}): no controller shifting, no controller menu combo")),
+        }
+    }
+    match rumble::install() {
+        Ok(n) => log::line(format!("rumble: what goes to the controller's motors is watched for the log ({n} import), nothing is changed")),
+        Err(e) => log::line(format!("rumble: not watched ({e}), so the log cannot say whether the game sends any")),
     }
     match keyboard::start() {
         Ok(()) => log::line("keyboard: the arrows and Enter are kept from the game while the menu is open (keyboard hook)"),

@@ -5,7 +5,7 @@ Version history: CHANGELOG.md.
 
 ## Hooks beside other mods
 
-- A hook that only reads (the frame update on `PLAYER_PED_ID`, the camera's auto-center call, `XInputGetState`) goes
+- A hook that only reads (the frame update on `PLAYER_PED_ID`, the camera's auto-center call unless the drift camera is on, `XInputGetState`) goes
   in front of another mod's hook and hands every call on to it (`hook::prepare_entry_chained`, `camera::prepare`,
   the import's current value in `xinput`).
 - A hook that changes something (raw steering, the gearbox, the action rows, the pad writer) needs the game's own
@@ -27,6 +27,39 @@ hooks is checked by its bytes first, so a different game build turns parts off i
 - **Wheel as a pad**: the program's `XInputGetState` import points at the mod (an import-table pointer; nothing in
   Windows is patched). All pads are joined into the first slot with the wheel's pad added.
 - **Overlay**: a small click-through window over the game's corner (GTA VI has no script drawing).
+
+## WingVIn (0.64.0, hooks since 0.64.1, partner and controllers since 0.65.0, smoke since 0.66.0)
+
+Read in WingVIn 0.1.19 (rad:z3LpR11DDTA6XyYrPfBAXGt4DGCho, clone from oak.radicle.garden). 0.64.0 ran in it on 2026-12-29: loaded, menu fine, no hook in. 0.64.1 drove in it the same day: 76 hooks written, tick about 36 a second (once a frame), force, gearbox and cameras in use. Which WingVIn version he has is not in the log.
+
+- **Way in** (`src/native/wingvin.rs`): it takes a DLL only with an export named `pengvin_mod_entry` (read from the file, nothing is loaded for that). DllMain still starts the mod, once; the entry only says yes or no and asks for the
+  frame call. It says no to another game stamp or size, and to a second copy (a process variable, WHEEL_GEARBOX_LOADED_IN). `start` asks `wingvin::settle` after its 3 s; under other loaders that returns at once.
+- **When**: mods load with the game mapped but not running; WingVIn's last code changes come after all mods. So our hooks wait for its first frame call, 120 s at most.
+- **Pages for thunks (0.64.1)**: by the first frame every address within 1 GiB of the game is taken (his 0.64.0 log: "no free page near the image" for every hook), so waiting for the frame and then looking is too late. `pengvin_mod_entry` takes 256
+  pages before the game runs, from the host's `code` table (offset 1336, interface 1.6: near_alloc, near_protect, patch_paused; callable from any thread) or, without that table, from Windows. `hook::near` hands them out first; about 75 are used.
+  `hook::commit` lets WingVIn write (`patch_paused`: it stops the game's threads, all or nothing) and does it our way if it says no. Other loaders: nothing kept, as before, only the search now goes the full 2 GiB of a jump instead of 1.
+- **In place**: on Windows the DLL loads from its own folder (Linux: from a copy), so the data folder is `mods\wheel_gearbox\wheel_gearbox\`. mod.toml refuses unknown fields. New mods are off until switched on; a change needs a new start.
+- **SDL3.dll** lies beside WingVIn.exe, where `load_sdl` looks first.
+- **Same places hooked by WingVIn itself**: only the camera's auto-center call (0x7c5ee1, its mouse turning), which `camera` passes on. The pose function the hands use (0x4da5740) has a native copy there that steps aside once the
+  first 8 bytes change. Found by comparing every address of ours with its source; its own mods (Villain Wear, for one) hook action rows too.
+- **Thread data (0.65.0)**: it rewrites the game's `mov r64, gs:[58h]` to `gs:[1480h + 8n]`, a TlsAlloc cell of its own that holds the game's list of blocks; the slot in that list is still the game's number (0x06E0_8B2C). `make::reach` takes the
+  place from the instruction at HOLD_REACH and accepts 0x58 and that range only; on a thread that is not the game's the cell is empty and nothing is made. WingVIn's own car maker (`route/downtown.rs`, `script_hook.rs`) and its Lobo Claus mod
+  hold tasks with the same HOLD and LET_GO, find the same type number in the program's list (program +0x144/+0x148) and read the block's +0x1470/+0x1478, so the way itself is proven there; our use of it is not run yet.
+- **Controllers (0.65.0)**: it reads pads through SDL and calls `on_gamepad` (ModCallbacks +48) for each of 4 seats about every 8 ms, before the game gets them, also for empty seats, with GameInput's button numbers. What we write into the pad counts; we answer 0.
+  `seats::Seats` joins the seats, runs `xinput::rules` once a round (the gearbox filter keeps one state) and gives each seat its share. The XInput import is left alone there, so nothing goes through twice. Not called while another mod has the input
+  focus. A window in the background counts as no controller. No rumble log: it sends rumble its own way.
+- **View + Start held for 2 s ends the game in WingVIn** (`held_exit` in its gameinput.rs, looks at the real pads before any mod). Our menu opens on the press, so a tap is enough; we cannot switch that off.
+- **Smoke (0.66.0, not run in game)**: it draws with Vulkan. `native/smoke_wing.rs` connects, `smoke_vk.rs` draws, `wing_smoke.rs` has what can be tested without a game.
+  Its host table `world` (offset 648; `register_pre_upscale` at 688) calls us just before the upscaler with the device, the command buffer and the images of colour and depth, on the game's drawing thread, inside the game's own `ffxDispatch`. Only for FSR and DLSS;
+  XeSS, its built-in upscaler and none have no such call. It puts full barriers round the mods and keeps every image in GENERAL. The colour has to be changed in place, so the finished picture is copied back over it.
+  That call does not say how much of the picture is in use, its lens or the images' formats. The game's own description does, so the address of `ffxDispatch` in the game's imports (`amd_fidelityfx_loader_xbox.dll`) is exchanged through WingVIn's `code.patch`; ours keeps a copy of the description
+  for the time of the call and hands everything on. Formats: the game's textures answer GetDesc (slot 10); how WingVIn keeps each kind is in `wing_smoke::colour_format` and `depth_format`. It may give a steadied 16 bit copy instead of an 11 bit picture: told apart by the memory it takes.
+  Camera: angle (up or across) or near distance has to agree with the record's; the depth is always 1 near, 0 far. The lock on the drawer is only tried, never waited for: WingVIn may cut off a call that faults.
+  Memory kinds and the clock come from the loaded vulkan-1.dll. If a log says "the game's own upscaler call was not seen", the game took a copy of the address before us.
+- **The tick and WingVIn's guard (0.64.1)**: WingVIn (its phone code) and its mods call PLAYER_PED_ID under a fault guard; a fault in there is jumped out of, which would leave `TICKING` set and the tick dead for the session. Under WingVIn
+  the tick now runs only when the call returns into the game or its scripts (below 0x5000_0000_0000, the same line as `gate::is_title_code` in pengvin-mod). If a log shows "hooked: frame tick yes" and still 0 ticks a second, look here first. In his 0.64.1 log such a foreign call came within the first 10 ms of the hooks, and the tick ran on beside it: the guard line works.
+- **0x125000160 in his log** (0x125200160 the next start) is outside every module, on the auto-center call that WingVIn's `crates/rico/src/turn.rs` hooks. So most likely WingVIn's own; `camera` hands it every call it does not use itself.
+- **Hooks read back** (every loader): after `commit` the bytes are compared, as a refused write was silent before.
 
 ## The car map (DriveLab's research)
 
@@ -359,7 +392,7 @@ deg/s capped 0.1 Nm; collision ×1, acceleration 75 m/s², jerk log 3.3 to 5.3, 
 - The H path no longer clears `PENDING` (a pull landing during an update was lost); controller shifts are not queued there.
 - Check in a log: "the paddles pick the gear now", then "shift up pulled: 5 to 6 of 8", then "the shifter was moved".
 
-## 0.30.0 tyre smoke
+## Tyre smoke (0.30.0, made anew in 0.60.0)
 - **Where**: jaxe on AMD calls `ffxDispatch` in `amd_fidelityfx_loader_dx12.dll` through a table of five pointers (create, destroy,
   configure, query, dispatch) in jaxe.exe's own writable data. `smoke::find_call` finds the table by the loader's exports, and
   that one pointer is exchanged. No code is patched; whoever stood there before gets every call after ours. Only the upscale
@@ -368,16 +401,31 @@ deg/s capped 0.1 Nm; collision ×1, acceleration 75 m/s², jerk log 3.3 to 5.3, 
   0x730, index at game+0x0A210D14, matrix +0xC0 (right, up, back, position), lens +0x6D0 (near, far, fov in degrees, aspect).
   Used only if near, far and fov agree with the FSR call; otherwise nothing is drawn and the log says why. Read only.
 - **Car**: wheel places from the bones, tyre slide and spin from the car map's wheels (`carmap::smoke_tyres`), read in the tick.
-- **The smoke** (`src/smoke/smoke.hlsl`): 256 x 256 x 32 cells of 25 cm that follow the car, air flow with 14 pressure steps, drawn at
-  half size, lit by the picture's own brightness. It rests 14 s after the last smoke.
-- **After a change to smoke.hlsl**: `src/smoke/build-shaders.sh` (needs Microsoft's dxc). The .dxil files are in the source, so
-  building the mod does not need it.
+- **Two grids** (`src/smoke/smoke.hlsl`, engine `native/smoke_gpu.rs`): a simulated one, 128 x 128 x 64 cells of 12.5 cm with the car, and a passive one, 256 x 256 x 32 of 37.5 cm, for the trail. Both
+  belong to fixed places in the world and wrap. Passes: Advect, Curl, Confine, Diverge, 7 x Red + Black (in place, starting from the last picture's pressure), Project, Guess + Carry (MacCormack), Trail
+  (filled from the fine grid, spreads by itself, skipped outside the box that can hold smoke), bricks, Light (half size), Ambient, March, Compose. Rests 14 s after the last smoke. About 90 MB on the card.
+- **Road**: a plane through the four tyres (`Car::slope`), so that the smoke lies on a hill. Steps up to 0.1 s; slow motion scales the time.
+- **Light**: the game's own direction at game+0x8617F90, only read when the function at game+0x5339370 still names it (Volumetriks). Else from above.
+- **Other cars**: `traffic.rs`, on the smoke's own thread, only while there is smoke; six nearest within 30 m.
+- **The game's own effect** (`native/game_smoke.rs`): USE_PARTICLE_FX_ASSET core, _START_PTFX_LOOPED_ON_ENTITY at the tyre's place in the car's axes (not on the wheel bone: it may turn with the wheel), then
+  LOOPED_SCALE 0.45 to 1.6 by slide, STOP when it grips. The effect's evolution names are not known, none is set. SET_PARTICLE_FX_OVERRIDE to a name that does not exist leaves the game's own out;
+  RESET takes it back 1.5 s after the last good 3D picture at the latest. In game 2026-12-29 (his log): wheel_burnout_hard starts at all four tyres (0.53 to 0.56) and still runs a second later, so the game
+  takes it; it ran only some seconds before his tyres burst and he saw no clear difference. The override went in without an error.
+- **Dust, bits and spray** (0.61.0; `ground.rs`, `native/ground_under.rs`; from Volumetriks, MIT): one ray test a frame, one tyre a time (START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE, then
+  GET_SHAPE_TEST_RESULT_INCLUDING_MATERIAL), gives the hash of the ground's name; the name is put together from a word list on the smoke's own thread. No name: the wheel's rough flag, as dirt. Dust is the 4th
+  channel of the fine grid's gas and a texture of its own for the trail; `Dusty` 0 leaves all of it out, so a dry road is drawn as in 0.60.0. Bits (128 at most) are flown on the processor and drawn in Compose,
+  sorted by blocks of 8 x 8 pixels. Emission is 5 to 14 (Volumetriks 16 to 85, on its own scale). Written without running it; on 2026-12-29, after his drive, the tests of 0.62.0 passed (375 on Linux) and the software device drew dirt, grass (faint), gravel and a fully wet road.
+  In game (0.62.0) rain gave no spray: `Car.wet` was the road wetness (+0x0AB46220) alone, never confirmed by a log. Since 0.63.0 `ground::how_wet` takes the larger of it and GET_RAIN_LEVEL x 1.5, asked twice a second; both are logged. Spray needs over 0.15 and over 7 m/s. Grass is 0.55 of dirt's dust (0.40 before).
+- **Logs** (0.63.0, `log::keep_last`): the five before this start stay as wheel-gearbox-1.log (the last) to -5.log.
+- **After a change to smoke.hlsl**: `src/smoke/build-shaders.sh` (needs Microsoft's dxc with SPIR-V; its Linux release has it). It makes the .dxil files (jaxe) and the .spv files (WingVIn); both are in the source, so
+  building the mod does not need it. A change to the passes in `native/smoke_gpu.rs` belongs in `smoke_vk.rs` too. `Pack` is for Vulkan only (pictures of 32 bits a pixel).
 - **Tests on a device** (Windows or Wine, a DirectX 12 card or a software one), left out of the normal run:
   `cargo test --release --lib smoke -- --ignored --nocapture`. The FSR test needs `stand-in-loader.c` built as a DLL, named
-  in `SMOKE_LOADER`. `SMOKE_PICTURES=<folder>` keeps the pictures of the other one.
-- **Licence**: gta6-volumetric-drift-smoke has no licence, so nothing was copied from it.
-- **To check in game**: smoke sits on the tyres at speed (the log gives the camera's age in frames), the cost line, brightness at
-  night and in sun, and whether the game's own smoke should go. Ideas after that: other cars push it, motion data for FSR.
+  in `SMOKE_LOADER`. `SMOKE_PICTURES=<folder>` keeps the pictures of the others. `smoke_on_vulkan` (Linux too, about 8 minutes on a software device) wants Vulkan's validation layer; `wingvins_picture_gets_the_smoke...` goes the whole way with a stand-in for WingVIn.
+  Under Wine these need a screen (Xvfb and `DISPLAY`), and the D3D12 ones vkd3d-proton's two DLLs beside the test exe with `WINEDLLOVERRIDES=d3d12,d3d12core=n`.
+- **Licence**: gta6-volumetric-drift-smoke itself has no licence, but Volumetriks has parts of it under MIT with its author's yes. What we use comes from there (`licenses/Volumetriks-MIT.txt`).
+- **In game 2026-12-29** (0.60.0, short try): the 3D smoke is "as intended". 2.4 to 2.6 ms a picture, 4.5 at most, 2000x832 to 3440x1440; about 29 to 32 game updates a second with and without it. Nothing on grass: on purpose, `Heat` gives none on rough ground (dirt too, he has not checked it).
+- **Not in it, ideas**: smoke of the partner's own, motion data for FSR, headlights in the smoke.
 
 ## Drift and handbrake (0.31.0, trimmed in 0.33.0)
 - **Wheel feel** (`drift::ShiftFeel`, `drift::RearFeel`): added after either force model, scaled by Strength. No game writes.
@@ -669,7 +717,9 @@ Read from other mods for facts; write our own code and credit them. Addresses ar
 ## Cameras (0.44.0; ran in game 2026-12-27; the button fixed in 0.44.1, not run)
 - `drive_cam.rs` is the thinking (tested, no game): `look` = angle from the nose, minus the slide times a share, plus yaw rate times 0.25 s (at most 12 degrees); nothing below 4 m/s, fades out from 75 to 110 degrees of slide. Outside at most 55 degrees, head at most 32. All easing goes by time, not by frames.
 - `native/camera.rs`: call game+0x7C5EE1 to game+0xB69900. The game's update runs first, then our heading goes in. Object: +0xD8 pointer to the heading, +0xE8 pointer to the answer (heading, pitch, 0, 0), +0xF0 the same again, +0x80 heading spring (+0x10 its goal). Only the heading is written, five places, all looked at first. Heading = atan2(-x, y), radians. The set of places as in WheelFFB; jaxe writes the same ones to hold the camera, except the first pointer's.
-- We redirect the call and pass jaxe's hook by while following, so jaxe's F8 mode does not stop it. WheelFFB hooks the function's start: with both mods in, both write.
+- The mod's own follow is gone since 0.66.1: every call goes to the loader's hook as it came. Only the drift camera still passes that hook by (flag 0, then our heading), so with it on jaxe's F8 does not hold the view. The hook stays for the drift camera and for `first_person::from_outside`. WheelFFB hooks the function's start: with both mods in, both write.
+- Why it could go: on jaxe the flag came as 0 (follow) by itself in 99% of about 366,000 calls with the wheel driving (26 logs, 0.27.18 to 0.48.0). Not known for WingVIn, VODKA and the larp loaders: `camera::report_passed` counts it now ("the game itself held the view in N of them"). N near all of them = that loader does not follow with a wheel.
+- WingVIn's hook there (`turn.rs`, `center`) puts the view back after the update when its setting Vehicle Camera Auto-Center is off (on by default).
 - `native/first_person.rs`: call game+0x420C5A1 to game+0xFBCF70, camera in the caller's rsi (`hook::prepare_call_with_rsi`): right, forward, up, position at +0x20 to +0x50, zoom +0x1b20. Stands aside when another mod has that call (fp-drivecam, WheelFFB).
 - That call runs in first person only (his logs: none in 9 minutes from outside). So since 0.44.1 the view is read and switched from the outside camera's update too (`first_person::from_outside`, first thing in `camera::auto_center`).
 - Normal play = the pointers at game+0x98C14E8 and game+0x99FECE8 are the same (fp-drivecam). Only that source.
@@ -678,6 +728,9 @@ Read from other mods for facts; write our own code and credit them. Addresses ar
 - Tests under Wine need a clean environment here (`env -i PATH=/usr/bin:/bin HOME=... wine64 <test exe>`), else Wine dies with "free(): invalid pointer".
 
 ## The public version (0.56.0-public, a separate source)
+
+- Since 2026-12-30 the README names no loader and not the game: INSTALL.md has those, CREDITS.md every credit. make-release.ps1 on GitHub's main branch puts both in the zip. Release notes and aVIary texts follow the same rule.
+- Release tags stay "update" plus a number, the zip wheel-gearbox-<numbers>.zip: aVIary's bot goes by both. The aVIary entry's version is the tag (update10), because it sorts "update9" above "0.59.1".
 - The same code as the test version 0.56.0. The difference (`0.56.0-public.patch`): the version name, "(experimental)" on the partner's header in the Drifting page, one help text and a test for them, and README, CHANGELOG and TEST-RESULTS written for players.
 - Nothing is taken out any more: Head movement went in on 2026-12-27 ("in FPV its nice"), the partner and route recording as an experiment.
 - To leave the partner out again: `0.54.0-public.patch` has a one-word switch (`tandem::PARTNER`, `partner_rows()`). Head movement cut out: the same patch.
@@ -699,7 +752,7 @@ Read from other mods for facts; write our own code and credit them. Addresses ar
 ## Second cleanup in 0.50.0 (after his 0.48.0 drive with Road feel and Body roll at 0: "It feels better if not the same")
 - **Five settings gone**, with the left-right load bands in `ffb3.rs`: v3_load_mid (Road feel), v3_load_low (Body roll), v3_load_high (Quick detail), v3_load_low_hz10, v3_load_high_hz. No new profile version: unknown names are ignored. The rack, Weight transfer and
   smoothing are untouched: 0.49.0's model with the bands at 0 against this one, 1.6 million steps with his settings and the defaults, the same to the bit.
-- **Log lines gone with their counters**, and what they had answered: game actions (always 0 reads: jaxe takes the wheel through the game's controller), game controller runs, car camera calls (the mod lets it follow), assist gap / slide steering (0 dips) / flicker check, centre check,
+- **Log lines gone with their counters**, and what they had answered: game actions (always 0 reads: jaxe takes the wheel through the game's controller), game controller runs, car camera calls (the mod let it follow; back in another form since 0.66.1), assist gap / slide steering (0 dips) / flicker check, centre check,
   direction check (`DirCheck`, +0.01 to +0.15 = "unclear" on a wheel whose direction is right), drift camera "a frame later" (0.00 degrees off), first person counts, gradual clutch 30 s line ("0 of N still as set": the game puts its own back before its next update, and it works all the same in his words; the line per release stays), load part and stand-in in the IKT line, direct: / motion: every 2 and 5 s,
   ground materials, suspension data, water names and passages, `VICTORY_MANUAL_LOG`.
 - **Stays on purpose**: health, cost, settings, road feel, weight transfer, wheel feel, force safety, watchdog, the force direction test after a steering setup, `detect:`, the partner's lines and partner-data.csv, every once-a-run line that says a fix is in.
@@ -812,3 +865,23 @@ Read from other mods for facts; write our own code and credit them. Addresses ar
 - **Shift mode button** (`hshifter::next_mode`): automatic, H, H with clutch, manual with paddles (h_shifter 0), automatic. From the paddles to automatic h_shifter goes back to 2, as it always was in automatic after a round:
   otherwise both paddles or the menu's button would switch to manual with a dead lever.
 - **Keys (0.59.1):** only `key_menu` (F5) and `key_mode` ("none", by hand in the settings file) are left. The menu's own buttons are `tune::Action::{Gearbox, WheelOnOff, RestartForce}`; what they stand at comes in with `Menu::set_now`.
+
+## Plan for more game functions (2026-12-29, thread "Plan uses for new game functions"; read only, nothing written or run)
+
+- **Gauge speed limit sign:** `carfx::read` takes it from GET_VEHICLE_ROAD_SPEED_LIMIT. That gave no usable value (under 3 or over 70 m/s) in all 68 "car readings" lines of the older logs. The line is written only once per car, so later readings are not known. `roads.rs` gave real limits (10 to 70 mph) in the same logs, but only runs with the limiter or cruise on. Plan: sign from `roads.rs`, also with both off. _GET_SEGMENT_SPEED_LIMIT_FOR_VEHICLE (0x4A85BD0; vehicle, bool; float) not needed.
+- **Controller rumble:** GameInputPad_ApplyEffects 0xC16250, CControl_SetPadShake 0x112D9D0; engine part on its own: VehicleEngineAudio_GetHapticsLevel 0x83C580, VehicleHapticsSettings_GetForClass 0x83CA10. Names only, arguments not known. Plan: a read-only log first (does the game send any while the wheel drives?), then only what we lack (engine). The final motor strength is a mix without labels, so passing it all on doubles kerbs, rough ground, landings and collisions.
+- **_SET_VEHICLE_MAXIMUM_AND_MINIMUM_GEAR** (0x4A93D90) and **_GET_NUM_AVAILABLE_VEHICLE_GEARS** (0x4A84C90): not worth it. The gearbox hook already writes both limits and reads the count, and is needed anyway for clutch, neutral and reverse.
+- **AeroWakes_Query** (0x27A5A0): the names around it are wind and graphics. A truck's buffet could come from `traffic.rs` (place, speed, size) instead. Low priority.
+- **SET_ENABLE_VEHICLE_SLIPSTREAMING** (0x4A8F420; bool): lead for a real tow behind cars, not tried.
+
+## Engine feel and the rumble log (0.62.0; `engine_feel.rs`, `rumble.rs`, `native/rumble.rs`; not run in game)
+
+- **Engine feel** does not use the rumble. Revs, idle, gas and gear count come from the gearbox hook (`gearbox::idle_and_gears`). It plays on the vibration effect, 18 to 48 Hz; the missed-gear grind wins when it is stronger. Quiet at a steady speed on purpose (0.24.2's steady shake felt like a buzz). One forward gear counts as electric.
+- **Rumble log:** the launcher's import of XInputSetState, passed on unchanged. The mod makes jaxe read pads through XInput, so its rumble should go out there too; not confirmed. "The motors were set 0 times" can also mean that the launcher sends nothing, or sends it another way.
+- **Not used:** the game's own rumble functions, their arguments are not known. If the log shows engine rumble (average clearly higher at high revs than at low), it could be compared with ours.
+
+## Cop blips for WingVIn (separate DLL; read from WingVIn 0.1.19's source, not run in game)
+
+- With any mod loaded, WingVIn hooks the script interpreter (0x3DE2550), the same spot the original VI-CopBlips.dll hooks. So this version has no hook: it runs on `memory_ext.register_script_observer`, called for one script after another until it returns false.
+- Map dots belong to the script that made them. The observer picks the first script with a script handler (getter 0xA54D90) and stays with it.
+- It never calls PLAYER_PED_ID, because the wheel mod's tick runs inside that native. It reads the player's ped pointer (0xAB56E38) and turns it into a handle with 0x2A6520.

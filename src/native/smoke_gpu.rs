@@ -8,58 +8,76 @@ use windows::core::Result;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
-use crate::smoke::{Frame, NX, NZ};
+use crate::smoke::{Frame, FINE, WIDE};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Pass {
     Advect,
+    Curl,
+    Confine,
     Diverge,
-    Clear,
-    Jacobi,
+    Red,
+    Black,
     Project,
+    Guess,
     Carry,
-    Bricks,
+    Trail,
+    FineBricks,
+    WideBricks,
     Noise,
+    Light,
     Ambient,
     March,
     Compose,
 }
-const SHADERS: [&[u8]; 11] = [
+const SHADERS: [&[u8]; 17] = [
     include_bytes!("../smoke/Advect.dxil"),
+    include_bytes!("../smoke/Curl.dxil"),
+    include_bytes!("../smoke/Confine.dxil"),
     include_bytes!("../smoke/Diverge.dxil"),
-    include_bytes!("../smoke/Clear.dxil"),
-    include_bytes!("../smoke/Jacobi.dxil"),
+    include_bytes!("../smoke/Red.dxil"),
+    include_bytes!("../smoke/Black.dxil"),
     include_bytes!("../smoke/Project.dxil"),
+    include_bytes!("../smoke/Guess.dxil"),
     include_bytes!("../smoke/Carry.dxil"),
-    include_bytes!("../smoke/Bricks.dxil"),
+    include_bytes!("../smoke/Trail.dxil"),
+    include_bytes!("../smoke/FineBricks.dxil"),
+    include_bytes!("../smoke/WideBricks.dxil"),
     include_bytes!("../smoke/Noise.dxil"),
+    include_bytes!("../smoke/Light.dxil"),
     include_bytes!("../smoke/Ambient.dxil"),
     include_bytes!("../smoke/March.dxil"),
     include_bytes!("../smoke/Compose.dxil"),
 ];
 
-// The textures, by index.
-const VEL: usize = 0;
-const VEL_NEW: usize = 1;
-const GAS: usize = 2; // and 3: read one, write the other, swap
-const PRESS: usize = 4; // and 5
+// The textures, by index. Those with an "and": read one, write the other, swap.
+const VEL: usize = 0; // and 1
+const CURL: usize = 2;
+const GAS: usize = 3; // and 4
+const PRESS: usize = 5; // relaxed in place
 const DIV: usize = 6;
-const BRICK: usize = 7;
-const NOISE: usize = 8;
-const AMBIENT: usize = 9; // and 10
-const LOW: usize = 11;
-const LOW_Z: usize = 12;
-const OUT: usize = 13;
-const TEXTURES: usize = 14;
+const GUESS: usize = 7;
+const TRAIL: usize = 8; // and 9
+const FINE_BRICK: usize = 10;
+const WIDE_BRICK: usize = 11;
+const LIGHT: usize = 12;
+const NOISE: usize = 13;
+const AMBIENT: usize = 14; // and 15
+const LOW: usize = 16;
+const LOW_Z: usize = 17;
+const DUST: usize = 18; // and 19: the trail's
+const OUT: usize = 20;
+const TEXTURES: usize = 21;
 
-/// Shader-read slots (t0..t11) and written ones (u0, u1).
-const READS: usize = 12;
+/// Shader-read slots (t0..t16) and written ones (u0, u1).
+const READS: usize = 17;
 const WRITES: usize = 2;
 /// Frames whose numbers and descriptors are kept apart: more than any game has under way at once.
 const RING: usize = 16;
 const PASSES_A_FRAME: usize = 40;
-const BLOCK: usize = 512;
-const PRESSURE_STEPS: usize = 14;
+const BLOCK: usize = 8192;
+/// Each is a red and a black half; they start from the last picture's pressure, so a few do.
+const PRESSURE_STEPS: usize = 7;
 /// Pictures a replaced texture is kept for, until the card is surely done with it.
 const KEEP: u32 = 32;
 
@@ -85,8 +103,10 @@ pub struct SmokeGpu {
     old: Vec<(u32, ID3D12Resource)>,
     low: [u32; 2],
     out: [u32; 2],
+    vel: usize,
     gas: usize,
-    press: usize,
+    trail: usize,
+    dust: usize,
     ambient: usize,
     noise_done: bool,
     ring: usize,
@@ -234,25 +254,34 @@ impl SmokeGpu {
             let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })?;
             let ticks_per_ms = queue.GetTimestampFrequency()? as f64 / 1000.0;
 
-            let grid = [NX as u32, NX as u32, NZ as u32];
-            let (four, two, one) = (DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R16_FLOAT);
+            let (fine, wide) = (FINE.map(|n| n as u32), WIDE.map(|n| n as u32));
+            let (four, one) = (DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16_FLOAT);
             let mut textures: Vec<Option<Texture>> = Vec::with_capacity(TEXTURES);
             for (format, size) in [
-                (four, grid),
-                (four, grid),
-                (two, grid),
-                (two, grid),
-                (one, grid),
-                (one, grid),
-                (one, grid),
-                (DXGI_FORMAT_R8_UNORM, grid.map(|n| n / 8)),
+                (four, fine),
+                (four, fine),
+                (four, fine),
+                (four, fine),
+                (four, fine),
+                // read and written in one pass: the one format every card can do that with
+                (DXGI_FORMAT_R32_FLOAT, fine),
+                (one, fine),
+                (four, fine),
+                (four, wide),
+                (four, wide),
+                (DXGI_FORMAT_R8_UNORM, fine.map(|n| n / 8)),
+                (DXGI_FORMAT_R8_UNORM, wide.map(|n| n / 8)),
+                (one, fine.map(|n| n / 2)),
                 (DXGI_FORMAT_R8G8B8A8_UNORM, [64; 3]),
-                (DXGI_FORMAT_R32G32B32A32_FLOAT, [1, 1, 0]),
-                (DXGI_FORMAT_R32G32B32A32_FLOAT, [1, 1, 0]),
+                (DXGI_FORMAT_R32G32B32A32_FLOAT, [2, 1, 0]),
+                (DXGI_FORMAT_R32G32B32A32_FLOAT, [2, 1, 0]),
             ] {
                 textures.push(Some(texture(device, format, size)?));
             }
             textures.resize_with(TEXTURES, || None);
+            for i in [DUST, DUST + 1] {
+                textures[i] = Some(texture(device, one, wide)?);
+            }
             Ok(SmokeGpu {
                 device: device.clone(),
                 root,
@@ -265,8 +294,10 @@ impl SmokeGpu {
                 old: Vec::new(),
                 low: [0; 2],
                 out: [0; 2],
+                vel: VEL,
                 gas: GAS,
-                press: PRESS,
+                trail: TRAIL,
+                dust: DUST,
                 ambient: AMBIENT,
                 noise_done: false,
                 ring: 0,
@@ -288,9 +319,9 @@ impl SmokeGpu {
         Ok(())
     }
 
-    /// Reads in the view order of the shaders' t0..t9.
+    /// Reads in the view order of the shaders' t0..t14.
     fn reads(&self) -> [usize; READS - 2] {
-        [VEL, VEL_NEW, self.gas, self.press, DIV, BRICK, NOISE, self.ambient, LOW, LOW_Z]
+        [self.vel, CURL, self.gas, PRESS, DIV, GUESS, self.trail, FINE_BRICK, WIDE_BRICK, LIGHT, NOISE, self.ambient, LOW, LOW_Z, self.dust]
     }
 
     fn view(&self, resource: Option<&ID3D12Resource>, format: DXGI_FORMAT, deep: bool, at: D3D12_CPU_DESCRIPTOR_HANDLE) {
@@ -322,6 +353,9 @@ impl SmokeGpu {
             if t.state != want {
                 barriers.push(moved(&t.resource, t.state, want));
                 t.state = want;
+            } else if want == WRITE {
+                // written by the pass before too: that has to be done first
+                barriers.push(settled(&t.resource));
             }
         }
         let first = (self.ring * PASSES_A_FRAME + self.used) * (READS + WRITES);
@@ -397,28 +431,43 @@ impl SmokeGpu {
             list.SetComputeRootConstantBufferView(0, self.upload.GetGPUVirtualAddress() + at as u64);
         }
         let scene = [color, depth];
-        let grid = [NX as u32 / 8, NX as u32 / 8, NZ as u32 / 8];
+        let groups = |cells: [i32; 3], by: i32| cells.map(|n| (n / by) as u32);
+        let other = |i: usize, base: usize| if i == base { base + 1 } else { base };
+        let (fine, wide) = (groups(FINE, 8), groups(WIDE, 8));
         if !self.noise_done {
             self.run(list, Pass::Noise, scene, &[NOISE], [16; 3]);
             self.noise_done = true;
         }
         if frame.dt > 0.0 || frame.reset != 0 {
-            self.run(list, Pass::Advect, scene, &[VEL_NEW], grid);
-            self.run(list, Pass::Diverge, scene, &[DIV], grid);
-            let other = |i: usize, base: usize| if i == base { base + 1 } else { base };
-            let next = other(self.press, PRESS);
-            self.run(list, Pass::Clear, scene, &[next], grid);
-            self.press = next;
+            // the air: carried along, its whirls kept, and nothing piling up or going through things
+            let next = other(self.vel, VEL);
+            self.run(list, Pass::Advect, scene, &[next], fine);
+            self.vel = next;
+            self.run(list, Pass::Curl, scene, &[CURL], fine);
+            let next = other(self.vel, VEL);
+            self.run(list, Pass::Confine, scene, &[next], fine);
+            self.vel = next;
+            self.run(list, Pass::Diverge, scene, &[DIV, PRESS], fine);
             for _ in 0..PRESSURE_STEPS {
-                let next = other(self.press, PRESS);
-                self.run(list, Pass::Jacobi, scene, &[next], grid);
-                self.press = next;
+                // (they write only the second; the first is any texture they do not read)
+                self.run(list, Pass::Red, scene, &[CURL, PRESS], [fine[0] / 2, fine[1], fine[2]]);
+                self.run(list, Pass::Black, scene, &[CURL, PRESS], [fine[0] / 2, fine[1], fine[2]]);
             }
-            self.run(list, Pass::Project, scene, &[VEL], grid);
+            let next = other(self.vel, VEL);
+            self.run(list, Pass::Project, scene, &[next], fine);
+            self.vel = next;
+            // the smoke in it, then the trail further out
+            self.run(list, Pass::Guess, scene, &[GUESS], fine);
             let next = other(self.gas, GAS);
-            self.run(list, Pass::Carry, scene, &[next], grid);
+            self.run(list, Pass::Carry, scene, &[next], fine);
             self.gas = next;
-            self.run(list, Pass::Bricks, scene, &[BRICK], [NX as u32 / 32, NX as u32 / 32, NZ as u32 / 32]);
+            let next = other(self.trail, TRAIL);
+            let dust = other(self.dust, DUST);
+            self.run(list, Pass::Trail, scene, &[next, dust], wide);
+            (self.trail, self.dust) = (next, dust);
+            self.run(list, Pass::FineBricks, scene, &[FINE_BRICK], groups(FINE, 32));
+            self.run(list, Pass::WideBricks, scene, &[WIDE_BRICK], groups(WIDE, 32));
+            self.run(list, Pass::Light, scene, &[LIGHT], groups(FINE, 16));
         }
         let next = if self.ambient == AMBIENT { AMBIENT + 1 } else { AMBIENT };
         self.run(list, Pass::Ambient, scene, &[next], [1; 3]);
@@ -449,6 +498,15 @@ impl SmokeGpu {
     }
 }
 
+fn settled(r: &ID3D12Resource) -> D3D12_RESOURCE_BARRIER {
+    D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+        // SAFETY: a copy of the pointer, never released (ManuallyDrop).
+        Anonymous: D3D12_RESOURCE_BARRIER_0 { UAV: ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER { pResource: unsafe { std::mem::transmute_copy(r) } }) },
+    }
+}
+
 /// A move of a texture between two states. It borrows the texture's pointer without counting it (the texture outlives
 /// the call it is used in).
 fn moved(r: &ID3D12Resource, from: D3D12_RESOURCE_STATES, to: D3D12_RESOURCE_STATES) -> D3D12_RESOURCE_BARRIER {
@@ -473,7 +531,9 @@ pub(super) mod tests {
     //! picture that comes out. `cargo test --lib smoke_on_a_card -- --ignored --nocapture`; with SMOKE_PICTURES set to
     //! a folder it also writes the pictures there.
     use super::*;
-    use crate::smoke::{self, Car, Smoke, Tyre, View, V3};
+    use crate::smoke::{Around, Car, Smoke, View};
+    use crate::smoke_scenes::{self as scenes, half, scene};
+    pub use crate::smoke_scenes::{car, look};
     use windows::core::Interface;
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
 
@@ -558,71 +618,6 @@ pub(super) mod tests {
         }
     }
 
-    fn half(h: u16) -> f32 {
-        let (e, m) = (i32::from(h >> 10 & 31), f32::from(h & 1023));
-        let v = if e == 0 { m / 1024.0 * 2f32.powi(-14) } else if e == 31 { f32::INFINITY } else { (1.0 + m / 1024.0) * 2f32.powi(e - 15) };
-        if h >> 15 == 1 { -v } else { v }
-    }
-
-    /// The made-up scene: colour and depth of a road, a sky and the car as a dark box.
-    fn scene(view: &View, car: &Car, size: [u32; 2]) -> (Vec<f32>, Vec<f32>) {
-        let (mut color, mut depth) = (Vec::new(), Vec::new());
-        for y in 0..size[1] {
-            for x in 0..size[0] {
-                let (u, v) = ((x as f32 + 0.5) / size[0] as f32 * 2.0 - 1.0, 1.0 - (y as f32 + 0.5) / size[1] as f32 * 2.0);
-                let ray = smoke::add(view.fwd, smoke::add(smoke::mul(view.right, u * view.tan[0]), smoke::mul(view.up, v * view.tan[1])));
-                let (mut t, mut c) = (5000.0f32, [0.35f32, 0.5, 0.8]);
-                if ray[2] < -1e-4 {
-                    let g = (car.ground() - view.at[2]) / ray[2];
-                    let at = smoke::add(view.at, smoke::mul(ray, g));
-                    let line = (at[0] - 4.0).abs() < 0.1 || ((at[0] + 4.0).abs() < 0.1 && at[1].rem_euclid(6.0) < 3.0);
-                    (t, c) = (g, if line { [0.6; 3] } else if at[0].abs() > 60.0 { [0.09, 0.14, 0.05] } else { [0.13, 0.13, 0.135] });
-                }
-                let o = smoke::sub(view.at, smoke::add(car.at, [0.0, 0.0, 0.15]));
-                let axes = [car.right, car.fwd, car.up];
-                let ext = [car.half[0], car.half[1], car.half[2] + 0.15];
-                let (mut n, mut f, mut face) = (0.0f32, 1e9f32, 0);
-                for k in 0..3 {
-                    let (p, d) = (smoke::dot(o, axes[k]), smoke::dot(ray, axes[k]));
-                    let (a, b) = ((-ext[k] - p) / d, (ext[k] - p) / d);
-                    if a.min(b) > n {
-                        (n, face) = (a.min(b), k);
-                    }
-                    f = f.min(a.max(b));
-                }
-                if n < f && n < t && n > 0.0 {
-                    (t, c) = (n, [[0.3, 0.02, 0.02], [0.22, 0.015, 0.015], [0.5, 0.05, 0.05]][face]);
-                }
-                color.extend([c[0], c[1], c[2], 1.0]);
-                depth.push(view.depth[1] / t.min(5000.0) - view.depth[0]);
-            }
-        }
-        (color, depth)
-    }
-
-    pub fn look(at: V3, to: V3) -> View {
-        let norm = |v: V3| smoke::mul(v, 1.0 / smoke::len(v));
-        let cross = |a: V3, b: V3| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-        let fwd = norm(smoke::sub(to, at));
-        let right = norm(cross(fwd, [0.0, 0.0, 1.0]));
-        let up = cross(right, fwd);
-        let row = |v: V3| [v[0], v[1], v[2], 0.0];
-        smoke::view(&[row(right), row(up), row(smoke::mul(fwd, -1.0)), row(at)], [0.1, 5000.0, 50.0, 16.0 / 9.0], [5000.0, 0.1], 50f32.to_radians()).unwrap()
-    }
-
-    pub fn car(at: V3, heading: f32, vel: V3, side: f32, along: f32) -> Car {
-        let (s, c) = heading.sin_cos();
-        let (fwd, right) = ([-s, c, 0.0], [c, s, 0.0]);
-        let place = |x: f32, y: f32| smoke::add(at, smoke::add(smoke::mul(right, x), smoke::add(smoke::mul(fwd, y), [0.0, 0.0, -0.6])));
-        let front = Tyre { on_ground: true, radius: 0.33, ..Default::default() };
-        let rear = Tyre { side, along, ..front };
-        Car {
-            at, right, fwd, up: [0.0, 0.0, 1.0], half: [0.9, 2.2, 0.4], vel, yaw: 0.0,
-            contact: [place(-0.8, 1.35), place(0.8, 1.35), place(-0.8, -1.35), place(0.8, -1.35)],
-            tyres: [front, front, rear, rear], ..Default::default()
-        }
-    }
-
     /// The made-up scene on the card: colour and depth, readable.
     pub fn textures(rig: &mut Rig, view: &View, car: &Car, size: [u32; 2]) -> (ID3D12Resource, ID3D12Resource) {
         let (sky, ground) = scene(view, car, size);
@@ -634,11 +629,10 @@ pub(super) mod tests {
     }
 
     /// Runs `seconds` of a drive and gives back the last picture with and without smoke, as linear colour.
-    fn film(rig: &mut Rig, name: &str, seconds: f32, size: [u32; 2], drive: impl Fn(f32) -> Car, camera: impl Fn(&Car) -> View) -> (Vec<f32>, Vec<f32>) {
+    fn film(rig: &mut Rig, name: &str, seconds: f32, size: [u32; 2], around: &Around, drive: &dyn Fn(f32) -> Car, camera: &dyn Fn(&Car) -> View) -> (Vec<f32>, Vec<f32>) {
         let mut gpu = SmokeGpu::new(&rig.device).expect("the smoke's shaders and textures");
         let mut state = Smoke::default();
         let dt = 1.0 / 25.0;
-        let low = size.map(|v| v / 2);
         let steps = (seconds / dt) as usize;
         let last = drive(steps as f32 * dt);
         let sky = scene(&camera(&last), &last, size).0;
@@ -647,7 +641,7 @@ pub(super) mod tests {
         for i in 0..=steps {
             let c = drive(i as f32 * dt);
             let v = camera(&c);
-            if let Some(f) = state.frame(Some(c), &v, dt, 2, 1.0, size, low) {
+            if let Some(f) = state.frame(Some(c), &v, dt, 2, 1.0, size, around) {
                 out = Some(gpu.record(&rig.list, &color, &depth, &f).unwrap());
                 rig.go();
             }
@@ -670,37 +664,10 @@ pub(super) mod tests {
         (with, sky)
     }
 
-    fn changed(with: &[f32], without: &[f32]) -> f32 {
-        let n = with.chunks(4).zip(without.chunks(4)).filter(|(a, b)| (0..3).any(|k| (a[k] - b[k]).abs() > 0.02 + 0.02 * b[k])).count();
-        n as f32 / (with.len() / 4) as f32
-    }
-
     #[test]
     #[ignore = "needs a graphics card (or a software one)"]
     fn smoke_on_a_card() {
         let mut rig = Rig::new();
-        let size = [480, 270];
-        // a burnout, far from the world's middle, as the game's map is
-        let far = [3000.0, -1200.0, 30.6];
-        let burn = |t: f32| car(far, 0.0, [0.0; 3], 0.0, if t > 0.1 { 14.0 } else { 0.0 });
-        let behind = |c: &Car| look(smoke::add(c.at, [5.0, -8.0, 2.4]), smoke::add(c.at, [0.0, -0.5, 0.3]));
-        let (with, without) = film(&mut rig, "burnout", 2.6, size, burn, behind);
-        assert!(with.iter().all(|v| v.is_finite()));
-        let share = changed(&with, &without);
-        assert!((0.03..0.9).contains(&share), "the smoke covers {share} of the picture");
-        // a drift round a circle at 15 m/s
-        let drift = |t: f32| {
-            let (r, w) = (22.0f32, 15.0 / 22.0f32);
-            let a = t * w;
-            let mut c = car([r * a.cos(), r * a.sin(), 0.6], a + 0.6, [-r * w * a.sin(), r * w * a.cos(), 0.0], if t > 0.2 { -8.0 } else { 0.0 }, 5.0);
-            c.yaw = w;
-            c
-        };
-        let chase = |c: &Car| look(smoke::add(c.at, smoke::add(smoke::mul(c.vel, -0.75), [0.0, 0.0, 3.6])), c.at);
-        let (with, without) = film(&mut rig, "drift", 2.6, size, drift, chase);
-        assert!(with.iter().all(|v| v.is_finite()));
-        assert!(changed(&with, &without) > 0.05);
-        let above = |c: &Car| look([0.0, -22.0, 30.0], [6.0, 6.0, c.ground()]);
-        film(&mut rig, "drift-from-above", 3.4, size, drift, above);
+        scenes::films(&mut |name, seconds, size, around, drive, camera| film(&mut rig, name, seconds, size, around, drive, camera));
     }
 }

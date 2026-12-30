@@ -1,15 +1,15 @@
-//! The outside car camera while the wheel drives: it follows the car, and the drift camera looks where the car goes.
+//! The outside car camera: the drift camera, which looks where the car goes. Without it the camera is the game's and the
+//! loader's, and the mod changes nothing about it.
 //!
-//! With the wheel no longer a pretend controller the game counts the player as on keyboard and mouse, and in that mode
-//! its follow camera does not swing back behind the car. The camera calls its auto-center update at one place with a
-//! flag; with the flag 0 the update springs the camera back behind the vehicle (FiveNine's truekeys,
-//! `crates/controls/src/camera.rs`: the call site, the function and its first bytes, for the same build). While the
-//! wheel drives and the mouse has not looked around for 1.5 s, the flag goes in as 0; otherwise the call is the game's
-//! own.
+//! The camera calls its auto-center update at one place with a flag; with the flag 0 the update springs the camera back
+//! behind the vehicle (FiveNine's truekeys, `crates/controls/src/camera.rs`: the call site, the function and its first
+//! bytes, for the same build). Until 0.66.0 the mod sent every call past the loader's own hook with the flag at 0 while
+//! the wheel drove, so a loader that was told to hold the view (F8 on jaxe) could not. Now every call goes on as it came.
 //!
-//! The drift camera (off until it is picked) lets that update run and then puts in its own heading
-//! ([`crate::drive_cam`]). Where the update keeps the heading: jaxe (`mousehook.rs`, which holds the camera still the
-//! same way) and WheelFFB (gorys4121). The height of the view stays the game's.
+//! The drift camera (off until it is picked) is the one exception: while the wheel drives and the mouse has not looked
+//! around for 1.5 s, it lets that update run with the flag 0 and then puts in its own heading ([`crate::drive_cam`]).
+//! Where the update keeps the heading: jaxe (`mousehook.rs`, which holds the camera still the same way) and WheelFFB
+//! (gorys4121). The height of the view stays the game's.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::Mutex;
@@ -34,8 +34,8 @@ const SPRING: usize = 0x80;
 const SPRING_GOAL: usize = 0x90;
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
-/// Where the call went before ours: the game's function, or another mod's hook on it (jaxe has one), which
-/// still gets every call the mod does not make follow.
+/// Where the call went before ours: the game's function, or another mod's hook on it (jaxe has one), which gets every
+/// call the drift camera does not take.
 static CHAIN: AtomicUsize = AtomicUsize::new(0);
 pub static INSTALLED: AtomicBool = AtomicBool::new(false);
 /// The device thread: the wheel drives a car now.
@@ -49,6 +49,9 @@ static DRIFT: Mutex<(Outside, u64)> = Mutex::new((Outside::NEW, 0));
 static USED: AtomicU32 = AtomicU32::new(0);
 static FURTHEST: AtomicU32 = AtomicU32::new(0);
 static STOOD_ASIDE: AtomicU32 = AtomicU32::new(0);
+// For the log: calls passed on while the wheel drove, and how many of them came with the game's own flag at "hold".
+static PASSED: AtomicU32 = AtomicU32::new(0);
+static HELD: AtomicU32 = AtomicU32::new(0);
 static TOLD: AtomicBool = AtomicBool::new(false);
 static ODD: AtomicBool = AtomicBool::new(false);
 
@@ -155,20 +158,28 @@ unsafe extern "system" fn auto_center(ac: usize, flag: u32) -> u64 {
         unsafe { super::first_person::from_outside(now) };
     }
     let driving = WHEEL_DRIVING.load(Relaxed);
-    if driving && looks_ahead(now) {
+    let share = DRIFT_SHARE.load(Relaxed);
+    if driving && share > 0 && looks_ahead(now) {
         // SAFETY: the game's own function with its flag cleared (the follow), past any other mod's hook.
         let r = unsafe { orig(ac, flag & !0xFF) };
-        let share = DRIFT_SHARE.load(Relaxed);
-        if share > 0 {
-            let _inside = super::watchdog::Inside::new(super::watchdog::IN_CAMERA);
-            // SAFETY: the object the update just ran on.
-            unsafe { drift(ac, share, now) };
-        }
+        let _inside = super::watchdog::Inside::new(super::watchdog::IN_CAMERA);
+        // SAFETY: the object the update just ran on.
+        unsafe { drift(ac, share, now) };
         return r;
+    }
+    if driving {
+        PASSED.fetch_add(1, Relaxed);
+        HELD.fetch_add(u32::from(flag & 0xFF != 0), Relaxed);
     }
     // SAFETY: the call as it was before ours (the game's, or the other mod's hook, same convention).
     let chain: unsafe extern "system" fn(usize, u32) -> u64 = unsafe { std::mem::transmute(CHAIN.load(Relaxed)) };
     unsafe { chain(ac, flag) }
+}
+
+/// The calls passed on since the last report, for the log.
+pub fn report_passed() -> Option<String> {
+    let (passed, held) = (PASSED.swap(0, Relaxed), HELD.swap(0, Relaxed));
+    (passed > 0).then(|| format!("car camera: left to the game and the loader {passed} times while the wheel drove; the game itself held the view in {held} of them"))
 }
 
 /// The drift camera's counts since the last call, for the log.
@@ -195,15 +206,18 @@ pub unsafe fn prepare(base: usize) -> Result<Prepared, String> {
     if have != AUTO_CENTER_HEAD {
         return Err(format!("the auto-center update is not as expected: {}", hook::culprit(have, base + AUTO_CENTER)));
     }
-    // another mod's hook on the call (jaxe's): it is kept for every call the mod does not make follow
+    // another mod's hook on the call (jaxe's): it is kept for every call the drift camera does not take
     // SAFETY: the game's code; a call rel32 is checked for first.
     let Some(target) = (unsafe { hook::call_target(base + AUTO_CENTER_CALL) }) else {
         return Err("the auto-center call is not a call".into());
     };
     CHAIN.store(target, Relaxed);
     if target != base + AUTO_CENTER {
-        let who = hook::owner(target).unwrap_or_else(|| "a page outside any module; not sure which mod".into());
-        super::log::line(format!("car camera: another mod hooks the auto-center call ({who}, at {target:#x}); it keeps it except while the wheel drives with the mouse resting"));
+        let who = hook::owner(target).unwrap_or_else(|| {
+            // WingVIn turns the view with the mouse there (its crates/rico/src/turn.rs, the same call).
+            if super::wingvin::hosted() { "a page outside any module; WingVIn itself hooks this call, so most likely its own" } else { "a page outside any module; not sure which mod" }.into()
+        });
+        super::log::line(format!("car camera: another mod hooks the auto-center call ({who}, at {target:#x}); it keeps it, except while the drift camera turns the view"));
     }
     // SAFETY: the call site, checked as a call to `target` just now.
     unsafe { hook::prepare_redirect(base + AUTO_CENTER_CALL, 0xE8, target, &[], auto_center as *const () as usize) }.map_err(|e| e.to_string())
@@ -267,6 +281,33 @@ mod tests {
         g.ac[ANSWER_PTR / 8] = 0;
         g.turn(&mut (Outside::NEW, 0), -0.5, 1_000);
         assert_eq!(g.at(SPRING), 1.0, "no answer to write: nothing is");
+    }
+
+    static LOADER: AtomicU32 = AtomicU32::new(0);
+    static GAME: AtomicU32 = AtomicU32::new(0);
+    unsafe extern "system" fn loaders_hook(_: usize, flag: u32) -> u64 {
+        LOADER.store(flag, Relaxed);
+        1
+    }
+    unsafe extern "system" fn games_update(_: usize, flag: u32) -> u64 {
+        GAME.store(flag, Relaxed);
+        2
+    }
+
+    /// 0.66.0 on jaxe: with the wheel driving the view went back behind the car whatever F8 and the mouse said.
+    #[test]
+    fn the_view_is_the_loaders_while_the_wheel_drives() {
+        BASE.store((games_update as *const () as usize).wrapping_sub(AUTO_CENTER), Relaxed);
+        CHAIN.store(loaders_hook as *const () as usize, Relaxed);
+        WHEEL_DRIVING.store(true, Relaxed);
+        DRIFT_SHARE.store(0, Relaxed);
+        for flag in [0x100, 0x101] {
+            // SAFETY: the stand-ins above take any object.
+            assert_eq!(unsafe { auto_center(0, flag) }, 1, "the loader's hook gets the call");
+            assert_eq!((LOADER.load(Relaxed), GAME.load(Relaxed)), (flag, 0), "as it came, and nothing goes past it");
+        }
+        assert!(report_passed().is_some_and(|l| l.contains("loader 2 times") && l.contains("in 1 of them")));
+        WHEEL_DRIVING.store(false, Relaxed);
     }
 
     #[test]

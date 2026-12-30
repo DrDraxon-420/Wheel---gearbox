@@ -150,6 +150,9 @@ static SHOWN_VEH: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 static SHOWN_AT: AtomicU64 = AtomicU64::new(0);
 static SHOWN_REVS: AtomicU32 = AtomicU32::new(0);
 static SHOWN_RPM: AtomicU32 = AtomicU32::new(0);
+/// Idle as a share of the top revs, and how many forward gears.
+static SHOWN_IDLE: AtomicU32 = AtomicU32::new(0);
+static SHOWN_GEARS: AtomicI32 = AtomicI32::new(0);
 static REFUSED_AT: AtomicU64 = AtomicU64::new(0);
 
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -340,6 +343,10 @@ pub fn filter_pad(buttons: u32, real: u32, left_trigger: f32, right_trigger: f32
     // (not while the H-shifter picks the gear)
     if shift != 0 && !h_active() {
         PENDING.fetch_add(shift, Relaxed);
+        static TOLD: AtomicBool = AtomicBool::new(false);
+        if !TOLD.swap(true, Relaxed) {
+            log::line(format!("gearbox: first shift from a controller ({})", if shift > 0 { "up" } else { "down" }));
+        }
     }
     out
 }
@@ -742,6 +749,8 @@ unsafe fn update_entered_body(regs: *mut Regs) {
     if player && b.sane() {
         let share = if redline > 0.0 { (revs_now / redline).clamp(0.0, 1.5) } else { 0.0 };
         SHOWN_REVS.store(share.to_bits(), Relaxed);
+        SHOWN_IDLE.store(if redline > 0.0 { idle / redline } else { 0.0 }.to_bits(), Relaxed);
+        SHOWN_GEARS.store(b.gears - b.first, Relaxed);
         SHOWN_RPM.store((revs_now * 9.549_297).max(0.0) as u32, Relaxed);
         let raw_gear = crate::hshifter::effective_gear(false,b.engaged,b.reverse,b.first);
         if veh != [SHOWN_VEH[0].load(Relaxed),SHOWN_VEH[1].load(Relaxed)] {
@@ -1336,6 +1345,11 @@ pub fn effective_gear() -> i32 {
 #[no_mangle]
 pub extern "system" fn wg_effective_gear_v1() -> i32 {
     effective_gear()
+}
+
+/// Idle as a share of the top revs, and how many forward gears; good while [`effective_gear`] is.
+pub fn idle_and_gears() -> (f32, i32) {
+    (f32::from_bits(SHOWN_IDLE.load(Relaxed)), SHOWN_GEARS.load(Relaxed))
 }
 
 pub fn reading() -> Shown {

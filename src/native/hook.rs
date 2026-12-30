@@ -145,17 +145,68 @@ fn after_code(after: usize) -> Vec<u8> {
     c
 }
 
-/// One writable page within `rel32` reach of `base` (searched 1 GiB each
-/// side, 64 KiB steps). Leaked: title code jumps into it for the life of
-/// the process.
+const PAGE: usize = 4096;
+/// How far a page may lie from the code that jumps into it: `rel32`'s 2 GiB, less room for both ends.
+const REACH: usize = (1 << 31) - 0x2_0000;
+
+/// Pages kept for thunks before the game had a chance to take everything around itself (see [`super::wingvin`]).
+struct Kept {
+    next: usize,
+    end: usize,
+    used: usize,
+}
+
+static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(Kept { next: 0, end: 0, used: 0 });
+
+impl Kept {
+    /// The next page, if there is one and code at `base` can jump into it.
+    fn take(&mut self, base: usize) -> Option<usize> {
+        let page = self.next;
+        if page + PAGE > self.end || page.abs_diff(base) > REACH {
+            return None;
+        }
+        self.next += PAGE;
+        self.used += 1;
+        Some(page)
+    }
+}
+
+/// Thunks go into the writable pages of `at..at + len` first from now on. They are the mod's for good.
+pub fn keep(at: usize, len: usize) {
+    *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Kept { next: at, end: at + len, used: 0 };
+}
+
+/// How many of the kept pages are used, and how many are left.
+pub fn kept() -> (usize, usize) {
+    let k = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    (k.used, (k.end - k.next) / PAGE)
+}
+
+/// `len` writable bytes in one piece within reach of all of `image`, from Windows itself. Leaked.
+pub fn block_beside(image: std::ops::Range<usize>, len: usize) -> Option<usize> {
+    const GRANULE: usize = 0x1_0000;
+    let below = (1..=REACH / GRANULE).filter_map(|k| (image.start & !(GRANULE - 1)).checked_sub(len.next_multiple_of(GRANULE) + (k - 1) * GRANULE));
+    let above = (0..REACH / GRANULE).map(|k| image.end.next_multiple_of(GRANULE) + k * GRANULE);
+    below.take_while(|p| image.end - p <= REACH).chain(above.take_while(|p| p + len - image.start <= REACH)).find_map(|hint| {
+        // SAFETY: a fresh allocation at a free address, or null.
+        let p = unsafe { VirtualAlloc(hint as *const core::ffi::c_void, len, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
+        (!p.is_null()).then_some(p as usize)
+    })
+}
+
+/// One writable page within `rel32` reach of `base`: a kept one, or else one from Windows (64 KiB steps, nearest
+/// first). Leaked: title code jumps into it for the life of the process.
 fn near(base: usize) -> Result<*mut u8> {
+    if let Some(page) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).take(base) {
+        return Ok(page as *mut u8);
+    }
     const GRANULE: usize = 0x1_0000;
     let above = base.next_multiple_of(GRANULE);
-    for k in 0..(1usize << 14) {
+    for k in 0..REACH / GRANULE {
         for hint in [base.checked_sub((k + 1) * GRANULE), Some(above + k * GRANULE)] {
             let Some(hint) = hint else { continue };
             // SAFETY: a fresh allocation at a free address, or null.
-            let p = unsafe { VirtualAlloc(hint as *const core::ffi::c_void, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
+            let p = unsafe { VirtualAlloc(hint as *const core::ffi::c_void, PAGE, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
             if !p.is_null() {
                 return Ok(p.cast());
             }
@@ -166,15 +217,19 @@ fn near(base: usize) -> Result<*mut u8> {
 
 /// Our code on a fresh page near `near_to`, made executable.
 fn place(near_to: usize, code: &[u8]) -> Result<usize> {
-    if code.len() > 4096 {
+    if code.len() > PAGE {
         bail!("hook thunk too large");
     }
     let page = near(near_to)?;
     // SAFETY: a fresh writable page of ours, 4096 bytes.
     unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), page, code.len()) };
+    // A page from WingVIn is on its books, so it is told; any other page it does not know, and says no.
+    if super::wingvin::seal(page as usize, PAGE) {
+        return Ok(page as usize);
+    }
     let mut old = 0;
     // SAFETY: our page.
-    if unsafe { VirtualProtect(page as _, 4096, PAGE_EXECUTE_READ, &mut old) } == 0 {
+    if unsafe { VirtualProtect(page as _, PAGE, PAGE_EXECUTE_READ, &mut old) } == 0 {
         bail!("VirtualProtect(hook thunk) failed: {}", std::io::Error::last_os_error());
     }
     Ok(page as usize)
@@ -407,6 +462,10 @@ const CONTEXT_CONTROL_AMD64: u32 = 0x0010_0001;
 /// # Safety
 /// Every `Prepared` came from [`prepare_entry`] on code that is still as it was then.
 pub unsafe fn commit(hooks: &[Prepared]) -> Result<()> {
+    // SAFETY: the caller's promise.
+    if unsafe { super::wingvin::write(hooks) } {
+        return Ok(());
+    }
     let me = unsafe { GetCurrentThreadId() };
     let pid = unsafe { GetCurrentProcessId() };
     for _attempt in 0..100 {
@@ -498,7 +557,20 @@ pub fn after_stub(after: After) -> Result<usize> {
 
 #[cfg(test)]
 mod portable_tests {
-    use super::jump_target;
+    use super::{jump_target, Kept, PAGE, REACH};
+
+    /// 0.64.0 in WingVIn: "no free page near the image for hook thunks", as the game had taken everything around itself
+    /// by its first frame. The pages are kept before that now, and handed out one by one.
+    #[test]
+    fn kept_pages_serve_the_hooks_when_nothing_near_the_game_is_free() {
+        let game = 0x1_4000_0000usize;
+        let at = 0xD000_0000usize;
+        let mut kept = Kept { next: at, end: at + 2 * PAGE, used: 0 };
+        assert_eq!(kept.take(at + REACH + 2 * PAGE), None, "too far for the jump: left for others");
+        assert_eq!([kept.take(game), kept.take(game + 0xB00_0000), kept.take(game)], [Some(at), Some(at + PAGE), None]);
+        assert_eq!(kept.used, 2);
+        assert_eq!(Kept { next: 0, end: 0, used: 0 }.take(game), None, "every other loader: nothing kept");
+    }
 
     #[test]
     fn hook_jumps_are_read_in_both_forms() {

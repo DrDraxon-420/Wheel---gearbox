@@ -90,8 +90,9 @@ impl Memory<'_> {
 /// How the game's code reaches the block it keeps for each thread. A loader may have changed that to a call of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reach {
-    /// As the game was built: by the number its header names.
-    Own,
+    /// The way the game was built: by the number its header names, in the list of thread blocks at this place of the
+    /// thread's own record. Windows keeps that list at 0x58; WingVIn gives the game a list of its own.
+    Own(usize),
     /// Through a loader's helper at this address, which names the number ([`helper_slot`]).
     Helper(usize),
     Unknown,
@@ -99,10 +100,16 @@ pub enum Reach {
 pub const REACH_BYTES: usize = 9;
 pub const HELPER_BYTES: usize = 17;
 const THREAD_ARRAY: [u8; 9] = [0x65, 0x48, 0x8B, 0x04, 0x25, 0x58, 0, 0, 0];
+/// Where Windows keeps the list of a thread's blocks, in the thread's own record.
+pub const WINDOWS_LIST: usize = 0x58;
+/// The 64 cells programs may ask Windows for there, 8 bytes each. WingVIn's list hangs in one of them, and it changes only
+/// this number in the game's instruction (its crates/pengvin-loader/src/windows_tls.rs).
+const SPARE_CELLS: std::ops::Range<usize> = 0x1480..0x1680;
 
 pub fn reach(code: &[u8; REACH_BYTES], at: usize) -> Reach {
-    if *code == THREAD_ARRAY {
-        return Reach::Own;
+    if code[..5] == THREAD_ARRAY[..5] {
+        let list = u32::from_le_bytes([code[5], code[6], code[7], code[8]]) as usize;
+        return if list == WINDOWS_LIST || (SPARE_CELLS.contains(&list) && list % 8 == 0) { Reach::Own(list) } else { Reach::Unknown };
     }
     match *code {
         [0xE8, a, b, c, d, 0x0F, 0x1F, 0x40, 0x00] => Reach::Helper((at + 5).wrapping_add_signed(i32::from_le_bytes([a, b, c, d]) as isize)),
@@ -417,7 +424,7 @@ pub mod tests {
 
     #[test]
     fn the_games_thread_block_is_found_on_both_kinds_of_loader() {
-        assert_eq!(reach(&THREAD_ARRAY, 0x1000), Reach::Own);
+        assert_eq!(reach(&THREAD_ARRAY, 0x1000), Reach::Own(0x58));
         assert_eq!(reach(&[0xE8, 0x10, 0, 0, 0, 0x0F, 0x1F, 0x40, 0], 0x1000), Reach::Helper(0x1015));
         assert_eq!(reach(&[0xE8, 0xF0, 0xFF, 0xFF, 0xFF, 0x0F, 0x1F, 0x40, 0], 0x1000), Reach::Helper(0xFF5));
         assert_eq!(reach(&[0x90; 9], 0x1000), Reach::Unknown);
@@ -432,6 +439,19 @@ pub mod tests {
         helper[12] = 0x58;
         helper[16] = 0x90;
         assert_eq!(helper_slot(&helper), None);
+    }
+
+    /// 0.64.1 did not know this form, so there was no partner in WingVIn.
+    #[test]
+    fn wingvins_own_list_of_thread_blocks_is_followed() {
+        let at = |list: u32| {
+            let mut code = THREAD_ARRAY;
+            code[5..].copy_from_slice(&list.to_le_bytes());
+            reach(&code, 0x1000)
+        };
+        assert_eq!([at(0x1480), at(0x14A8), at(0x1678)], [Reach::Own(0x1480), Reach::Own(0x14A8), Reach::Own(0x1678)]);
+        // the record's other fields are none
+        assert_eq!([at(0x30), at(0x60), at(0x1478), at(0x1484), at(0x1680), at(0xFFFF_FFF8)], [Reach::Unknown; 6]);
     }
 
     #[test]

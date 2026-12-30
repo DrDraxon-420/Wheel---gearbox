@@ -1,6 +1,8 @@
-//! Tyre smoke, the plain part: how hot a tyre gets and how much it smokes, the box of air around the car, the
-//! camera's numbers for the shaders, and finding the place the FSR call goes through. The drawing is
-//! `native::smoke_gpu` with `smoke/smoke.hlsl`; the game side is `native::smoke`.
+//! Tyre smoke, the plain part: how hot a tyre gets and how much it smokes, when the game's own smoke is started and how
+//! big, the air around the car, the camera's numbers for the shaders, and finding the place the FSR call goes through.
+//! The drawing is `native::smoke_gpu` with `smoke/smoke.hlsl`; the game side is `native::smoke` and `native::game_smoke`.
+
+use crate::ground::{raise, Flying, Ground, Raised, BITS, GIVES, GROUNDS};
 
 pub type V3 = [f32; 3];
 
@@ -35,10 +37,19 @@ pub fn amount(level: u32) -> (f32, f32) {
     }
 }
 
-/// The grid, as in smoke.hlsl.
-pub const NX: i32 = 256;
-pub const NZ: i32 = 32;
-pub const CELL: f32 = 0.25;
+/// The menu's kinds of smoke: drawn by us, or the game's own effect started once more at each sliding tyre.
+pub const KINDS: &[&str] = &["3D smoke", "The game's own, fuller"];
+
+/// The two grids, as in smoke.hlsl: the simulated air around the car, and the wide one the trail drifts in.
+pub const FINE: [i32; 3] = [128, 128, 64];
+pub const FINE_CELL: f32 = 0.125;
+pub const WIDE: [i32; 3] = [256, 256, 32];
+pub const WIDE_CELL: f32 = 0.375;
+/// Other cars the smoke is pushed by, at most, and how near they have to be (m).
+pub const CARS: usize = 6;
+pub const CARS_WITHIN: f32 = 30.0;
+/// The longest step the air takes at once (seconds): down to ten pictures a second the smoke keeps real time.
+pub const LONGEST: f32 = 0.1;
 /// Smoke is kept and drawn this long after the last tyre stopped smoking, then all of it rests (seconds).
 pub const REST_AFTER: f64 = 14.0;
 
@@ -87,6 +98,47 @@ impl Heat {
     }
 }
 
+/// What to do with the game's own effect at a tyre.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Puff {
+    Nothing,
+    Start(f32),
+    Scale(f32),
+    Stop,
+}
+
+/// The game's effect at one tyre: started when the tyre smokes, as big as it slides, stopped when it grips.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Puffer {
+    running: Option<f32>,
+}
+
+impl Puffer {
+    /// `smoke`: how much the tyre smokes, 0..1; `gives`: the menu's amount. The gap between starting and stopping keeps
+    /// a tyre on the edge from flickering.
+    pub fn step(&mut self, smoke: f32, gives: f32) -> Puff {
+        let size = (0.55 + 0.75 * smoke.clamp(0.0, 1.0)) * (0.55 + 0.45 * gives);
+        match self.running {
+            None if smoke > 0.12 => {
+                self.running = Some(size);
+                Puff::Start(size)
+            }
+            Some(_) if smoke <= 0.04 => {
+                self.running = None;
+                Puff::Stop
+            }
+            Some(was) if (size - was).abs() > 0.02 => {
+                self.running = Some(size);
+                Puff::Scale(size)
+            }
+            _ => Puff::Nothing,
+        }
+    }
+    pub fn stop(&mut self) -> bool {
+        self.running.take().is_some()
+    }
+}
+
 /// The car as the game had it in one frame.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Car {
@@ -102,13 +154,46 @@ pub struct Car {
     /// Where each tyre meets the road.
     pub contact: [V3; 4],
     pub tyres: [Tyre; 4],
+    /// The same places from the car's own middle: right, ahead, up.
+    pub local: [V3; 4],
+    /// What each tyre stands on.
+    pub under: [Ground; 4],
+    /// How wet the road is, 0..1.
+    pub wet: f32,
     /// How much each smokes, 0..1.
     pub smoke: [f32; 4],
+}
+
+/// A wet road cools the tyre and washes most of the smoke away.
+pub fn dry_share(wet: f32) -> f32 {
+    1.0 - 0.7 * if wet.is_finite() { wet.clamp(0.0, 1.0) } else { 0.0 }
 }
 
 impl Car {
     pub fn ground(&self) -> f32 {
         self.contact.iter().map(|c| c[2]).fold(f32::INFINITY, f32::min)
+    }
+
+    /// How the road leans under the car (rise a metre, east and north), from where its four tyres stand; `None` when one
+    /// of them is in the air.
+    pub fn slope(&self) -> Option<[f32; 2]> {
+        if !self.tyres.iter().all(|t| t.on_ground) {
+            return None;
+        }
+        let c = &self.contact;
+        let lean = |a: V3, b: V3| {
+            let flat = (a[0] - b[0]).hypot(a[1] - b[1]);
+            if flat > 0.5 { ((a[2] - b[2]) / flat).clamp(-0.35, 0.35) } else { 0.0 }
+        };
+        let ahead = (lean(c[0], c[2]) + lean(c[1], c[3])) / 2.0;
+        let aside = (lean(c[1], c[0]) + lean(c[3], c[2])) / 2.0;
+        let flat = |v: V3| {
+            let n = v[0].hypot(v[1]).max(1e-3);
+            [v[0] / n, v[1] / n]
+        };
+        let (f, r) = (flat(self.fwd), flat(self.right));
+        let s = [f[0] * ahead + r[0] * aside, f[1] * ahead + r[1] * aside];
+        s.iter().all(|v| v.is_finite()).then_some(s)
     }
 
     /// The speed tyre `i` throws its smoke at: some of the car's own, some of the tread's (a spinning wheel throws
@@ -122,13 +207,54 @@ impl Car {
     }
 }
 
-/// Where the box of air lies: around the car, further back the faster it goes, so that the smoke it leaves stays in.
-pub fn origin(car: &Car) -> [i32; 3] {
+/// Where a grid lies: around the car, further back the faster it goes, so that the smoke it leaves stays in.
+pub fn origin(car: &Car, cells: [i32; 3], cell: f32, lag: f32, most: f32, below: i32) -> [i32; 3] {
     let speed = car.vel[0].hypot(car.vel[1]);
-    let back = (speed * 0.9).min(20.0) / speed.max(0.1);
+    let back = (speed * lag).min(most) / speed.max(0.1);
+    let at = |v: f32| (v / cell).floor() as i32;
     let c = [car.at[0] - car.vel[0] * back, car.at[1] - car.vel[1] * back];
-    let cell = |v: f32| (v / CELL).floor() as i32;
-    [cell(c[0]) - NX / 2, cell(c[1]) - NX / 2, cell(car.ground()) - 5]
+    [at(c[0]) - cells[0] / 2, at(c[1]) - cells[1] / 2, at(car.ground()) - below]
+}
+fn origins(car: &Car) -> [[i32; 3]; 2] {
+    [origin(car, FINE, FINE_CELL, 0.16, 3.5, 4), origin(car, WIDE, WIDE_CELL, 1.1, 30.0, 6)]
+}
+
+/// The size the smoke itself is drawn at: half the picture's, and never more than 620 lines (it is soft anyway).
+pub fn low_size(render: [u32; 2]) -> [u32; 2] {
+    let k = (620.0 / render[1].max(1) as f32).min(0.5);
+    render.map(|v| ((v as f32 * k) as u32).max(32))
+}
+
+/// The direction to the sun or the moon as the smoke uses it; a plain one from above when the game's is not known.
+pub fn light(read: Option<V3>) -> V3 {
+    let mut d = read.filter(|d| finite(*d) && (len(*d) - 1.0).abs() < 0.05).unwrap_or([0.35, 0.25, 0.90]);
+    if d[2] < -0.02 {
+        d = mul(d, -1.0);
+    }
+    d[2] = d[2].max(0.15);
+    mul(d, 1.0 / len(d))
+}
+
+/// Another car: its middle, its axes and half sizes, its speed (the shaders' four rows).
+pub type Other = [[f32; 4]; 4];
+
+pub fn other(v: &crate::lead::Vehicle, ago: f32) -> Other {
+    let (fwd, right) = ([v.heading.0, v.heading.1, 0.0], [v.heading.1, -v.heading.0, 0.0]);
+    let (low, high) = v.size;
+    let mid = |k: usize| (low[k] + high[k]) / 2.0;
+    let vel = [v.vel.0, v.vel.1, v.vel.2];
+    let at = add(add([v.pos.0, v.pos.1, v.pos.2 + mid(2)], mul(vel, ago)), add(mul(right, mid(0)), mul(fwd, mid(1))));
+    let row = |a: V3, w: f32| [a[0], a[1], a[2], w];
+    [row(at, (high[0] - low[0]) * 0.43), row(right, (high[1] - low[1]) * 0.48), row(fwd, (high[2] - low[2]) * 0.5), row(vel, 0.0)]
+}
+
+/// What else the picture's smoke has to do with.
+#[derive(Clone, Debug, Default)]
+pub struct Around {
+    pub light: Option<V3>,
+    pub others: Vec<Other>,
+    /// Dust, bits and spray are wanted too.
+    pub ground: bool,
 }
 
 /// The camera of the picture being drawn, from the game's own record of it.
@@ -206,12 +332,16 @@ pub fn find_call(words: &[usize], calls: &[usize; 5], code: impl Fn(usize) -> bo
 
 /// What the shaders are told each frame (`cbuffer Frame`).
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Frame {
     pub org: [i32; 3],
     pub dt: f32,
     pub org_before: [i32; 3],
     pub time: f32,
+    pub wide: [i32; 3],
+    pub spare: f32,
+    pub wide_before: [i32; 3],
+    pub cars: f32,
     pub car_at: V3,
     pub half_w: f32,
     pub car_right: V3,
@@ -243,6 +373,41 @@ pub struct Frame {
     pub reset: u32,
     pub ambient_keep: f32,
     pub has_car: f32,
+    pub light: V3,
+    pub shade: f32,
+    pub slope: [f32; 2],
+    pub spare2: [f32; 2],
+    pub other: [Other; CARS],
+    /// Dust from each tyre, how much it spins.
+    pub dirt: [[f32; 4]; 4],
+    pub dust_tint: V3,
+    pub dust_follow: f32,
+    pub dust_half: f32,
+    pub dust_thick: f32,
+    /// 0 no dust anywhere, 1 it starts with this picture, 2 it goes on.
+    pub dusty: f32,
+    pub bits: f32,
+    pub gives_back: f32,
+    pub spare3: V3,
+    pub bit_tint: [[f32; 4]; GROUNDS],
+    pub bit: [[[f32; 4]; 2]; BITS],
+}
+
+// The places smoke.hlsl reads them from, checked while compiling.
+const _: () = {
+    assert!(std::mem::size_of::<Frame>() == 16 * 326);
+    assert!(std::mem::offset_of!(Frame, other) == 31 * 16);
+    assert!(std::mem::offset_of!(Frame, dirt) == 55 * 16);
+    assert!(std::mem::offset_of!(Frame, dusty) == 60 * 16 + 8);
+    assert!(std::mem::offset_of!(Frame, bit_tint) == 62 * 16);
+    assert!(std::mem::offset_of!(Frame, bit) == 70 * 16);
+};
+
+impl Default for Frame {
+    fn default() -> Frame {
+        // SAFETY: numbers only, for which all zero is a value.
+        unsafe { std::mem::zeroed() }
+    }
 }
 
 /// The smoke from frame to frame.
@@ -251,27 +416,50 @@ pub struct Smoke {
     heat: Heat,
     time: f64,
     last_smoke: Option<f64>,
-    org: Option<[i32; 3]>,
+    org: Option<[[i32; 3]; 2]>,
+    slope: [f32; 2],
     before: Option<[V3; 4]>,
     /// Where the tyres smoked lately, and when: the part of the world worth drawing.
     trail: std::collections::VecDeque<(f64, V3)>,
     car: Option<Car>,
     frame_no: u32,
+    flying: Flying,
+    last_dust: Option<f64>,
+    dusty: bool,
 }
 
 impl Smoke {
+    /// Bits of dirt, grass or water in the air.
+    pub fn bits(&self) -> usize {
+        self.flying.count()
+    }
+
+    /// Nothing in the air and nothing to draw.
+    pub fn resting(&self) -> bool {
+        self.org.is_none()
+    }
+
     /// One picture on. `car`: the car in this picture, `None` on foot. `dt`: seconds since the last one, 0 while the
     /// game is paused. `None`: nothing to simulate or draw.
-    pub fn frame(&mut self, car: Option<Car>, view: &View, dt: f32, level: u32, bright: f32, render: [u32; 2], low: [u32; 2]) -> Option<Frame> {
-        let dt = if dt.is_finite() { dt.clamp(0.0, 0.05) } else { 0.0 };
+    pub fn frame(&mut self, car: Option<Car>, view: &View, dt: f32, level: u32, bright: f32, render: [u32; 2], around: &Around) -> Option<Frame> {
+        let dt = if dt.is_finite() { dt.clamp(0.0, LONGEST) } else { 0.0 };
         self.time += f64::from(dt);
         let (thick, gives) = amount(level);
         let now = self.time;
         let has_car = car.is_some();
         let mut smoking = false;
+        let (mut raised, mut raising) = ([Raised::default(); 4], false);
         if let Some(mut c) = car {
-            c.smoke = self.heat.step(&c.tyres, dt).map(|s| s * gives);
-            smoking = c.smoke.iter().any(|s| *s > 0.01);
+            c.smoke = self.heat.step(&c.tyres, dt).map(|s| s * gives * dry_share(c.wet));
+            if around.ground {
+                raised = raise(&c);
+                for r in &mut raised {
+                    // a breath of it is not worth the card's time
+                    (r.dust, r.bits) = if r.dust.max(r.bits) < 0.06 { (0.0, 0.0) } else { (r.dust * gives, r.bits * gives) };
+                }
+            }
+            raising = raised.iter().any(|r| r.dust.max(r.bits) > 0.0);
+            smoking = raising || c.smoke.iter().any(|s| *s > 0.01);
             self.car = Some(c);
         } else {
             self.heat = Heat::default();
@@ -282,6 +470,8 @@ impl Smoke {
             self.trail.clear();
             self.org = None;
             self.before = None;
+            self.flying.clear();
+            (self.last_dust, self.dusty) = (None, false);
             return None;
         }
         let c = self.car?;
@@ -294,21 +484,31 @@ impl Smoke {
             self.last_smoke = Some(now);
         }
         // On foot, or stopped: the box stays where it is.
-        let org = if has_car { origin(&c) } else { self.org.unwrap_or_else(|| origin(&c)) };
+        let org = if has_car { origins(&c) } else { self.org.unwrap_or_else(|| origins(&c)) };
         let org_before = self.org.unwrap_or(org);
         self.org = Some(org);
+        if let Some(s) = c.slope().filter(|_| has_car) {
+            let k = if reset { 1.0 } else { 1.0 - (-dt * 6.0).exp() };
+            self.slope = [0, 1].map(|i| self.slope[i] + (s[i] - self.slope[i]) * k);
+        }
         for (i, at) in c.contact.iter().enumerate() {
             let due = self.trail.back().is_none_or(|(t, p)| now - t > 0.1 || len(sub(*p, *at)) > 3.0);
-            if has_car && c.smoke[i] > 0.01 && due {
+            if has_car && (c.smoke[i] > 0.01 || raised[i].dust > 0.0) && due {
                 self.trail.push_back((now, *at));
             }
         }
-        while self.trail.front().is_some_and(|(t, _)| now - t > REST_AFTER) || self.trail.len() > 400 {
+        while self.trail.front().is_some_and(|(t, _)| now - t > REST_AFTER) || self.trail.len() > 700 {
             self.trail.pop_front();
         }
+        // Only cars near enough to matter, the nearest first.
+        let away = |o: &Other| len(sub([o[0][0], o[0][1], o[0][2]], c.at));
+        let mut others: Vec<Other> = around.others.iter().copied().filter(|o| o.iter().flatten().all(|v| v.is_finite()) && away(o) < CARS_WITHIN).collect();
+        others.sort_by(|a, b| away(a).total_cmp(&away(b)));
+        others.truncate(CARS);
         let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         for (t, p) in &self.trail {
-            let r = 2.0 + ((now - t) as f32 * 1.2).min(6.0);
+            // it spreads; a car driving through takes some of it along
+            let r = 2.0 + ((now - t) as f32 * 1.2).min(5.0) + if others.is_empty() { 0.0 } else { ((now - t) as f32 * 6.0).min(6.0) };
             for k in 0..3 {
                 let (down, up) = if k == 2 { (1.0, r) } else { (r, r) };
                 lo[k] = lo[k].min(p[k] - down);
@@ -321,13 +521,28 @@ impl Smoke {
         let before = self.before.filter(|b| b.iter().zip(&c.contact).all(|(b, n)| len(sub(*b, *n)) < 5.0)).unwrap_or(c.contact);
         self.before = has_car.then_some(c.contact);
         self.frame_no = self.frame_no.wrapping_add(1);
+        // The road's height under the car's middle: its tyres stand around it.
+        let road = if c.slope().is_some() { c.contact.iter().map(|p| p[2]).sum::<f32>() / 4.0 } else { c.ground() };
+        let slope = self.slope;
+        let height = |p: V3| road + slope[0] * (p[0] - c.at[0]).clamp(-25.0, 25.0) + slope[1] * (p[1] - c.at[1]).clamp(-25.0, 25.0);
+        self.flying.step(has_car.then_some((&c, &raised)), height, dt);
+        if raising {
+            self.last_dust = Some(now);
+        }
+        let dust = self.last_dust.is_some_and(|t| now - t < REST_AFTER);
+        let went_on = std::mem::replace(&mut self.dusty, dust) && !reset;
+        let seen = self.flying.seen_by(view);
         let four = |v: V3, w: f32| [v[0], v[1], v[2], w];
         let gives = |i: usize| if has_car { c.smoke[i] } else { 0.0 };
         Some(Frame {
-            org,
+            org: org[0],
             dt,
-            org_before,
+            org_before: org_before[0],
             time: (now % 3000.0) as f32,
+            wide: org[1],
+            spare: 0.0,
+            wide_before: org_before[1],
+            cars: others.len() as f32,
             car_at: c.at,
             half_w: c.half[0],
             car_right: c.right,
@@ -335,12 +550,12 @@ impl Smoke {
             car_fwd: c.fwd,
             half_h: c.half[2],
             car_up: c.up,
-            ground: c.ground(),
+            ground: road,
             car_vel: c.vel,
             yaw: c.yaw,
             wheel: std::array::from_fn(|i| four(c.contact[i], gives(i))),
             wheel_before: std::array::from_fn(|i| four(before[i], c.tyres[i].radius)),
-            throw: std::array::from_fn(|i| four(c.throw(i), 0.0)),
+            throw: std::array::from_fn(|i| four(c.throw(i), dot(c.vel, c.fwd) + c.tyres[i].along)),
             cam_at: view.at,
             tan_x: view.tan[0],
             cam_right: view.right,
@@ -350,7 +565,7 @@ impl Smoke {
             cam_fwd: view.fwd,
             depth_b: view.depth[1],
             render,
-            low,
+            low: low_size(render),
             box_lo: lo,
             thick,
             box_hi: hi,
@@ -359,6 +574,22 @@ impl Smoke {
             reset: u32::from(reset),
             ambient_keep: (-dt * 2.5).exp(),
             has_car: if has_car { 1.0 } else { 0.0 },
+            light: light(around.light),
+            shade: 0.45,
+            slope: self.slope,
+            spare2: [0.0; 2],
+            other: std::array::from_fn(|i| others.get(i).copied().unwrap_or_default()),
+            dirt: std::array::from_fn(|i| [raised[i].dust, raised[i].spin, 0.0, 0.0]),
+            dust_tint: self.flying.tint,
+            dust_follow: self.flying.follow,
+            dust_half: self.flying.half,
+            dust_thick: self.flying.thick,
+            dusty: if !dust { 0.0 } else if went_on { 2.0 } else { 1.0 },
+            bits: seen.len() as f32,
+            gives_back: self.flying.light,
+            spare3: [0.0; 3],
+            bit_tint: std::array::from_fn(|i| four(GIVES[i].color, GIVES[i].solid)),
+            bit: std::array::from_fn(|i| seen.get(i).copied().unwrap_or_default()),
         })
     }
 }
@@ -470,7 +701,7 @@ pub mod tests {
         let v = view(&RECORD, [0.1, 5000.0, 50.0, 1.78], [5000.0, 0.1], 50f32.to_radians()).unwrap();
         let mut s = Smoke::default();
         let calm = car_at([100.0, 50.0, 10.0], [0.0; 3]);
-        let go = |s: &mut Smoke, c: Option<Car>, n: usize| (0..n).map(|_| s.frame(c, &v, 0.02, 2, 1.0, [1920, 1080], [960, 540])).collect::<Vec<_>>();
+        let go = |s: &mut Smoke, c: Option<Car>, n: usize| (0..n).map(|_| s.frame(c, &v, 0.02, 2, 1.0, [1920, 1080], &Around::default())).collect::<Vec<_>>();
         assert!(go(&mut s, Some(calm), 50).iter().all(Option::is_none), "driving normally costs nothing");
         let burn = go(&mut s, Some(spinning(calm)), 100);
         let first = burn.iter().flatten().next().unwrap();
@@ -488,16 +719,123 @@ pub mod tests {
         let v = view(&RECORD, [0.1, 5000.0, 50.0, 1.78], [5000.0, 0.1], 50f32.to_radians()).unwrap();
         let mut s = Smoke::default();
         for _ in 0..60 {
-            s.frame(Some(spinning(car_at([0.0; 3], [0.0; 3]))), &v, 0.02, 2, 1.0, [64, 64], [32, 32]);
+            s.frame(Some(spinning(car_at([0.0; 3], [0.0; 3]))), &v, 0.02, 2, 1.0, [64, 64], &Around::default());
         }
-        let f = s.frame(Some(spinning(car_at([500.0, 0.0, 0.0], [0.0; 3]))), &v, 0.02, 2, 1.0, [64, 64], [32, 32]).unwrap();
+        let f = s.frame(Some(spinning(car_at([500.0, 0.0, 0.0], [0.0; 3]))), &v, 0.02, 2, 1.0, [64, 64], &Around::default()).unwrap();
         assert_eq!(f.wheel[2][..3], f.wheel_before[2][..3]);
     }
 
     #[test]
     fn the_shader_block_has_the_size_the_shaders_read() {
-        assert_eq!(std::mem::size_of::<Frame>(), 16 * 27);
-        assert_eq!(std::mem::offset_of!(Frame, wheel), 7 * 16);
-        assert_eq!(std::mem::offset_of!(Frame, render), 23 * 16);
+        assert_eq!(std::mem::size_of::<Frame>(), 16 * 326);
+        assert_eq!(std::mem::offset_of!(Frame, dirt), 55 * 16);
+        assert_eq!(std::mem::offset_of!(Frame, dusty), 60 * 16 + 8);
+        assert_eq!(std::mem::offset_of!(Frame, bit), 70 * 16);
+        assert_eq!(std::mem::offset_of!(Frame, wheel), 9 * 16);
+        assert_eq!(std::mem::offset_of!(Frame, render), 25 * 16);
+        assert_eq!(std::mem::offset_of!(Frame, light), 29 * 16);
+        assert_eq!(std::mem::offset_of!(Frame, other), 31 * 16);
+    }
+
+    fn camera() -> View {
+        view(&RECORD, [0.1, 5000.0, 50.0, 1.78], [5000.0, 0.1], 50f32.to_radians()).unwrap()
+    }
+
+    #[test]
+    fn the_smoke_keeps_real_time_below_twenty_pictures_a_second() {
+        // 0.30.0 to 0.59.1 let no more than 50 ms pass a picture: at 17 a second the smoke ran in slow motion
+        let mut s = Smoke::default();
+        let c = spinning(car_at([0.0; 3], [0.0; 3]));
+        let times: Vec<f32> = (0..60).filter_map(|_| s.frame(Some(c), &camera(), 0.08, 2, 1.0, [64, 64], &Around::default())).map(|f| f.time).collect();
+        let passed = times.last().unwrap() - times[0];
+        assert!((passed - 0.08 * (times.len() - 1) as f32).abs() < 0.01, "{passed}");
+    }
+
+    #[test]
+    fn the_games_own_effect_starts_once_grows_with_the_slide_and_always_stops() {
+        let mut p = Puffer::default();
+        assert_eq!(p.step(0.05, 1.0), Puff::Nothing);
+        let Puff::Start(small) = p.step(0.2, 1.0) else { panic!("it starts") };
+        let Puff::Scale(big) = p.step(1.0, 1.0) else { panic!("it grows") };
+        assert!(small < big && big <= 1.35, "fuller, not a wall: {small} {big}");
+        assert_eq!(p.step(0.99, 1.0), Puff::Nothing, "no call for nothing");
+        assert!(matches!(p.step(0.08, 1.0), Puff::Scale(_)), "it does not flicker on the edge");
+        assert_eq!(p.step(0.0, 1.0), Puff::Stop);
+        assert_eq!(p.step(0.0, 1.0), Puff::Nothing);
+        assert!(!p.stop());
+        p.step(1.0, 1.0);
+        assert!(p.stop(), "leaving the car stops it");
+    }
+
+    #[test]
+    fn dirt_wakes_the_picture_only_when_it_is_wanted_and_a_dry_road_has_no_dust_in_it() {
+        let c = Car { under: [Ground::Dirt; 4], ..car_at([0.0; 3], [0.0, 15.0, 0.0]) };
+        let mut c = Car { tyres: c.tyres.map(|t| Tyre { rough: true, ..t }), ..c };
+        let go = |s: &mut Smoke, c: Car, ground: bool| s.frame(Some(c), &camera(), 0.04, 2, 1.0, [64, 64], &Around { ground, ..Default::default() });
+        assert!((0..50).all(|_| go(&mut Smoke::default(), c, false).is_none()), "switched off: as before");
+        let mut s = Smoke::default();
+        assert_eq!(go(&mut s, c, true).unwrap().dusty, 1.0, "it starts clean");
+        let f = go(&mut s, c, true).unwrap();
+        assert!(f.dusty == 2.0 && f.dirt[2][0] > f.dirt[0][0] && f.wheel.iter().all(|w| w[3] == 0.0), "dust, no rubber smoke");
+        c.under = [Ground::Hard; 4];
+        c = Car { tyres: car_at([0.0; 3], [0.0; 3]).tyres, ..c };
+        let mut s = Smoke::default();
+        let burn = (0..60).filter_map(|_| go(&mut s, spinning(c), true)).last().unwrap();
+        assert!(burn.dusty == 0.0 && burn.bits == 0.0 && burn.wheel[2][3] > 0.5);
+    }
+
+    #[test]
+    fn a_wet_road_gives_less_smoke() {
+        let go = |wet: f32| {
+            let mut s = Smoke::default();
+            let c = Car { wet, ..spinning(car_at([0.0; 3], [0.0; 3])) };
+            (0..100).filter_map(|_| s.frame(Some(c), &camera(), 0.02, 2, 1.0, [64, 64], &Around::default())).last().unwrap().wheel[2][3]
+        };
+        assert!(go(1.0) < 0.4 * go(0.0));
+        assert_eq!(go(f32::NAN), go(0.0), "not read: as dry");
+    }
+
+    #[test]
+    fn on_a_hill_the_road_leans_with_the_car() {
+        let mut c = car_at([0.0; 3], [0.0; 3]);
+        assert_eq!(c.slope(), Some([0.0, 0.0]));
+        c.contact[0][2] += 0.28;
+        c.contact[1][2] += 0.28;
+        let s = c.slope().unwrap();
+        assert!(s[0].abs() < 1e-5 && (s[1] - 0.1).abs() < 1e-4, "10% uphill to the north: {s:?}");
+        c.tyres[0].on_ground = false;
+        assert_eq!(c.slope(), None, "a wheel in the air says nothing about the road");
+    }
+
+    #[test]
+    fn only_the_nearest_cars_push_the_smoke_and_garbage_does_not() {
+        let car = |x: f32| {
+            let v = crate::lead::Vehicle { index: 1, pos: (x, 0.0, 0.0), heading: (0.0, 1.0), vel: (0.0, 10.0, 0.0), size: ([-1.0, -2.0, -0.5], [1.0, 2.0, 1.0]) };
+            other(&v, 0.1)
+        };
+        assert_eq!(car(5.0)[0][..3], [5.0, 1.0, 0.25], "where it is now, not where it was read");
+        assert_eq!(car(5.0)[1][..3], [1.0, 0.0, 0.0], "its right side is east when it goes north");
+        let around = Around { others: [90.0, 20.0, f32::NAN, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0].map(car).to_vec(), ..Default::default() };
+        let mut s = Smoke::default();
+        let c = spinning(car_at([0.0; 3], [0.0; 3]));
+        let f = (0..50).filter_map(|_| s.frame(Some(c), &camera(), 0.02, 2, 1.0, [64, 64], &around)).last().unwrap();
+        assert_eq!(f.cars, 6.0);
+        assert_eq!(f.other.map(|o| o[0][0]), [4.0, 6.0, 8.0, 10.0, 12.0, 14.0]);
+    }
+
+    #[test]
+    fn the_light_comes_from_above_also_when_the_game_says_nothing_or_nonsense() {
+        for read in [None, Some([f32::NAN; 3]), Some([0.0; 3]), Some([0.0, 0.0, -1.0]), Some([1.0, 0.0, 0.0])] {
+            let l = light(read);
+            assert!((len(l) - 1.0).abs() < 1e-4 && l[2] > 0.1, "{read:?}: {l:?}");
+        }
+        assert!(dot(light(Some([0.6, 0.0, 0.8])), [0.6, 0.0, 0.8]) > 0.999, "the game's own is used as it is");
+    }
+
+    #[test]
+    fn the_smoke_is_never_drawn_at_more_than_620_lines() {
+        assert_eq!(low_size([1920, 1080]), [960, 540]);
+        let l = low_size([3440, 1440]);
+        assert!(l[1] <= 620 && (l[0] as f32 / l[1] as f32 - 3440.0 / 1440.0).abs() < 0.01, "{l:?}");
     }
 }

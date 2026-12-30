@@ -1,6 +1,6 @@
 [package]
 name = "wheel-gearbox"
-version = "0.59.1"
+version = "0.66.1"
 edition = "2021"
 description = "Force feedback for sim wheels, a manual gearbox and a gauge for GTA VI on jaxe; works with a wheel or a controller"
 license = "GPL-3.0-or-later"
@@ -38,6 +38,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Input_XboxController",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# Vulkan for the tyre smoke in WingVIn (`smoke_vk`): only its types and function tables, nothing is linked.
+ash = { version = "0.38", default-features = false, features = ["std"] }
 
 # Direct3D 12 for the tyre smoke (`native::smoke_gpu`), DirectInput for the force (`native::dinput`).
 [target.'cfg(windows)'.dependencies.windows]

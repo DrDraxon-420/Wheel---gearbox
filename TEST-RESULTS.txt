@@ -1,3 +1,95 @@
+Wheel + Gearbox 0.66.1 - verification (2026-12-30)
+
+New since 0.66.0: the mod no longer turns the outside camera back behind the car (src/native/camera.rs, log lines in src/native/mod.rs and src/native/input.rs).
+
+PASS: the compiler check for normal Windows, tests included, without a warning.
+PASS: 388 tests on Linux, 503 as Windows code under Wine (1 is new: the_view_is_the_loaders_while_the_wheel_drives).
+NOT DONE: jaxe, WingVIn, any other loader, the game. No DLL was built.
+
+----- 0.66.0 -----
+Wheel + Gearbox 0.66.0 - verification (2026-12-29)
+
+New since 0.65.0: the 3D smoke through Vulkan for WingVIn (src/smoke_vk.rs, src/wing_smoke.rs, src/native/smoke_wing.rs, src/native/wingvin.rs, the .spv files in src/smoke). src/native/smoke.rs only lends its parts out.
+
+PASS: the compiler check for normal Windows, tests included, without a warning.
+PASS: 388 tests on Linux, 502 under Wine.
+PASS: every drive and ground (burnout, hill, drift, dirt, grass, gravel, wet road) drawn with Vulkan on a software device, with Vulkan's own checker on: no complaint. The four kinds of picture WingVIn can hand over give the same smoke.
+PASS: nine of the ten pictures drawn the way jaxe draws and the way WingVIn draws are the same to the eye (dirt, grass, gravel, rain within 1 step of 255; small swirls in the longest burnout differ, most likely rounding); the tenth, from inside the car, was not compared
+PASS: the whole way under Wine with a stand-in for WingVIn and for the game's data: smoke in the picture, the game's call goes on as it came, nothing is drawn when it is off, for another lens or for an unknown kind of picture.
+PASS: the way through jaxe's FSR step with a stand-in loader, as before. The shaders jaxe uses are the same to the byte as in 0.65.0.
+NOT DONE: a real graphics card, WingVIn itself, jaxe, the game. What the smoke costs there is not known. No DLL was built.
+
+Wheel + Gearbox 0.65.0 - verification (2026-12-29)
+
+New since 0.64.1: WingVIn's list of thread data (src/make.rs, src/native/make.rs), controllers from WingVIn (src/seats.rs, src/native/wingvin.rs, src/native/xinput.rs), log lines (src/native/input.rs, src/native/gearbox.rs, src/native/mod.rs).
+
+PASS: the compiler check for normal Windows, tests included, without a warning (cargo check --lib --bins --tests --target x86_64-pc-windows-msvc).
+PASS: 382 tests on Linux (6 are new).
+READ, NOT RUN: WingVIn 0.1.19's source. Its own car maker uses the same two functions, type number and thread data as the partner does.
+NOT DONE: the Windows-only tests (BUILD-TEST.cmd runs them), WingVIn itself, jaxe, the game, a controller. No DLL was built.
+
+----- 0.64.1 -----
+Wheel + Gearbox 0.64.1 - verification (2026-12-29)
+
+New since 0.64.0: room for the hooks taken before the game runs, WingVIn writes them (src/native/wingvin.rs, src/native/hook.rs), the tick only on the game's own calls under WingVIn (src/native/tick.rs), one log text (src/native/camera.rs).
+
+PASS: the compiler check for normal Windows, tests included, without a warning (cargo check --lib --bins --tests --target x86_64-pc-windows-msvc).
+PASS: trial DLLs (not handed over) under Wine, with a stand-in for WingVIn and a stand-in game that takes all the memory around itself. 0.64.0 fails there with the same lines as in DrDraxon's log; 0.64.1 puts 73 hooks in, and a hooked
+      function still gives its result. The same with a WingVIn that has no table for code, and with a loader that is not WingVIn.
+PASS: 16 tests of the hook, WingVIn, tick, camera and image code under Wine (2 are new).
+NOT DONE: the other tests (BUILD-TEST.cmd runs them), WingVIn itself, jaxe, the game, a wheel. The stand-in game has no script calls, no turning cabin wheel and no first person code, so those three hooks were not tried.
+
+----- 0.64.0 -----
+Wheel + Gearbox 0.64.0 - verification (2026-12-29)
+
+New since 0.63.0: src/native/wingvin.rs (WingVIn's start function), the package folder for WingVIn in make-release.ps1, hooks read back after writing.
+
+PASS: the compiler check for normal Windows, tests included, without a warning (cargo check --lib --bins --tests --target x86_64-pc-windows-msvc).
+PASS: a trial DLL (not handed over) has the export WingVIn looks for; its layouts agree with WingVIn's own header pengvin_mod.h.
+PASS: that DLL under Wine with a stand-in for WingVIn's loader and an empty stand-in for the game: taken, a second copy refused, another game version refused, started once. With a loader that never calls the function it starts as before.
+NOT DONE, as DrDraxon asked: running the tests (2 are new; BUILD-TEST.cmd runs them, and those of 0.63.0).
+NOT DONE: WingVIn itself, jaxe, the game, a wheel. make-release.ps1 was changed and not run.
+
+----- 0.63.0 -----
+Wheel + Gearbox 0.63.0 - verification (2026-12-29)
+
+New since 0.62.0: rain in src/ground.rs and src/native/smoke.rs, stronger grass, kept logs in src/native/log.rs.
+
+PASS: the compiler check for normal Windows, tests included (cargo check --tests --target x86_64-pc-windows-msvc).
+NOT DONE, as DrDraxon asked: running the tests (2 are new; BUILD-TEST.cmd runs them), pictures of the stronger grass, a Windows build (no DLL was built), the game.
+
+----- 0.62.0 -----
+Wheel + Gearbox 0.62.0 - verification (2026-12-29)
+
+New since 0.61.0: src/engine_feel.rs, src/rumble.rs, src/native/rumble.rs, one menu line.
+
+PASS: the compiler check for normal Windows, tests included (cargo check --tests --lib --bins --target x86_64-pc-windows-msvc), without a warning.
+PASS: 375 tests on Linux (5 are new), 1 skipped. Those of 0.61.0 ran here for the first time.
+NOT DONE: the Windows-only tests (BUILD-TEST.cmd runs them), a Windows build (no DLL was built), a real wheel, the game.
+      Not known: whether jaxe passes the game's rumble on through the call that is watched, and how the engine feels.
+
+----- 0.61.0 -----
+Wheel + Gearbox 0.61.0 - verification (2026-12-29)
+
+New since 0.60.0: src/ground.rs, src/native/ground_under.rs, the dust and the bits in src/smoke/smoke.hlsl, src/smoke.rs, src/native/smoke_gpu.rs, one menu line.
+
+PASS: the compiler check for normal Windows, tests included (cargo check --tests --target x86_64-pc-windows-msvc); the shaders compile.
+NOT DONE, as DrDraxon asked (he tests himself): running the tests (6 are new; BUILD-TEST.cmd runs them), drawing the dust on a test device, a Windows build (no DLL was built), the game.
+      So nobody has seen the dust, the bits and the spray yet.
+
+----- 0.60.0 -----
+Wheel + Gearbox 0.60.0 - verification (2026-12-29)
+
+New since 0.59.1: src/smoke/smoke.hlsl and src/native/smoke_gpu.rs (3D smoke with parts of Volumetriks), src/native/game_smoke.rs (the game's own effect), src/smoke.rs, src/native/smoke.rs, two menu lines.
+
+PASS: all 364 tests on Linux, 473 as Windows code under Wine. 10 are new.
+PASS: the smoke drawn on a software graphics device (a burnout, a drift from three sides, a hill, another car driving through it); smoke-test-pictures-0.60.0.png.
+      Time on that device: 184 to 274 units a picture against 300 to 326 for the old smoke, at four times the pixels in the burnout and drift scenes. It says nothing certain about a real card.
+PASS: FSR's call through a stand-in for AMD's library: only the colour picture is another one, all else passes unchanged.
+PASS: the compiler check for normal Windows, tests included, without a warning (cargo check --tests --target x86_64-pc-windows-msvc).
+NOT DONE: a normal Windows build (no DLL was built), a real graphics card, the game. Not known: whether the game starts its tyre effect for us, whether leaving its own out works, the look at night.
+
+----- 0.59.1 -----
 Wheel + Gearbox 0.59.1 - verification (2026-12-27)
 
 New since 0.59.0: the wheel stays open while something else drives (src/ffb.rs `rest` and `wake`, src/native/input.rs), letting go of it with fewer calls (src/native/dinput.rs), the watchdog names what the wheel's driver

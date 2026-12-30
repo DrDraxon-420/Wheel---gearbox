@@ -1,10 +1,23 @@
-# Wheel + Gearbox 0.59.1
+# Wheel + Gearbox 0.66.1
 
 Sim wheel support: force feedback from the car's own tyres, a manual
 gearbox (jackonick's Manual 6, built in) with paddles and a clutch pedal, 1:1 steering, and a gear / rpm / speed gauge.
 Works with a wheel and pedals, or with a controller alone.
 
 One DLL in the `mods` folder, no script extender. What it runs on and where it goes: [INSTALL.md](INSTALL.md).
+
+## New in 0.66.1
+
+- **The camera is yours again**: with the wheel driving, the mod no longer turns the view back behind the car. The game and your loader decide that now. Only **Drift camera** (Camera & slow-mo, off by default) still turns it.
+
+## New in 0.66.0
+
+- **More loaders**: it runs in one more, with the same DLL. Which, and how to install it there: [INSTALL.md](INSTALL.md).
+- **Engine** (Road & car effects, off by default): feel the engine lightly in the wheel, at idle and when you give gas at high revs. Almost nothing at a steady speed. Start at 100%.
+- **Two kinds of tyre smoke** (Weather & smoke, **Tyre smoke** and **Kind of smoke**), off by default. **3D smoke, made anew**: finer clouds that swirl and thicken, a trail that hangs behind you,
+  light from the sun, a soft shadow on the road. It takes the place of the game's own tyre smoke while it is drawn. Or **the game's own, fuller**: bigger the harder a tyre slides.
+- **Dirt, grass and spray** (on by default, with the 3D smoke): dust and clods on dirt, sand, blades of grass, gravel, mud, and spray on a wet road or in the rain. The dust takes on the colour of the ground.
+- **Your last five logs are kept**: `wheel-gearbox-1.log` is the drive before this one, up to `wheel-gearbox-5.log`.
 
 ## New in 0.59.1
 
@@ -85,8 +98,8 @@ One DLL in the `mods` folder, no script extender. What it runs on and where it g
 
 - **3D tyre smoke** (Weather & smoke, **Tyre smoke**, off by default): tyres that slide or spin on tarmac make smoke with volume. It
   swirls, drifts, is pushed by the car and hides behind it. Light, Normal or Thick, and a brightness of its own. It is not
-  tied to one make of graphics card. It needs **FSR as the upscaler** (see [INSTALL.md](INSTALL.md)); with XeSS, DLSS or no
-  upscaler there is no smoke, and the log says so. **Not tried in the game yet.** The game's own tyre smoke stays on beside it.
+  tied to one make of graphics card. It needs the right upscaler (see [INSTALL.md](INSTALL.md)); without
+  it there is no smoke, and the log says so. The game's own tyre smoke stays on beside it.
 
 ## New in 0.29.0
 
@@ -138,7 +151,7 @@ One DLL in the `mods` folder, no script extender. What it runs on and where it g
 5. **Manual or automatic** on the **Gearbox** page switches the gearbox, and so do both paddles together. Paddles shift; the clutch pedal works as a clutch.
 
 **Controller or keyboard only:** nothing to set up. B / X tap to shift, LB held is the clutch, B + X together switch
-manual; hold View and press Start for the menu.
+manual; View + Start opens the menu (a tap is enough, do not hold them).
 
 ## What you get
 
@@ -203,7 +216,7 @@ scrolls. You can tune while driving; changes save by themselves. The bar at the 
   see in the car, and how your wheel reaches the game. Settings the mode does not use are dimmed.
 - **Force feedback**: on/off; strength; Sim steering and its caster; weight transfer, damping, friction and parked weight; what is left when the front tyres slide.
 - **Force details**: smoothing, and the fine points of damping, friction and parked weight. Fine to leave alone.
-- **Road & car effects**: kerbs and bumps, rough ground, puddles; the rear sliding, gear shifts, landings, collisions, flat tyres, nitrous.
+- **Road & car effects**: kerbs and bumps, rough ground, puddles; the rear sliding, engine, gear shifts, landings, collisions, flat tyres, nitrous.
 - **This car**: force, range, ratio, steering angle, engine power and wheelspin, kept for the car you are in.
 - **Gearbox**: manual, paddles, H-shifter, clutch, and the shift buttons on a controller.
 - **Everyday driving**: speed limiter and cruise, blinkers, ignition, walking with the pedals.
@@ -245,6 +258,7 @@ everything else is in the menu. If the wheel went limp after alt-tab: Force feed
 
 Everything the mod does is written to `bin\mods\wheel_gearbox\wheel-gearbox.log`. Send it with the car, what you
 were doing, and your wheel and pedals. The `health` line every 30 s says whether each part works.
+The log is new at every start; the five before it are kept beside it, `wheel-gearbox-1.log` is the last one.
 
 `wheel-setup.exe` is optional, for checking hardware outside the game: `wheel-setup monitor` shows every axis and
 button, `wheel-setup ffb` plays test forces (it needs `SDL3.dll` beside it).

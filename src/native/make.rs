@@ -35,21 +35,27 @@ mod game {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-    /// The thread array of this thread (Windows keeps it at gs:[0x58]).
-    fn threads() -> usize {
+    /// The list of this thread's blocks that hangs at `list` in its record (see [`make::Reach::Own`]).
+    fn threads(list: usize) -> usize {
         #[cfg(all(windows, target_arch = "x86_64"))]
         {
             let at: usize;
-            // SAFETY: reads this thread's own block, as every program with thread data does.
-            unsafe { std::arch::asm!("mov {}, gs:[0x58]", out(reg) at, options(nostack, preserves_flags, readonly)) };
+            // SAFETY: reads this thread's own record, at one of the few places `make::reach` lets through; the game's code
+            // reads the same one.
+            unsafe { std::arch::asm!("mov {}, gs:[{}]", out(reg) at, in(reg) list, options(nostack, preserves_flags, readonly)) };
             at
         }
         #[cfg(not(all(windows, target_arch = "x86_64")))]
-        0
+        {
+            let _ = list;
+            0
+        }
     }
 
     /// 0 not looked yet, 1 not usable, else the slot + 2.
     static SLOT: AtomicUsize = AtomicUsize::new(0);
+    /// Where the list hangs. Written before [`SLOT`], on the script thread like everything here.
+    static LIST: AtomicUsize = AtomicUsize::new(make::WINDOWS_LIST);
 
     fn code<const N: usize>(at: usize) -> Option<[u8; N]> {
         let mut b = [0u8; N];
@@ -75,22 +81,23 @@ mod game {
             Err("the functions that hold a task are not where build 1.0.2.1 has them".to_string())
         } else {
             match reach.map(|c| make::reach(&c, base + HOLD_REACH)) {
-                Some(make::Reach::Own) => code(base + OWN_SLOT)
+                Some(make::Reach::Own(list)) => code(base + OWN_SLOT)
                     .map(|b| u32::from_le_bytes(b) as usize)
                     .filter(|s| *s < 128)
-                    .map(|s| (s, "its own"))
+                    .map(|s| (s, list, if list == make::WINDOWS_LIST { "its own" } else { "its own, in the list WingVIn keeps for the game" }))
                     .ok_or("the game's thread slot could not be read".to_string()),
                 Some(make::Reach::Helper(at)) => code::<HELPER_BYTES>(at)
                     .and_then(|c| make::helper_slot(&c))
-                    .map(|s| (s, "the loader's"))
+                    .map(|s| (s, make::WINDOWS_LIST, "the loader's"))
                     .ok_or(format!("the loader's way to the game's thread block is not known ({:02x?} at +{HOLD_REACH:#x})", reach.unwrap_or_default())),
                 _ => Err(format!("the way to the game's thread block is not known ({:02x?} at +{HOLD_REACH:#x})", reach.unwrap_or_default())),
             }
         };
         match found {
-            Ok((s, whose)) => {
+            Ok((s, list, whose)) => {
+                LIST.store(list, Relaxed);
                 SLOT.store(s + 2, Relaxed);
-                log::line(format!("making people and cars: the game's thread block is in slot {s} ({whose})"));
+                log::line(format!("making people and cars: the game's thread block is in slot {s} at {list:#x} ({whose})"));
                 Ok(s)
             }
             Err(why) => {
@@ -103,7 +110,7 @@ mod game {
 
     pub fn block() -> Result<usize, String> {
         let slot = slot()?;
-        Memory(&image::safe_read).pointer(threads() + slot * 8).ok_or("no script of the game's runs on this thread".into())
+        Memory(&image::safe_read).pointer(threads(LIST.load(Relaxed)) + slot * 8).ok_or("no script of the game's runs on this thread".into())
     }
     pub fn in_game(at: u64) -> bool {
         image::in_game(at)

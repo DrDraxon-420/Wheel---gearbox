@@ -6,7 +6,9 @@
 //!
 //! The camera is the game's own record of the picture being drawn (found by jaxe: `Viewports` in
 //! `jaxe-game/src/hooks.rs`, GPL-3.0-or-later); it is only used when its lens is the one the FSR call names. The car,
-//! its tyres and their slide are the game's too. Nothing of the game's is written.
+//! its tyres and their slide, the other cars and the light's direction are the game's too. Nothing of the game's is written.
+//!
+//! Under WingVIn there is no such call to stand in: `smoke_wing` draws there.
 //!
 //! With the smoke off in the menu nothing here runs, and the call is not even looked for until it is first on.
 
@@ -18,9 +20,9 @@ use std::sync::Mutex;
 
 use super::image::safe_read;
 use super::natives::{self, Native};
-use super::{carmap, log, tick};
+use super::{carfx, carmap, game_smoke, ground_under, log, tick};
 use crate::cars::joaat;
-use crate::smoke::{add, finite, len, mul, sub, Car, V3};
+use crate::smoke::{add, dot, finite, len, mul, sub, Car, Other, V3};
 
 /// The menu's: how much (`crate::smoke::AMOUNTS`, 0 off) and how bright (percent).
 pub static AMOUNT: AtomicU32 = AtomicU32::new(0);
@@ -30,14 +32,14 @@ pub static BRIGHT: AtomicU32 = AtomicU32::new(100);
 
 /// The car in one of the game's frames, and where the camera stood. `None`: on foot.
 #[derive(Clone, Copy)]
-struct Seen {
-    cam: V3,
-    car: Option<Car>,
+pub(super) struct Seen {
+    pub(super) cam: V3,
+    pub(super) car: Option<Car>,
 }
 
-static SEEN: Mutex<VecDeque<Seen>> = Mutex::new(VecDeque::new());
+pub(super) static SEEN: Mutex<VecDeque<Seen>> = Mutex::new(VecDeque::new());
 /// The last tick, whatever it saw: when these stop, the game is paused.
-static SEEN_MS: AtomicU64 = AtomicU64::new(0);
+pub(super) static SEEN_MS: AtomicU64 = AtomicU64::new(0);
 
 /// What stays the same for a car.
 #[derive(Clone, Copy)]
@@ -61,18 +63,56 @@ fn v3(b: &[u8], at: usize) -> V3 {
 /// # Safety
 /// On a game script thread, inside the game's update.
 pub unsafe fn update(car: [u64; 2], now: u64) {
-    if AMOUNT.load(Relaxed) == 0 {
+    let level = AMOUNT.load(Relaxed);
+    if level == 0 {
+        // SAFETY: the caller's promise. It stops what it may have running.
+        unsafe { game_smoke::update([0, 0], None, 0, now) };
         return;
     }
     // SAFETY: the caller's promise; no arguments, a vector back.
     let cam = unsafe { natives::call(Native::GET_FINAL_RENDERED_CAM_COORD, &[]) }.map_or([f32::NAN; 3], natives::vec3);
     // SAFETY: the caller's promise.
     let seen = Seen { cam, car: if car == [0, 0] { None } else { unsafe { read_car(car) } } };
+    // SAFETY: the caller's promise.
+    unsafe { game_smoke::update(car, seen.car.as_ref(), level, now) };
+    if game_smoke::KIND.load(Relaxed) != 0 {
+        return;
+    }
     if let Ok(mut s) = SEEN.lock() {
         s.push_front(seen);
         s.truncate(8);
     }
     SEEN_MS.store(now, Relaxed);
+}
+
+/// How wet the road counts for smoke, dust and spray. The rain is asked for twice a second. What was read is said in the
+/// log at first and when it has changed much.
+///
+/// # Safety
+/// On a game script thread, inside the game's update.
+unsafe fn wet() -> f32 {
+    struct Rain {
+        asked: Option<u64>,
+        level: f32,
+        said: Option<(u64, [f32; 2])>,
+    }
+    static RAIN: Mutex<Rain> = Mutex::new(Rain { asked: None, level: f32::NAN, said: None });
+    let road = carfx::wetness()[0];
+    let Ok(mut r) = RAIN.lock() else { return crate::ground::how_wet(road, 0.0) };
+    let now = tick::now_ms();
+    if r.asked.is_none_or(|t| now.saturating_sub(t) >= 500) {
+        r.asked = Some(now);
+        // SAFETY: the caller's promise; no arguments, a number (f32) back.
+        r.level = unsafe { natives::call(Native::GET_RAIN_LEVEL, &[]) }.map_or(f32::NAN, |v| f32::from_bits(v[0] as u32));
+    }
+    let wet = crate::ground::how_wet(road, r.level);
+    let read = [road, r.level];
+    let changed = |was: [f32; 2]| was.iter().zip(read).any(|(a, b)| a.is_nan() != b.is_nan() || (a - b).abs() >= 0.2);
+    if r.said.is_none_or(|(t, was)| now.saturating_sub(t) >= 3000 && changed(was)) {
+        r.said = Some((now, read));
+        log::line(format!("ground: the game's road wetness {road:.2}, rain {:.2}; taken as {wet:.2} wet (spray from 0.15, in full from 0.60)", r.level));
+    }
+    wet
 }
 
 unsafe fn read_car(handle: [u64; 2]) -> Option<Car> {
@@ -127,7 +167,25 @@ unsafe fn read_car(handle: [u64; 2]) -> Option<Car> {
             }
         }
     }
+    let under = if ground_under::ON.load(Relaxed) && game_smoke::KIND.load(Relaxed) == 0 {
+        // SAFETY: the caller's promise.
+        unsafe { ground_under::update(handle, &contact, tyres.map(|t| t.on_ground), tyres.map(|t| t.rough)) }
+    } else {
+        [Default::default(); 4]
+    };
+    for (t, g) in tyres.iter_mut().zip(under) {
+        // no rubber smoke on loose ground
+        t.rough |= g != crate::ground::Ground::Hard;
+    }
+    let from = |p: V3| {
+        let d = sub(p, at);
+        [dot(d, right), dot(d, fwd), dot(d, up)]
+    };
     Some(Car {
+        local: contact.map(from),
+        under,
+        // SAFETY: the caller's promise.
+        wet: unsafe { wet() },
         at: out(middle),
         right,
         fwd,
@@ -146,31 +204,31 @@ unsafe fn read_car(handle: [u64; 2]) -> Option<Car> {
 /// `ffxDispatchDescUpscale` of AMD's public FidelityFX API (ffx_upscale.h), as far as it is used here.
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Resource {
-    resource: *mut core::ffi::c_void,
+pub(super) struct Resource {
+    pub(super) resource: *mut core::ffi::c_void,
     /// kind, format, width, height, depth, mips, flags, usage
     description: [u32; 8],
     state: u32,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Upscale {
+pub(super) struct Upscale {
     kind: u64,
     next: *mut core::ffi::c_void,
     list: *mut core::ffi::c_void,
     /// colour, depth, motion vectors, exposure, reactive, transparency, output
-    resources: [Resource; 7],
+    pub(super) resources: [Resource; 7],
     jitter: [f32; 2],
     vectors_scale: [f32; 2],
-    render: [u32; 2],
-    upscale: [u32; 2],
+    pub(super) render: [u32; 2],
+    pub(super) upscale: [u32; 2],
     sharpen: u8,
     sharpness: f32,
     frame_ms: f32,
     pre_exposure: f32,
     reset: u8,
-    planes: [f32; 2],
-    fov: f32,
+    pub(super) planes: [f32; 2],
+    pub(super) fov: f32,
     meters: f32,
     flags: u32,
 }
@@ -180,28 +238,28 @@ const _: () = {
     assert!(std::mem::offset_of!(Upscale, planes) == 0x19C);
     assert!(std::mem::size_of::<Upscale>() == 0x1B0);
 };
-const DISPATCH_UPSCALE: u64 = 0x0001_0001;
+pub(super) const DISPATCH_UPSCALE: u64 = 0x0001_0001;
 const STATE_COMPUTE_READ: u32 = 1 << 2;
 const LOADER: &str = "amd_fidelityfx_loader_dx12.dll";
 
 /// The game's records of the pictures it draws (jaxe: `Viewports`, build 1.0.2.1): the records, one's size, the number
 /// of the one the drawing threads use and of the one the game's own thread uses; in a record, the camera and its lens.
-const VIEWS: usize = 0xA94_BBB0;
-const VIEW_SIZE: usize = 0x730;
-const VIEW_DRAWN: usize = 0xA21_0D14;
-const VIEW_CAMERA: usize = 0xC0;
-const VIEW_LENS: usize = 0x6D0;
+pub(super) const VIEWS: usize = 0xA94_BBB0;
+pub(super) const VIEW_SIZE: usize = 0x730;
+pub(super) const VIEW_DRAWN: usize = 0xA21_0D14;
+pub(super) const VIEW_CAMERA: usize = 0xC0;
+pub(super) const VIEW_LENS: usize = 0x6D0;
 
-type Dispatch = unsafe extern "C" fn(*mut *mut core::ffi::c_void, *const core::ffi::c_void) -> u32;
+pub(super) type Dispatch = unsafe extern "C" fn(*mut *mut core::ffi::c_void, *const core::ffi::c_void) -> u32;
 /// Where every call goes on to: AMD's function, or the mod that stood there before.
 static NEXT: AtomicUsize = AtomicUsize::new(0);
-static GAME: AtomicUsize = AtomicUsize::new(0);
-static BROKEN: AtomicBool = AtomicBool::new(false);
+pub(super) static GAME: AtomicUsize = AtomicUsize::new(0);
+pub(super) static BROKEN: AtomicBool = AtomicBool::new(false);
 /// FSR calls seen while on, for the log.
 static CALLS: AtomicU64 = AtomicU64::new(0);
 
 /// A reason the smoke is not drawn, said once each.
-fn once(why: &'static str) {
+pub(super) fn once(why: &'static str) {
     static SAID: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
     if let Ok(mut s) = SAID.lock() {
         if !s.contains(&why) {
@@ -211,8 +269,73 @@ fn once(why: &'static str) {
     }
 }
 
-/// The camera of the picture the calling thread draws, checked against what the FSR call says of it.
-fn camera(planes: [f32; 2], fov: f32) -> Result<crate::smoke::View, &'static str> {
+/// The direction to the sun or the moon, kept by the game for its own lighting: read, never written, and only when the
+/// game's function that hands it out still names that very place (found by Volumetriks, MIT, build 1.0.2.1).
+const LIGHT: usize = 0x861_7F90;
+const LIGHT_CODE: usize = 0x533_9370;
+pub(super) fn light() -> Option<V3> {
+    static KNOWN: AtomicU32 = AtomicU32::new(0); // 1 yes, 2 no
+    let base = GAME.load(Relaxed);
+    if KNOWN.load(Relaxed) == 0 {
+        let mut code = [0u8; 13];
+        // vmovaps xmm0, [rip + there]; vmovups or vmovaps [rcx], xmm0; ret
+        let ok = safe_read(base + LIGHT_CODE, &mut code) && names_light(&code);
+        KNOWN.store(if ok { 1 } else { 2 }, Relaxed);
+        log::line(if ok { "smoke: lit from where the game's sun or moon stands" } else { "smoke: the game's light is not where expected; the smoke is lit from above" });
+    }
+    let mut raw = [0u8; 12];
+    (KNOWN.load(Relaxed) == 1 && safe_read(base + LIGHT, &mut raw)).then(|| v3(&raw, 0))
+}
+fn names_light(code: &[u8; 13]) -> bool {
+    let to = i32::from_le_bytes([code[4], code[5], code[6], code[7]]);
+    code[..4] == [0xC5, 0xF8, 0x28, 0x05] && code[8..10] == [0xC5, 0xF8] && (LIGHT_CODE as i64 + 8 + i64::from(to)) == LIGHT as i64
+}
+
+/// The other cars near yours and when they were read (`tick::now_ms`), kept fresh while there is smoke.
+static OTHERS: Mutex<(u64, Vec<crate::lead::Vehicle>)> = Mutex::new((0, Vec::new()));
+/// Until when they are wanted.
+static WANTED_MS: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn others() -> Vec<Other> {
+    WANTED_MS.store(tick::now_ms() + 500, Relaxed);
+    let Ok(o) = OTHERS.lock() else { return Vec::new() };
+    let ago = tick::now_ms().saturating_sub(o.0);
+    if ago > 300 { Vec::new() } else { o.1.iter().map(|v| crate::smoke::other(v, ago as f32 / 1000.0)).collect() }
+}
+
+/// Reads the other cars on the smoke's own thread, so that neither the game nor its picture waits for it.
+fn watch_cars(base: usize) {
+    let mut traffic = super::traffic::Traffic::find(base);
+    let mut said = false;
+    loop {
+        ground_under::work_out();
+        let now = tick::now_ms();
+        if now > WANTED_MS.load(Relaxed) || traffic.is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            continue;
+        }
+        let own = tick::vehicle_object() as usize;
+        let at = SEEN.lock().ok().and_then(|s| s.front().and_then(|s| s.car)).map(|c| c.at);
+        if let (Some(t), Some(at)) = (&mut traffic, at) {
+            let mine = super::traffic::index_of(own);
+            let near: Vec<_> = t
+                .around((at[0], at[1], at[2]))
+                .into_iter()
+                .filter(|v| Some(v.index) != mine && len(sub([v.pos.0, v.pos.1, v.pos.2], at)) < crate::smoke::CARS_WITHIN)
+                .collect();
+            if !near.is_empty() && !std::mem::replace(&mut said, true) {
+                log::line(format!("smoke: {} other car(s) near yours push the smoke too (said once)", near.len()));
+            }
+            if let Ok(mut o) = OTHERS.lock() {
+                *o = (now, near);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// The camera of the picture the calling thread draws, and its lens (`crate::smoke::view`).
+pub(super) fn camera_record() -> Result<([[f32; 4]; 4], [f32; 4]), &'static str> {
     let base = GAME.load(Relaxed);
     let mut number = [0u8; 4];
     if base == 0 || !safe_read(base + VIEW_DRAWN, &mut number) {
@@ -228,14 +351,20 @@ fn camera(planes: [f32; 2], fov: f32) -> Result<crate::smoke::View, &'static str
         return Err("the game's camera record is not readable");
     }
     let m: [[f32; 4]; 4] = std::array::from_fn(|r| std::array::from_fn(|c| f(&m, r * 16 + c * 4)));
-    crate::smoke::view(&m, std::array::from_fn(|i| f(&lens, i * 4)), planes, fov)
+    Ok((m, std::array::from_fn(|i| f(&lens, i * 4))))
+}
+
+/// The same, checked against what the FSR call says of it.
+fn camera(planes: [f32; 2], fov: f32) -> Result<crate::smoke::View, &'static str> {
+    let (m, lens) = camera_record()?;
+    crate::smoke::view(&m, lens, planes, fov)
 }
 
 #[cfg(windows)]
 mod draw {
     use super::*;
     use crate::native::smoke_gpu::SmokeGpu;
-    use crate::smoke::{matching, Smoke};
+    use crate::smoke::{low_size, matching, Around, Smoke, LONGEST};
     use std::time::Instant;
     use windows::core::Interface;
     use windows::Win32::Graphics::Direct3D12::{ID3D12Device, ID3D12GraphicsCommandList, ID3D12Resource, D3D12_RESOURCE_DIMENSION_TEXTURE2D};
@@ -324,7 +453,8 @@ mod draw {
         let now = Instant::now();
         let passed = drawer.last.replace(now).map_or(0.0, |t| now.duration_since(t).as_secs_f32());
         let paused = tick::now_ms().saturating_sub(SEEN_MS.load(Relaxed)) > 250;
-        let dt = if paused { 0.0 } else { passed.min(0.05) };
+        // Slow motion slows the smoke with everything else.
+        let dt = if paused { 0.0 } else { (passed * crate::native::drift::time_scale()).min(LONGEST) };
         let (car, back) = {
             let seen = SEEN.lock().ok()?;
             let cams: Vec<V3> = seen.iter().map(|s| s.cam).collect();
@@ -333,8 +463,9 @@ mod draw {
             (seen.get(back.map_or(0, |b| b.0)).and_then(|s| s.car), back)
         };
         let smoke = drawer.smoke.get_or_insert_with(Smoke::default);
-        let low = d.render.map(|v| (v / 2).max(32));
-        let frame = smoke.frame(car, &view, dt, level, BRIGHT.load(Relaxed) as f32 / 100.0, d.render, low)?;
+        game_smoke::DRAWN_MS.store(tick::now_ms(), Relaxed);
+        let around = Around { ground: ground_under::ON.load(Relaxed), light: light(), others: if smoke.resting() { Vec::new() } else { others() } };
+        let frame = smoke.frame(car, &view, dt, level, BRIGHT.load(Relaxed) as f32 / 100.0, d.render, &around)?;
         let out = match gpu.record(list, color, depth, &frame) {
             Ok(o) => o,
             Err(e) => {
@@ -345,11 +476,12 @@ mod draw {
         };
         if std::mem::take(&mut drawer.first) {
             log::line(format!(
-                "smoke: first picture with smoke: {}x{} to {}x{}, colour format {}, depth format {}; the camera is the one of {}",
+                "smoke: first picture with smoke: {}x{} to {}x{}, drawn at {:?}, colour format {}, depth format {}; the camera is the one of {}",
                 d.render[0],
                 d.render[1],
                 d.upscale[0],
                 d.upscale[1],
+                low_size(d.render),
                 c.Format.0,
                 z.Format.0,
                 back.map_or("no frame read lately".into(), |(i, m)| format!("{i} frames ago, {m:.2} m off"))
@@ -359,7 +491,8 @@ mod draw {
             drawer.cost = (drawer.cost.0 + ms, drawer.cost.1 + 1, drawer.cost.2.max(ms));
         }
         if drawer.cost.1 > 0 && drawer.said.is_none_or(|t| t.elapsed().as_secs() >= 30) {
-            log::line(format!("smoke: costs the graphics card {:.2} ms a picture, at most {:.2} ({} pictures)", drawer.cost.0 / f64::from(drawer.cost.1), drawer.cost.2, drawer.cost.1));
+            let ground = if frame.dusty > 0.0 { format!("; {} bits in the air, dust from the tyres {:.2} {:.2} {:.2} {:.2}", smoke.bits(), frame.dirt[0][0], frame.dirt[1][0], frame.dirt[2][0], frame.dirt[3][0]) } else { String::new() };
+            log::line(format!("smoke: costs the graphics card {:.2} ms a picture, at most {:.2} ({} pictures){ground}", drawer.cost.0 / f64::from(drawer.cost.1), drawer.cost.2, drawer.cost.1));
             drawer.cost = (0.0, 0, 0.0);
             drawer.said = Some(now);
         }
@@ -373,7 +506,7 @@ unsafe extern "C" fn dispatch(context: *mut *mut core::ffi::c_void, desc: *const
     let next: Dispatch = unsafe { std::mem::transmute(NEXT.load(Relaxed)) };
     // SAFETY: every description starts with its kind.
     let ours = !desc.is_null() && unsafe { desc.cast::<u64>().read_unaligned() } == DISPATCH_UPSCALE;
-    if !ours || AMOUNT.load(Relaxed) == 0 || BROKEN.load(Relaxed) {
+    if !ours || AMOUNT.load(Relaxed) == 0 || game_smoke::KIND.load(Relaxed) != 0 || BROKEN.load(Relaxed) {
         // SAFETY: the call as it came.
         return unsafe { next(context, desc) };
     }
@@ -474,8 +607,22 @@ fn writable_parts() -> Vec<(usize, usize)> {
 pub fn run(base: usize) {
     GAME.store(base, Relaxed);
     let pause = |s: u64| std::thread::sleep(std::time::Duration::from_secs(s));
-    while AMOUNT.load(Relaxed) == 0 {
+    while AMOUNT.load(Relaxed) == 0 || game_smoke::KIND.load(Relaxed) != 0 {
         pause(1);
+    }
+    if super::wingvin::hosted() {
+        #[cfg(windows)]
+        match super::smoke_wing::connect(base) {
+            Ok(()) => {
+                super::smoke_wing::watch();
+                watch_cars(base);
+            }
+            Err(why) => {
+                log::line(format!("smoke: off, not connected to WingVIn ({why})"));
+                super::overlay::message("3D tyre smoke could not connect to WingVIn (see the log)", 8.0);
+            }
+        }
+        return;
     }
     let mut tries = 0;
     loop {
@@ -500,6 +647,7 @@ pub fn run(base: usize) {
     if AMOUNT.load(Relaxed) != 0 && CALLS.load(Relaxed) == 0 {
         log::line("smoke: connected, but no picture has come through FSR in 20 s");
     }
+    watch_cars(base);
 }
 
 #[cfg(all(test, windows))]
@@ -514,6 +662,17 @@ mod tests {
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
     static TABLE: [AtomicUsize; 7] = [const { AtomicUsize::new(0) }; 7];
+
+    #[test]
+    fn the_light_is_only_read_when_the_games_own_function_names_the_place() {
+        let to = (LIGHT as i64 - LIGHT_CODE as i64 - 8) as i32;
+        let mut code = [0xC5, 0xF8, 0x28, 0x05, 0, 0, 0, 0, 0xC5, 0xF8, 0x29, 0x01, 0xC3];
+        code[4..8].copy_from_slice(&to.to_le_bytes());
+        assert!(names_light(&code));
+        code[4] ^= 16;
+        assert!(!names_light(&code), "another place");
+        assert!(!names_light(&[0; 13]), "another build");
+    }
 
     #[test]
     #[ignore = "needs a graphics card (or a software one) and the stand-in loader"]

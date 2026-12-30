@@ -8,6 +8,9 @@
 //!
 //! jaxe only reads XInput when no `SDL3.dll` sits beside `jaxe.exe` (with one it reads pads through SDL): [`calls`]
 //! tells whether this path is used at all.
+//!
+//! WingVIn reads controllers itself and shows them to its mods before the game gets them; there [`seat`] stands in for
+//! [`get_state`], with the same rules ([`rules`]).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::Mutex;
@@ -19,6 +22,7 @@ use windows_sys::Win32::UI::Input::XboxController::{XINPUT_GAMEPAD, XINPUT_STATE
 
 use super::{actions::{block, Block}, gearbox, tick::now_ms};
 use crate::pad::Pad;
+use crate::seats::{Ruled, SeatPad, Seats};
 
 const ERROR_SUCCESS: u32 = 0;
 const ERROR_DEVICE_NOT_CONNECTED: u32 = 1167;
@@ -60,6 +64,54 @@ fn to_gamepad(p: &Pad) -> XINPUT_GAMEPAD {
     XINPUT_GAMEPAD { wButtons: p.buttons, bLeftTrigger: p.left_trigger, bRightTrigger: p.right_trigger, sThumbLX: p.lx, sThumbLY: p.ly, sThumbRX: p.rx, sThumbRY: p.ry }
 }
 
+/// What the mod does with the real controllers, joined: notes their buttons for the menu, keeps from the game what the
+/// menu has, and gives the gearbox its buttons.
+fn rules(pad: &mut Pad) -> Block {
+    let real_buttons = u32::from(pad.buttons);
+    REAL_BUTTONS.store(real_buttons, Relaxed);
+    REAL_SEEN.store(now_ms(), Relaxed);
+    if pad.buttons & MENU_COMBO_VIEW != 0 {
+        pad.buttons &= !MENU_COMBO_START;
+    }
+    let block = block();
+    match block {
+        Block::None => {}
+        // the menu has the buttons and the camera stick; the left stick and triggers still drive
+        Block::Menu => *pad = Pad { buttons: 0, rx: 0, ry: 0, ..*pad },
+        Block::All => *pad = Pad::default(),
+    }
+    if gearbox::is_installed() {
+        let lt = f32::from(pad.left_trigger) / 255.0;
+        let rt = f32::from(pad.right_trigger) / 255.0;
+        pad.buttons = gearbox::filter_pad(u32::from(pad.buttons), real_buttons, lt, rt, Instant::now()) as u16;
+    }
+    block
+}
+
+static SEATS: Mutex<Option<Seats>> = Mutex::new(None);
+
+/// One controller from WingVIn on its way to the game, at its seat (`connected`: there is one). Called for every seat, a
+/// hundred times a second or so, from the thread that reads them.
+pub fn seat(slot: usize, connected: bool, pad: &mut SeatPad) {
+    let _inside = super::watchdog::Inside::new(super::watchdog::IN_XINPUT);
+    CALLS.fetch_add(1, Relaxed);
+    let mut seats = SEATS.lock().unwrap_or_else(|e| e.into_inner());
+    seats.get_or_insert_default().seat(slot, connected, pad, |all| match all {
+        Some(mut all) => {
+            let block = rules(&mut all);
+            Ruled { buttons: all.buttons, no_look: block == Block::Menu, nothing: block == Block::All }
+        }
+        // the last one went away: nothing is held any more
+        None => {
+            REAL_BUTTONS.store(0, Relaxed);
+            if gearbox::is_installed() {
+                gearbox::filter_pad(0, 0, 0.0, 0.0, Instant::now());
+            }
+            Ruled::default()
+        }
+    });
+}
+
 unsafe extern "system" fn get_state(slot: u32, state: *mut XINPUT_STATE) -> u32 {
     let _inside = super::watchdog::Inside::new(super::watchdog::IN_XINPUT);
     CALLS.fetch_add(1, Relaxed);
@@ -88,28 +140,10 @@ unsafe extern "system" fn get_state(slot: u32, state: *mut XINPUT_STATE) -> u32 
             pad = pad.merge(to_pad(&st.Gamepad));
         }
     }
-    if any {
-        REAL_BUTTONS.store(u32::from(pad.buttons), Relaxed);
-        REAL_SEEN.store(now_ms(), Relaxed);
-    }
-    let real_buttons = u32::from(pad.buttons);
     if !any {
         return ERROR_DEVICE_NOT_CONNECTED;
     }
-    if pad.buttons & MENU_COMBO_VIEW != 0 {
-        pad.buttons &= !MENU_COMBO_START;
-    }
-    match block() {
-        Block::None => {}
-        // the menu has the buttons and the camera stick; the left stick and triggers still drive
-        Block::Menu => pad = Pad { buttons: 0, rx: 0, ry: 0, ..pad },
-        Block::All => pad = Pad::default(),
-    }
-    if gearbox::is_installed() {
-        let lt = f32::from(pad.left_trigger) / 255.0;
-        let rt = f32::from(pad.right_trigger) / 255.0;
-        pad.buttons = gearbox::filter_pad(u32::from(pad.buttons), real_buttons, lt, rt, Instant::now()) as u16;
-    }
+    rules(&mut pad);
     if let Ok(mut last) = LAST.lock() {
         if *last != pad {
             *last = pad;
@@ -143,7 +177,7 @@ fn c_name(at: usize) -> String {
 
 /// Points the program's imports of `function` (from DLLs whose name starts with `dll_prefix`) at `hook`; the
 /// original goes into `original`. Returns how many import slots were changed.
-fn patch_import(dll_prefix: &str, function: &str, hook: usize, original: &AtomicUsize) -> Result<usize, String> {
+pub(super) fn patch_import(dll_prefix: &str, function: &str, hook: usize, original: &AtomicUsize) -> Result<usize, String> {
     // SAFETY: the running program's own module handle.
     let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
     if base == 0 {

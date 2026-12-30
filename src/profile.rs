@@ -326,6 +326,11 @@ pub struct Settings {
     /// Tyre smoke: how much (`smoke::AMOUNTS`, 0 off) and how bright (percent).
     pub smoke: u32,
     pub smoke_bright: u32,
+    /// Which smoke (`smoke::KINDS`), and the 3D one in place of the game's own instead of on top.
+    pub smoke_kind: u32,
+    pub smoke_only: bool,
+    /// Dust, dirt, grass and spray with the 3D smoke.
+    pub smoke_ground: bool,
     /// Cheats: the game's reduced grip, and nitrous in cars without it.
     pub drift_tyres: bool,
     pub nitrous_any: bool,
@@ -343,6 +348,8 @@ pub struct Settings {
     /// Both fronts landing after a jump, and the nitrous firing, felt in the wheel, percent (0 = off).
     pub ffb_landing: u32,
     pub ffb_nitrous: u32,
+    /// The engine felt in the wheel, percent (0 = off).
+    pub ffb_engine: u32,
     /// Kerbs and bumps, from how fast each front wheel moves up, and water under the front tyres, percent.
     pub ffb_kerbs: u32,
     pub ffb_water: u32,
@@ -450,6 +457,9 @@ impl Default for Settings {
             wet_road: 0,
             smoke: 0,
             smoke_bright: 100,
+            smoke_kind: 0,
+            smoke_only: true,
+            smoke_ground: true,
             drift_tyres: false,
             nitrous_any: false,
             blinker_cancel: true,
@@ -458,6 +468,7 @@ impl Default for Settings {
             ffb_rear: 50,
             ffb_landing: 0,
             ffb_nitrous: 0,
+            ffb_engine: 0,
             ffb_kerbs: 0,
             ffb_water: 0,
             hold_boost: false,
