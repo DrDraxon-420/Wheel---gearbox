@@ -1,10 +1,10 @@
 # Wheel + Gearbox 0.59.1
 
-Sim wheel support for GTA VI on jaxe (Xbox Series build 1.0.2.1): force feedback from the car's own tyres, a manual
+Sim wheel support: force feedback from the car's own tyres, a manual
 gearbox (jackonick's Manual 6, built in) with paddles and a clutch pedal, 1:1 steering, and a gear / rpm / speed gauge.
 Works with a wheel and pedals, or with a controller alone.
 
-One DLL in jaxe's `mods` folder: no script extender, no patched jaxe.
+One DLL in the `mods` folder, no script extender. What it runs on and where it goes: [INSTALL.md](INSTALL.md).
 
 ## New in 0.59.1
 
@@ -85,7 +85,7 @@ One DLL in jaxe's `mods` folder: no script extender, no patched jaxe.
 
 - **3D tyre smoke** (Weather & smoke, **Tyre smoke**, off by default): tyres that slide or spin on tarmac make smoke with volume. It
   swirls, drifts, is pushed by the car and hides behind it. Light, Normal or Thick, and a brightness of its own. It is not
-  tied to one make of graphics card. It needs jaxe with **FSR as the upscaler** in the launcher; with XeSS, DLSS or no
+  tied to one make of graphics card. It needs **FSR as the upscaler** (see [INSTALL.md](INSTALL.md)); with XeSS, DLSS or no
   upscaler there is no smoke, and the log says so. **Not tried in the game yet.** The game's own tyre smoke stays on beside it.
 
 ## New in 0.29.0
@@ -128,7 +128,7 @@ One DLL in jaxe's `mods` folder: no script extender, no patched jaxe.
 
 ## Quick start
 
-1. Copy `wheel_gearbox.dll` into jaxe's `bin\mods\` folder. Use a stock jaxe (the gearbox is built in).
+1. Copy `wheel_gearbox.dll` into the `mods` folder, as in [INSTALL.md](INSTALL.md). The gearbox is built in.
 2. Start the game and get in a car.
 3. **Wheel and pedals:** a message says the wheel was found. Press **F5** for the menu, go to **Controls** and pick
    **Everything**: it walks you through steering, pedals, paddles and the main buttons (Space skips a step). Any one of them
@@ -142,8 +142,8 @@ manual; hold View and press Start for the menu.
 
 ## What you get
 
-- **Force feedback from the game's own tyre forces.** Our own implementation for GTA VI, using ikt's FFB v3 formula
-  and research from his Manual Transmission mod for GTA V (credit to him for the model): the steering force is the sideways force the game itself works out for each front tyre, over the car's mass;
+- **Force feedback from the game's own tyre forces.** Our own implementation, using ikt's FFB v3 formula
+  and research from his Manual Transmission mod (credit to him for the model): the steering force is the sideways force the game itself works out for each front tyre, over the car's mass;
   the tyres' loads add weight transfer, bumps and crests; past the grip peak (read from the game's own tyre curve, per
   car) the force fades as the front washes out. Small viscous damping and rack friction, tyre scrub when parked, a
   knock on collisions. Everything in Nm against your wheelbase's rated torque, so it feels the same on a 4 Nm or an
@@ -229,8 +229,6 @@ everything else is in the menu. If the wheel went limp after alt-tab: Force feed
 
 ## Good to know
 
-- **The camera does not follow the car** without the wheel (controller, or keyboard and mouse): newer jaxe versions
-  switch it off themselves. **F8** switches jaxe's camera follow on and off.
 - **The game loses frames while you move the mouse:** set the mouse to 1000 Hz in its own software. At 4000 Hz a tester
   lost frames.
 - **Drift tyres, rain and the rest** act on the game you are playing alone; nothing is written to its files.
@@ -239,7 +237,7 @@ everything else is in the menu. If the wheel went limp after alt-tab: Force feed
   up; in manual the gearbox drops to first by itself so the game can take reverse.
 - **The wheel feels slow or heavy?** Check your wheel's software: its own damping, friction, inertia and maximum
   wheel speed act on top of the game's forces. The mod's own damping is on the Force feedback page.
-- **"SDL3.dll missing" on screen:** put jaxe's `SDL3.dll` in `bin\mods\wheel_gearbox\` (not loose in `mods`).
+- **"SDL3.dll missing" on screen:** put `SDL3.dll` in `mods\wheel_gearbox\` (not loose in `mods`); [INSTALL.md](INSTALL.md) says where to get it.
 - **A device unplugs and comes back:** its axes are ignored until they move, so a pedal box can't leave a phantom
   brake on.
 
@@ -258,43 +256,7 @@ button, `wheel-setup ffb` plays test forces (it needs `SDL3.dll` beside it).
 
 ## Credits and license
 
-- **OverkillLabs3/driveclub-recomp** (github.com/OverkillLabs3/driveclub-recomp, pull request 319): the idea of starting the forces again on a timer for wheels that end them early; our own code.
-- **jackonick**: Manual 6, the manual gearbox this mod has built in.
-- **VIctory**: the hooks the gearbox started from.
-- **jaxe-coop**: the way the mod calls the game's natives.
-- **FiveNine's truekeys** (GPL-3.0, github.com/FiveNine/truekeys): the method of pressing the game's own actions,
-  its hooked addresses and action ids, the table of which actions each controller input drives, and the pad writer
-  (pressing the game's own controller).
-- **VISE** (MIT licence): what the game's native functions really do in this build (weather, lights, roof, tyres, nitrous,
-  slow motion, fuel, camera and bone positions, driving orders and people nearby for the tandem partner, and how people and cars are made and removed); their addresses checked against the **ScriptHook VI** database (CC BY 4.0) and **gta6-hash-database** (MIT), which
-  come with the GTA Script Decompiler.
-- **Kerosene** (ACDevkit, MIT licence): the names of the game's tyre parts, by which the mod knows a drift tyre from a road tyre; how the game takes and keeps a weather, its number of weather types and their names; the names and keys of the racers.
-- **GotTwoApples / TideOPL** (Enhanced Motion and the LARP radio, GPL-3.0): the radio.
-- **OnePunchDoge** (PixelRacoon): the camera fix and work on the larp-vr side.
-- **MrEikka and the jaxe contributors** (GPL-3.0-or-later): jaxe itself, and from its source where it calls FSR and where the
-  game keeps the camera of the drawn picture, which the tyre smoke uses.
-- **robin00795** (gta6-volumetric-drift-smoke, NVIDIA cards): the idea of 3D tyre smoke in GTA VI. None of their code is used.
-- **ikt**: the force feedback model. Our force feedback is a fresh GTA VI implementation of the FFB v3 formula and
-  research from his Manual Transmission mod for GTA V, based on his published notes, his settings' descriptions and
-  defaults, and telemetry from his mod. None of his code is used; the model's design is his work. If you drive GTA V
-  with a wheel, use his mod.
-- **kipavy** (gta6-wheel, GPL-3.0): where the game turns the steering into front wheel angles, where it turns the steering wheel
-  inside the car, how to tell that the game drives the car itself, and where a wheel says it is in a puddle or in water. Their findings; our own code.
-- **VISE** (MIT licence), **gta6-vr** (vilaherba-design, GPL-3.0) and **VIper** (GPL-3.0-or-later): how the game poses a person and how
-  a skeleton lies in memory, for the hands on the wheel inside the car. Their findings; our own code.
-- **kipavy** and **gorys4121** (WheelFFB, GPL-3.0): the ideas of a guard on the forces and of a gradual clutch through the game's own
-  slipping clutch. The rules and the code are our own.
-- **gorys4121** (WheelFFB) and **reqlay** (fp-drivecam, MIT licence): the ideas of a drift camera and of a first person that moves
-  with the drive, and where the game finishes its camera. Where the follow camera keeps its heading, and how to switch to first
-  person: **jaxe** and WheelFFB. Our own code.
-- **maruyamajin** (wheel-bridge, GPL-3.0-or-later): where the game keeps a car's turbo pressure, torque and extra power, how to tell
-  a turbo from them, and the ideas of a thump on landing and a kick from the nitrous; how fast front wheels move up on a road and at a
-  kerb, from their recorded drives. Their findings; our own code.
-- **MirachWhale**: the H-shifter setup (teach each gear, no gear = neutral, a shift mode button), from how their own
-  mod does it, and testing on a Logitech RS50.
-- **DriveLab** (MIT licence, codefloe.com/eswrg1243124srg/DriveLab): the speed limiter and cruise control (0.6.3's
-  road table reader and controller, ported to Rust), the car map, the game's component registry and the wheel, engine and transmission offsets the mod reads through it, the car names, the pause flag, the lock-up / wheelspin classifier, and where a wheel's own grip can be lowered for one physics step (0.7.6), which hot tyres use (their research and data, reimplemented in Rust).
+This mod stands on the work of many others. Who they are and what came from each of them: [CREDITS.md](CREDITS.md).
 
 GPL-3.0-or-later (see LICENSE), like the work it builds on. Whoever passes the DLL on passes the source with it:
 `make-release.ps1` puts it in the zip.
-
