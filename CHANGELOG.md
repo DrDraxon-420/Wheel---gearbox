@@ -1,5 +1,62 @@
 # Changelog
 
+## 0.73.0 – Automatic off the wheel, and a reset for every page
+
+Both asked for by Biqjunior (2026-12-31): driving in manual with a clutch and grabbing the keyboard to shoot, "would changed it back to automatic?", and "a option to reset the settings in each panel to default". DrDraxon: "lets get his request going".
+
+- **Automatic off the wheel** (Gearbox page, off by default; src/away.rs). When a controller or the keyboard takes over, or the wheel is switched off, manual becomes automatic. Manual comes back when the wheel drives again.
+  Only if the wheel was in manual before; manual or automatic picked by hand in between stays. It comes back as it was left: paddles in the lead, or the lever's gear in without a new clutch press.
+- **Reset this page**, at the foot of every page with settings, also with the arrow keys below the last row. The first press asks, the second resets; anything else is a no. Left alone: Wheel rotation, Wheelbase maximum torque, H-shifter, the controller's buttons. Controls and Wheel & pedals have none. This car: only the car you are in.
+- The first section title on the Gearbox page is gone, to make room.
+- CREDITS.md: Manual 6 is GPL-3.0, by DrDraxon's word.
+- Log lines: "gearbox: automatic, because something else drives now", "gearbox: manual again", "menu: ... put back to default, N settings changed".
+- Not tried in the game yet.
+
+## 0.72.4 – Doge's credit
+
+- CREDITS.md names what OnePunchDoge made: radio controls, radio volume, ignition, neutral and clutch-release shifting on the H-shifter. Asked for by OnePunchDoge.
+- No change to the mod's code.
+
+## 0.72.3 – Licence texts
+
+DrDraxon: "sure, cover bases".
+
+- **Added to `licenses`**: the MIT texts of VISE, Kerosene and fp-drivecam, and one file for the Rust libraries that are compiled into the DLL. CREDITS.md points to them.
+- No change to the mod's code.
+
+## 0.72.2 – No made-up shudder
+
+DrDraxon on 0.72.1: dirt and kerbs "fine", the wet shudder "still unfelt or it is but for a hair, then it goes away so is it worth?"
+
+- **The wet shudder is gone**, code and all. It was the only made-up part of the road. The wheel going light in the wet, dirt and kerbs are as in 0.72.1.
+- The "wet road:" log line and force-data.csv no longer have it (column `shudder_nm`).
+- Not tried in the game yet.
+
+## 0.72.1 – Dirt without the stairs
+
+DrDraxon on 0.72.0: "felt real good that i forgot i was testing for a minute"; on dirt "you right was notchy"; on the wet shudder "0.2 Nm didnt feel it lol".
+
+- **Road feel is rounded off while the ground shakes all the time** (src/surface.rs, `ROUND`). It follows how fast the front suspension moves, which turns round several times a second on dirt. On his recording: 90 jumps of the whole force over 0.2 Nm in 20 s instead of 419 (56 without Road feel), the bumps at 0.18 Nm instead of 0.31.
+  A kerb from a quiet road stays sharp; one hit while already on dirt is softer.
+- **Wet shudder** 0.50 Nm instead of 0.25 at most at 100%, and no longer halved with the rear out.
+- The log's "road feel:" line says how far the bumps were rounded off.
+- Not tried in the game yet.
+
+## 0.72.0 – One road, and a force meter
+
+DrDraxon on 0.71.1: "layering everything doesnt feel right ... its like being close to a screen door", then "Sim game it. effects can stay but in its own space."
+
+- **Road feel** takes the place of Road and ground and of Kerbs and bumps (src/surface.rs). One movement, the front suspension's own, on one curve from a ripple to a kerb. The bump pattern of our own on loose ground is gone. A knock builds up over a game reading. A wheel dropping off again counts half, or the end of a kerb was felt harder than the kerb.
+  Ground that shakes all the time is turned down to about 0.35 Nm at 100%, so the tyres stay in front. Gaps in the suspension readings are bridged, 30 ms at most.
+- **Wet road, in Road feel**: from the game's own grip under each front tyre. The front goes light sooner and further the wetter it is (at most 45% lighter at 100%), a slow shudder of 0.25 Nm at most while the fronts slide, and the weight back when they grip. Straight ahead and on a dry road: nothing. The shudder is ours, the rest follows the game.
+- **Rear slide** follows the slide: it builds while the rear goes out (0.70 Nm at most at 100%), 0.12 Nm in a slide that stands, gone while the rear comes back. Before: two short tugs and nothing between them.
+- **Puddles removed**, setting and code. The game takes no grip in one, so the tug was made up.
+- **Pages**: Road & car effects is now **Sim feel** (Sim steering, Caster, Road feel, Left/right tug, Rear slide, Parked weight) and **Effects** (All effects, Engine, Gear shifts, Landings, Collisions, Flat tyres, Nitrous kick). All effects is one switch; the values stay.
+- **Force meter** (Display, on): a bar under all ten gauges, from the middle to the side the wheel pushes; two marks for the hardest push of the last 4 s; red for a second when the force was at its limit. The soft lock at the end of the wheel's travel does not count.
+- Settings: the higher of Road and ground and Kerbs and bumps becomes Road feel. Everything else stays.
+- Log lines: "road feel:", "wet road:", "rear slide:". New columns in force-data.csv: road, tug, rear, wet, shudder and both fronts' suspension speed.
+- Not tried in the game yet.
+
 ## 0.71.1 – No more holes in the force
 
 DrDraxon: "youre telling me its been dropping this whole time and we just never sanity checked it?!" Yes: in every version since 0.20.1, the first that took the force from the game's tyres.

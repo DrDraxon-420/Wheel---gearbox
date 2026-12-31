@@ -43,6 +43,11 @@ pub struct State {
 }
 
 impl State {
+    /// Manual comes back by itself with the lever where it stands: its gear is in, no clutch asked for.
+    pub fn in_gear(pos: Option<i8>) -> State {
+        State { engaged: pos, ..State::default() }
+    }
+
     /// Each input sample: while the clutch is held, keep the old gear, even if the lever
     /// crosses the neutral gate. On release only the final position is accepted.
     /// Returns true only for a change of committed gear or blocked state, not a pedal edge.
@@ -179,6 +184,16 @@ mod tests {
         assert_eq!(s.engaged, None);
         assert!(s.step(Some(2), false, false));
         assert!(!s.step(Some(2), false, false));
+    }
+
+    #[test]
+    fn manual_coming_back_by_itself_does_not_leave_the_levers_gear_out() {
+        // with "clutch needed" the wheel came back in neutral until a clutch press
+        let mut s = State::in_gear(Some(3));
+        assert!(!s.step(Some(3), true, false));
+        assert_eq!((s.engaged, s.blocked), (Some(3), false));
+        s.step(Some(4), true, false);
+        assert!(s.blocked, "the next gear needs the clutch as ever");
     }
 
     #[test]

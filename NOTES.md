@@ -458,6 +458,7 @@ deg/s capped 0.1 Nm; collision ×1, acceleration 75 m/s², jerk log 3.3 to 5.3, 
 - **Which wheels lock** (0.71.0, `src/locked.rs`): from the wheel objects the probe reads anyway. Locked = tread at most 10% of the road's speed along the wheel, or under 0.4 m/s. With under 1.5 m/s of road along the wheel (sideways) a locked one stays locked until it turns. The light needs both rears (one may be in the air) and lingers 0.1 s.
   In the log a wheel counts as locked from 0.08 s on, as SLOWED under 70% of the road. No line for pulls under 0.1 s or with the car under 2 m/s.
   Handbrake on = the lever over 2% with Direct inputs, else the game's own word (10 times a second); that word is ignored for 0.3 s after the lever, or it would count a second pull.
+  In game (2026-12-31, 4 pulls: Sultan twice, Gauntlet Hellfire twice): the handbrake locks the rears only. "SLOWED" and "THE FRONTS LOCKED TOO" in the first line can come from the foot brake, or from a gap of a few mph near standstill: check the 0.1 s line, which covers only the first 2 s, before blaming the handbrake.
   Known before: 13 "tandem check: handbrake" lines in his logs have the partner's rear tyres going to 0 to 8 mph while the car went on. The notes of the old wheel hunt (CHANGELOG, 0.14/0.15) say the handbrake locked the rears only. No log had the fronts of his own car during a pull.
   Orbit is narrow: with four signs at once the outer two are cut by a few pixels.
 - **Slow motion**: one press on, the next off since 0.44.2 (`drift::SlowSwitch`, he asked: hard to hold while drifting). SET_TIME_SCALE, never under 0.2 (0 locks the game's clock). Not used while the game has its own scale.
@@ -509,7 +510,28 @@ Sources: github.com/maruyamajin/wheel-bridge at 5f8866d (GPL-3.0-or-later, needs
 - 1 bar at gauge 1 is an assumption (wheel-bridge's too); nothing in the game says psi.
 - Landings, nitrous (`jolts.rs`, called in input.rs after either force model): fronts' contact share 0 for 0.12 s, falling over 1.5 m/s, both down within 0.3 s; `landing_feel.active()` while it plays. Nitrous: IS_NITROUS_ACTIVE, asked every tick only while the setting is on.
 
-## Road and ground, the tug, the filled-in force (0.67.0; not run in game)
+## Sim feel: one road effect, the wet, the rear slide, the force meter (0.72.0; ran in game 2026-12-30, "felt real good")
+
+- **In game**: he did not feel the wet shudder at 0.05 to 0.20 Nm (it is halved with the rear out, and he drifts most of the time). Force meter "alright for now". The rest of the strengths stay unless he says otherwise.
+- **Notchy on dirt (0.72.0), fixed in 0.72.1 (in game 2026-12-31: dirt and kerbs "fine")**: force-data-0.72.0/. `road_nm` steps: half over 0.065 Nm a round, a tenth over 0.235; the tyre part 0.000 and 0.053. Strongest at 6 to 10 Hz. `roadmodel.py` there rebuilds `Surface` from fl_up and fr_up (correlation 1.0 with the recording), `fix.py` tries the change.
+  Suspension speed, not travel, is what jumps; STEADY 0.35 is above what dirt gives (0.31), so it hardly turned down. Not the cause: gaps (17 of 371 big steps), our 8 ms clock (341 against 373 with the game's own times).
+  Fix tried: blend by the shaking (0.08 to 0.20 Nm) into two 20 ms low-passes, STEADY 0.25: 419 to 75 jumps over 0.2 Nm in the sum (56 is the floor without the road), kerbs from a quiet road 0.27 / 0.66 / 0.94 Nm at 0.3 / 0.8 / 1.6 m/s (now 0.27 / 0.66 / 1.01).
+- **As written in 0.72.1**: `ROUND` 20 ms twice, blended in between 0.08 and 0.20 Nm of shaking. STEADY left at 0.35, not 0.25 as tried: he thinks some would miss the dirt. His recording through the Rust code: 90 jumps, 0.18 Nm on average (now 419 and 0.31). `SHUDDER` 0.50, not halved with the rear out, so up to four times 0.72.0 in a drift.
+  In game it is still not felt, or "for a hair, then it goes away", nothing in the Sultan. Why is not known (no log; it only plays past the front tyres' full slip, 1.0 to 1.5 times the peak). He agreed to take it out ("yea"): gone in 0.72.2, `ground_at` with it. The lightness stays.
+- **Road feel from the left/right load difference instead (how a sim gets it), compared on the same recording, not written** (`load.py`, `load2.py`): at the same average strength (0.14 Nm, 0.83 Nm per kN) half the steps are over 0.007 Nm and a tenth over 0.039 (the fix: 0.024 and 0.063), jumps over 0.2 Nm in the sum 82 (75).
+  Against it: a 1.6 m/s kerb comes to about 0.33 Nm (0.94), worked out with about 15 N per mm from the recording, no kerb in it; loads are missing in 112 of 2497 rows, when a wheel lifts or a reading is torn, and 6 of its 7 hardest peaks are beside such a gap; it goes with the tyre force's quick part at 0.21 (the fix 0.02), so part is there twice. The steering's lever already uses the load.
+- **Why**: in his 0.71.0 recording (20 s, over 5 m/s, holes filled) the quick part of the tyre force was 0.12 Nm, of our effects 0.23, unrelated to each other (against each other 43% of the time). On dirt a made-up pattern ran beside knocks from the real suspension.
+- **`surface.rs`, Road feel** (`ffb_road`; `ffb_kerbs` merged in with the higher value, profile version 21): suspension speed of both fronts (`Travel`, bridges 2 readings or 30 ms), `Glide`, high-pass of two 50 ms filters, 1.6 Nm per m/s side against side, 0.8 for both, tanh up to 1.2 Nm. A falling wheel counts half in the side part: the high-pass swings back after a hit, harder than the hit (0.79 against 1.04 Nm in a test).
+  Slow turning down to about 0.35 Nm over 1 s of shaking. Nothing made up. Setting 100% = these numbers, strength on top.
+- **Wet** (`WetRoad`): `how_wet` from wheel +0xB00, 0.97 dry to 0.78 fully wet, only when the road's own wetness (+0x0AB46220) is over 0.03 and the wheel has no bump flag. Logs: 0.98 at 1%, 0.95 at 10%, 0.92 at 12%. Share left on the front pull: down 45% at 100%, 70% at most, beginning at 60% of the full slip angle on a fully wet road. (The shudder of 0.72.0 is gone since 0.72.2.)
+  Rain wets the road slowly (rain 1.00 with wetness 0.07, 0.46 three minutes later), so little happens at first. Ground wetness 100% gets there within 3 s.
+- **`drift::RearFeel`**: Nm, from how far the rear slips and how fast that grows. 0.70 Nm at most going out, 0.12 standing.
+- **All effects** (`ffb_effects`): engine, shifts, landings, collisions, flat tyres, nitrous. Not the Sim feel page.
+- **`meter.rs`**: red from 98% of the wheel's force, or when the steering force alone was cut off at its limit; held 1 s; marks 4 s; the soft lock is left out. A strip of 16 units under any gauge (`dash::METER`, `overlay::plain_meter`).
+- **Water per tyre is no longer read**; where it is: see "Kerbs, water and weight transfer" below.
+- The Nm are ours, to be tuned from his words and "road feel:", "wet road:", "rear slide:" in the log.
+
+## Road and ground, the tug, the filled-in force (0.67.0; the road part was replaced in 0.72.0)
 
 - **Why the ground was nothing** (worked out from the code, his 0.66.1 log and profile): `0.35 x roughness x ground_at` has a mean (rms) of 0.30 x 0.35 x 0.85 = 0.09 Nm; his "steering force" lines say 0.15 to 1.10 Nm. Roads have bump size 0, so nothing. Suspension speeds under 0.35 m/s never made a knock.
 - **`surface.rs`**: `Fronts::up` of both fronts, glided between readings, minus everything slower than about 3 Hz (two filters of 50 ms: a flick from drift to drift leaves under 0.1 Nm). 1.6 Nm per m/s left against right, 0.8 for both together, 0.5 Nm at most.
@@ -540,6 +562,9 @@ Sources: github.com/maruyamajin/wheel-bridge at 5f8866d (GPL-3.0-or-later, needs
   Rows read on the game's own thread have none (partner-data of 0.44.3 and 0.44.4: 0 in 4189), so it is the reading from another thread. The same unguarded reading is in every version since 0.20.1; until 0.67.0 some readings and forces were skipped, so fewer holes will have reached the wheel. Not measured.
 - **Fix (0.71.1, `holes::Keeper`, in `Probe::bridge`)**: all four wheels, contact, load, fy, the numbers beside it and both slips together from the last whole reading; 2 readings, 30 ms at most. The suspension (`Travel`) still gets the raw contact: its own rule drops a torn reading. A wheel read that fails as a whole clears the force only from the third in a row.
   `holes::Check` watches the force as sent (over 0.3 Nm, under a quarter, back to three quarters within 3 rounds). His recording run through both: holes in the sent force 39 -> 1 (a shift thump), steps over 0.5 Nm in the tyre force 76 -> 2.
+- **In game (0.71.1, Hellfire, effects at 0)**: he thinks the notchiness is gone. `Tally::gone` came 10 to 54 times in 30 s, bridged 5 to 10% of rounds (each real lift adds two bridged). Most likely the inside front unloading; if a force-data.csv shows a LOADED front (over about 1000 N before and after) at 0 for 3 to 5 rows, MOST and LONGEST are too short. `Check` is blind to the loss of one front (needs a fall under a quarter).
+- **Road and ground, still a bit notchy (0.71.1 log 3)**: `Travel` resets on a torn reading (contact 0), `Surface` then glides to 0 and back over some 30 to 50 ms. In the 0.71.0 recording the steps of `rest` next to torn rows were 0.049 Nm (median) against 0.026 elsewhere. With made-up movement: 3.5% torn readings put 0.024 Nm of error on 0.094, timing by our 8 ms rounds only 0.009, and no false kerb knocks. So it is real but small.
+  Bigger: on loose ground `Surface::loose` (made up, 8 to 13 turns a second, about 0.25 Nm at a roughness of 0.85) runs beside `RoadFeel::kerbs` (real bumps, 108 knocks in 30 s, full size from one round to the next), and the tyre force has the load in it as well.
 - Any new number read from a wheel object needs the same care: read it through `bridge`, or on the game's thread.
 
 - **0.71.0, not run in game:** `force_rec.rs` is the row per round (menu: Force details, Record the force; `force-data.csv`). To look for in it: how far `from_tyres_nm` jumps per game reading on a straight, whether a value shows for one row only (a reading in the middle of the game's update), whether
@@ -556,7 +581,7 @@ Sources: github.com/maruyamajin/wheel-bridge at 5f8866d (GPL-3.0-or-later, needs
 - Clean test from the menu: Parked weight 0 (only the game's force is left), then 200% with Parked: builds up at 0.01: a soft spring, 0.003 Nm per rim degree, 0.5 Nm at 158 degrees, under 0.002 Nm between two rounds, next to no damping.
 - Not known: noise in +0xB40 itself on a straight, whether a reading can fall in the middle of the game's update, the R3's ripple under force. The recording is for the first two.
 
-## Kerbs, water and weight transfer (0.46.0; ran in game 2026-12-27, he is happy with it)
+## Kerbs, water and weight transfer (0.46.0; kerbs replaced and water removed in 0.72.0)
 - **Water per tyre**: wheel +0x139c (u32) = the name of what it stands in, `joaat("Puddle")` 0x600D74FE is a rain puddle, 0xCADD9676 "water"; +0x13d8 (f32) = metres of open water. From kipavy's `docs/research/research-weather-water-detach.md`,
   who saw both in the running game (VODKA, 2026-12-16: fronts first in rain puddles, 0.04 to 2.2 m in the sea). Same wheel object as ours (+0x128, +0x13c, +0xbbc agree). A puddle has no depth there; a 64x64 puddle map round the player
   (game+0x84DB974, 15 m) has one, but which way it lies is not proven, so it is not used. On jaxe the name comes up too (his 0.46.0 log, 4 puddles), and the ground grip +0xB00 stays the same in a puddle (0.98 before and in it).
@@ -804,6 +829,8 @@ Read from other mods for facts; write our own code and credit them. Addresses ar
 
 ## The public version (0.56.0-public, a separate source)
 
+Since 0.59.1 the test source goes out as it is, without a -public package. 0.71.1 (update12) is on GitHub's main, unchanged.
+
 - Since 2026-12-30 the README names no loader and not the game: INSTALL.md has those, CREDITS.md every credit. make-release.ps1 on GitHub's main branch puts both in the zip. Release notes and aVIary texts follow the same rule.
 - Release tags stay "update" plus a number, the zip wheel-gearbox-<numbers>.zip: aVIary's bot goes by both. The aVIary entry's version is the tag (update10), because it sorts "update9" above "0.59.1".
 - The same code as the test version 0.56.0. The difference (`0.56.0-public.patch`): the version name, "(experimental)" on the partner's header in the Drifting page, one help text and a test for them, and README, CHANGELOG and TEST-RESULTS written for players.
@@ -960,3 +987,22 @@ Read from other mods for facts; write our own code and credit them. Addresses ar
 - With any mod loaded, WingVIn hooks the script interpreter (0x3DE2550), the same spot the original VI-CopBlips.dll hooks. So this version has no hook: it runs on `memory_ext.register_script_observer`, called for one script after another until it returns false.
 - Map dots belong to the script that made them. The observer picks the first script with a script handler (getter 0xA54D90) and stays with it.
 - It never calls PLAYER_PED_ID, because the wheel mod's tick runs inside that native. It reads the player's ped pointer (0xAB56E38) and turns it into a handle with 0x2A6520.
+
+## Licence texts (0.72.3, `licenses/`)
+
+- MIT wants its text passed on with copied code. Texts are there for DriveLab, PengVIn's pengvin-mod, Volumetriks, VISE, Kerosene (its lists of names and keys are in `make.rs` and `tyre_heat.rs`) and fp-drivecam (findings only, added to be safe), each taken from its own repository.
+- `Rust-libraries.txt`: every library in Cargo.lock that ends up in the DLL, and Rust's standard library. After adding or updating a library, bring this file up to date.
+- The GPL projects are covered by our own LICENSE. make-release.ps1 puts the whole folder in the zip, beside the DLL and in the source.
+- New code from another mod: its licence text goes in `licenses/` in the same version.
+- OnePunchDoge's credit (0.72.4) follows the 0.27.19 to 0.27.22 entries in CHANGELOG.md. "No gear = neutral" itself stays credited to MirachWhale.
+- jackonick's Manual 6 (built in) is GPL-3, by DrDraxon's word (2026-12-31). Its licence file was not seen, so "only" or "or later" is not known.
+- VIctory's hooks: no licence found. Closed by DrDraxon (2026-12-31: "ignore that"); the credit stays.
+
+## Automatic off the wheel, and Reset this page (0.73.0; not run in game)
+
+- `away.rs` decides, once a round, right after the handover in `native/input.rs`. It acts on the moment something else takes over, not all the time, so manual picked on the keyboard stays. The handover sees W, A, S, D and a controller's driving; the mouse alone does not count. Nothing happens without a connected wheel or pedals.
+- Back to manual: the handover ended (controls idle for 1.5 s, then the wheel moved or a pedal past 20%), or, after getting out and in, a pedal past 20%.
+- In automatic the lever's state and the paddles' lead are forgotten, so both are put back by hand (`State::in_gear`, `away_paddles`). Without that, "clutch needed" came back in neutral.
+- The reset goes through the page's own rows, so a new setting is in it by itself. A setting that depends on the player's hardware goes in `KEPT` (tune.rs).
+- `Settings::standard()` is what a reset goes back to: the defaults with Direct inputs ON. `Settings::default()` has it off, and every saved profile has had it on since version 5.
+- The button is not a row (`tune::RESET`), because some pages have all 15.

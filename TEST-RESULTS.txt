@@ -1,3 +1,56 @@
+Wheel + Gearbox 0.73.0 - verification (2026-12-31)
+
+New since 0.72.4: Automatic off the wheel (src/away.rs, src/native/input.rs, src/hshifter.rs), Reset this page (src/tune.rs, src/native/overlay.rs).
+
+PASS: the compiler for normal Windows, tests included, without a warning.
+PASS: 453 tests on Linux, 573 as Windows code under Wine (11 are new).
+PASS: pictures of the Gearbox and Drifting pages, looked at.
+NOT DONE: the join in src/native/input.rs (when it switches, the lever's gear on the way back) has no test of its own. Not run: any loader, the game, a real wheel. No DLL was built.
+
+----- 0.72.4 -----
+Wheel + Gearbox 0.72.4 - verification (2026-12-31)
+
+New since 0.72.3: OnePunchDoge's credit, and the version number. No code changed (src is the same).
+
+NOT DONE: no compile and no tests, there is nothing new to test. No DLL was built. 0.72.2 and 0.72.3 are not built or driven either.
+
+----- 0.72.3 -----
+Wheel + Gearbox 0.72.3 - verification (2026-12-31)
+
+New since 0.72.2: licence texts in licenses/, and the version number. No code changed (src is the same, file by file).
+
+NOT DONE: no compile and no tests, there is nothing new to test. No DLL was built. 0.72.2 itself is still not built or driven.
+
+----- 0.72.2 -----
+Wheel + Gearbox 0.72.2 - verification (2026-12-31)
+
+New since 0.72.1: the wet shudder taken out (src/surface.rs, src/ffb3.rs, src/force_rec.rs, src/tune.rs).
+
+PASS: the compiler check for normal Windows, tests included, without a warning.
+PASS: the 71 tests of the road, the force, the recording and the menu on Linux (two that only tested the shudder are gone). The other tests were not run again, their code did not change.
+NOT DONE: the tests that only run on Windows. Not run: any loader, the game, a real wheel. No DLL was built.
+
+----- 0.72.1 -----
+Wheel + Gearbox 0.72.1 - verification (2026-12-31)
+
+New since 0.72.0: Road feel rounded off on ground that shakes all the time, a stronger wet shudder (src/surface.rs, src/ffb3.rs).
+
+PASS: the compiler check for normal Windows, tests included, without a warning.
+PASS: the 69 tests of the road, the force and the menu on Linux (1 is new). The other tests were not run again, their code did not change.
+PASS: DrDraxon's dirt recording of 0.72.0 run through the new code: 90 jumps over 0.2 Nm instead of 419.
+NOT DONE: the tests that only run on Windows. Not run: any loader, the game, a real wheel. No DLL was built.
+
+----- 0.72.0 -----
+Wheel + Gearbox 0.72.0 - verification (2026-12-31)
+
+New since 0.71.1: one road effect with the wet road in it (src/surface.rs, src/road_feel.rs), the rear slide (src/drift.rs), two menu pages (src/tune.rs), the force meter (src/meter.rs, src/dash/mod.rs, src/native/overlay.rs).
+
+PASS: the compiler check for normal Windows, tests included, without a warning.
+PASS: 443 tests on Linux. The first full run had 5 failures, one of them a real fault (the end of a kerb knocked harder than the kerb); fixed, and only the tests of those three files were run again.
+PASS: pictures of five of the six dashboards with the meter, looked at.
+NOT DONE: the tests that only run on Windows (about 120, under Wine last time). The meter on the four plain gauges and the new menu pages were not seen. Not run: any loader, the game, a real wheel. No DLL was built.
+
+----- 0.71.1 -----
 Wheel + Gearbox 0.71.1 - verification (2026-12-31)
 
 New since 0.71.0: holes in the tyre readings are bridged, two log lines that count them (src/holes.rs, src/native/carmap.rs, src/native/input.rs).

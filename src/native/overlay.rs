@@ -38,6 +38,9 @@ pub static SHOW_GAUGE: AtomicBool = AtomicBool::new(true);
 /// A wheel is set up and connected (else the "pad steering" reminder makes no sense: controller players).
 pub static WHEEL: AtomicBool = AtomicBool::new(false);
 pub static KMH: AtomicBool = AtomicBool::new(false);
+/// The force meter under the gauge, and what it shows (f32 bits: force, the marks left and right; then 1 at the limit).
+pub static SHOW_METER: AtomicBool = AtomicBool::new(false);
+static METER: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 static MESSAGE: Mutex<(String, u64)> = Mutex::new((String::new(), 0));
 /// A line that stays up until cleared (the hunter's step and what to do), over the messages.
 static STATUS: Mutex<Option<String>> = Mutex::new(None);
@@ -74,11 +77,28 @@ pub static DASH_COLOURS: AtomicU32 = AtomicU32::new(0);
 /// Cruise holds the speed (for the dashboards).
 pub static CRUISING: AtomicBool = AtomicBool::new(false);
 
+pub fn set_meter(m: crate::meter::Shown) {
+    for (cell, v) in METER.iter().zip([m.force.to_bits(), m.most[0].to_bits(), m.most[1].to_bits(), u32::from(m.limit)]) {
+        cell.store(v, Relaxed);
+    }
+}
+
+/// None: switched off, or no wheel to push.
+fn meter() -> Option<crate::meter::Shown> {
+    let at = |i: usize| f32::from_bits(METER[i].load(Relaxed));
+    (SHOW_METER.load(Relaxed) && WHEEL.load(Relaxed)).then(|| crate::meter::Shown { force: at(0), most: [at(1), at(2)], limit: METER[3].load(Relaxed) != 0 })
+}
+
+/// The same while a gauge is chosen in the menu without a car.
+fn demo_meter(secs: f32) -> Option<crate::meter::Shown> {
+    SHOW_METER.load(Relaxed).then(|| dash::demo_force(secs))
+}
+
 fn is_dash() -> bool {
     GAUGE_STYLE.load(Relaxed) >= dash::FIRST
 }
 
-/// The gauge's size for its style, unscaled.
+/// The gauge's size for its style, unscaled, without the force meter under it.
 fn gauge_dims() -> (i32, i32) {
     match GAUGE_STYLE.load(Relaxed) {
         1 => (230, 96),
@@ -190,6 +210,7 @@ fn shown_gauge() -> Option<Gauge> {
             heat: heat::ENABLED.load(Relaxed).then(|| dash::demo_heat(secs)),
             bulletproof: false,
             locked: Default::default(),
+            force: demo_meter(secs),
         })
     })
 }
@@ -211,6 +232,7 @@ struct Gauge {
     heat: Option<[crate::tyre_heat::Tyre; 4]>,
     bulletproof: bool,
     locked: crate::locked::Light,
+    force: Option<crate::meter::Shown>,
 }
 
 fn gauge() -> Option<Gauge> {
@@ -244,6 +266,7 @@ fn gauge() -> Option<Gauge> {
         heat: heat::tyres(),
         bulletproof: heat::bulletproof(),
         locked: super::carmap::locked(),
+        force: meter(),
     })
 }
 
@@ -523,7 +546,8 @@ unsafe fn place(hwnd: HWND) {
                 return;
             }
             let (dw, dh) = gauge_dims();
-            let (gw, gh) = (sc(dw), sc(dh));
+            let under = if g.as_ref().is_some_and(|g| g.force.is_some()) { dash::METER as i32 } else { 0 };
+            let (gw, gh) = (sc(dw), sc(dh + under));
             (gw, gh, gauge_corner(&r, gw, gh, s))
         } else {
             let Some(v) = &menu else {
@@ -548,7 +572,39 @@ unsafe fn place(hwnd: HWND) {
     }
 }
 
+/// The force meter in the strip under a plain gauge.
+unsafe fn plain_meter(dc: HDC, top: i32, w: i32, m: &crate::meter::Shown) {
+    let (gw, gh) = gauge_dims();
+    let (left, y) = (w - sc(gw), top + sc(gh + 3));
+    let (mid, half) = (left + sc(gw / 2), sc(gw / 2 - 18));
+    let x = |share: f32| mid + (share.clamp(-1.0, 1.0) * half as f32) as i32;
+    let t = th();
+    // SAFETY: a valid device context.
+    unsafe {
+        if m.limit {
+            round(dc, rect(left + sc(8), y, left + sc(gw - 8), y + sc(12)), sc(6), t.warn);
+        }
+        round(dc, rect(left + sc(9), y + sc(1), left + sc(gw - 9), y + sc(11)), sc(5), t.panel);
+        fill(dc, rect(x(-1.0), y + sc(5), x(1.0), y + sc(7)), t.track);
+        let end = x(m.force);
+        if end != mid {
+            fill(dc, rect(end.min(mid), y + sc(4), end.max(mid), y + sc(8)), if m.limit { t.warn } else { t.accent });
+        }
+        for (most, side) in [(m.most[0], -1.0), (m.most[1], 1.0)] {
+            if most > 0.02 {
+                let at = x(side * most);
+                fill(dc, rect(at - sc(1), y + sc(2), at + sc(1), y + sc(10)), if most >= crate::meter::FULL { t.warn } else { t.text });
+            }
+        }
+        fill(dc, rect(mid - sc(1), y + sc(2), mid + sc(1), y + sc(10)), t.dim);
+    }
+}
+
 unsafe fn paint_gauge(dc: HDC, top: i32, w: i32, g: &Gauge) {
+    if let Some(m) = &g.force {
+        // SAFETY: the caller's device context.
+        unsafe { plain_meter(dc, top, w, m) };
+    }
     // SAFETY: as below, a valid device context.
     match GAUGE_STYLE.load(Relaxed) {
         1 => return unsafe { paint_compact(dc, top, w, g) },
@@ -947,6 +1003,9 @@ unsafe fn paint_menu(dc: HDC, w: i32, h: i32, v: &View) {
             let x = bar.left + sc(42) + pw + sc(12);
             draw(dc, "->", rect(x, bar.top, x + sc(26), bar.bottom), sc(16), 600, t.dim, ONE | DT_LEFT);
             draw(dc, &sel.label, rect(x + sc(30), bar.top, bar.right - sc(16), bar.bottom), sc(17), 400, t.dim, ONE | DT_LEFT | DT_END_ELLIPSIS);
+        } else if v.reset.is_some_and(|b| b.selected) {
+            let x = bar.left + sc(42) + pw + sc(12);
+            draw(dc, "->  Reset this page", rect(x, bar.top, bar.right - sc(16), bar.bottom), sc(17), 400, t.dim, ONE | DT_LEFT | DT_END_ELLIPSIS);
         } else if v.on_tabs {
             let x = bar.left + sc(42) + pw + sc(12);
             draw(dc, "up / down: pages     right or A: open", rect(x, bar.top, bar.right - sc(16), bar.bottom), sc(15), 500, t.dim, ONE | DT_LEFT);
@@ -1045,6 +1104,20 @@ unsafe fn paint_menu(dc: HDC, w: i32, h: i32, v: &View) {
         let help_box = rect(left + sc(4), y, right, y + sc(124));
         if let Some(b) = &v.board {
             paint_board_foot(dc, help_box, b, &v.help, acc, &mut hits);
+        }
+        // Reset this page, at the foot of the help; the text keeps clear of it
+        let mut help_box = help_box;
+        if let Some(b) = v.reset {
+            let text = if b.sure { "Sure? Press again" } else { "Reset this page" };
+            let cw = measure(dc, text, sc(14), 600) + sc(28);
+            let cr = rect(right - cw, help_box.bottom - sc(26), right, help_box.bottom);
+            if b.selected {
+                round(dc, rect(cr.left - sc(2), cr.top - sc(2), cr.right + sc(2), cr.bottom + sc(2)), sc(11), acc);
+            }
+            round(dc, cr, sc(9), if b.sure { t.warn } else { t.raised });
+            draw(dc, text, cr, sc(14), 600, if b.sure { on_accent(t.warn) } else if b.selected { t.text } else { t.label }, ONE | DT_CENTER);
+            hits.push((cr, Hit::Row(crate::tune::RESET)));
+            help_box.bottom = cr.top - sc(4);
         }
         let help_text = if v.board.is_some() { "" } else { v.help.as_str() };
         let help_px = {
@@ -1168,7 +1241,7 @@ unsafe fn paint_board_foot(dc: HDC, area: RECT, b: &crate::board::Board, help: &
 fn dash_data(secs: f32) -> Option<dash::Data> {
     use super::carfx::{self, state};
     let Some(g) = gauge() else {
-        return (SHOW_GAUGE.load(Relaxed) && choosing()).then(|| dash::Data { heat: heat::ENABLED.load(Relaxed).then(|| dash::demo_heat(secs)), ..dash::Data::demo(secs) });
+        return (SHOW_GAUGE.load(Relaxed) && choosing()).then(|| dash::Data { force: demo_meter(secs), heat: heat::ENABLED.load(Relaxed).then(|| dash::demo_heat(secs)), ..dash::Data::demo(secs) });
     };
     let f = |i: usize| f32::from_bits(tick::TELEM[i].load(Relaxed));
     let c = |i: usize| f32::from_bits(tick::CTRL[i].load(Relaxed));
@@ -1223,6 +1296,7 @@ fn dash_data(secs: f32) -> Option<dash::Data> {
         drift: is(state::DRIFT),
         rain: is(state::RAIN),
         cruise: CRUISING.load(Relaxed),
+        force: g.force,
     })
 }
 
@@ -1583,11 +1657,12 @@ mod tests {
         for style in 0..dash::FIRST {
             GAUGE_STYLE.store(style, Relaxed);
             for n in 0..3 {
-                let mut g = Gauge { gear: "4".into(), manual: true, clutch: false, known: true, rpm: 7250, revs: 0.8, refused: false, speed: 128.0, unit: "mph", pad: false, tyres: Default::default(), heat: (n > 0).then_some(hot), bulletproof: n == 2, locked: if n == 1 { crate::locked::Light::Rears } else { Default::default() } };
+                let mut g = Gauge { gear: "4".into(), manual: true, clutch: false, known: true, rpm: 7250, revs: 0.8, refused: false, speed: 128.0, unit: "mph", pad: false, tyres: Default::default(), heat: (n > 0).then_some(hot), bulletproof: n == 2, locked: if n == 1 { crate::locked::Light::Rears } else { Default::default() }, force: (n > 0).then_some(crate::meter::Shown { force: if n == 2 { 1.0 } else { -0.4 }, most: [0.6, if n == 2 { 1.0 } else { 0.3 }], limit: n == 2 }) };
                 if n == 2 {
                     g.tyres[1] = crate::extras::Tyre::Flat;
                 }
                 let (w, h) = gauge_dims();
+                let h = h + if g.force.is_some() { dash::METER as i32 } else { 0 };
                 picture(&out.join(format!("gauge-{style}-{n}.ppm")), sc(w), sc(h), |dc| unsafe { paint_gauge(dc, 0, sc(w), &g) });
             }
         }

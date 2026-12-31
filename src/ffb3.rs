@@ -78,6 +78,8 @@ pub struct V3Tuning {
     pub glide: bool,
     /// Weight transfer: how much heavier the rack gets with the nose loaded, and lighter with it lifted. 1 = 100%.
     pub nose: f32,
+    /// The wet part of Road feel (`surface::WetRoad`), 1 = 100%.
+    pub wet: f32,
     /// Sim steering: the caster angle, radians; `None` steers the way ikt's model does (`fade_*` and `nose`).
     pub caster: Option<f32>,
 }
@@ -110,6 +112,7 @@ impl Default for V3Tuning {
             mass: 1500.0,
             glide: false,
             nose: 0.0,
+            wet: 0.0,
             caster: None,
         }
     }
@@ -137,10 +140,11 @@ impl V3Tuning {
             scrub_relax: pct(s.v3_scrub_relax.clamp(5, 500)),
             scrub_full_speed: s.v3_scrub_full10.min(100) as f32 / 10.0,
             scrub_zero_speed: (s.v3_scrub_zero10.max(s.v3_scrub_full10 + 1)).min(200) as f32 / 10.0,
-            collision: pct(s.v3_collision.min(200)),
+            collision: if s.ffb_effects { pct(s.v3_collision.min(200)) } else { 0.0 },
             smoothing: s.v3_smooth_ms.min(100) as f32 / 1000.0,
             glide: s.v3_glide,
             nose: pct(s.v3_nose.min(200)),
+            wet: pct(s.ffb_road.min(200)),
             caster: s.sim_steering.then(|| (s.caster10.min(150) as f32 / 10.0).to_radians()),
             ..V3Tuning::default()
         }
@@ -172,6 +176,9 @@ pub struct Parts {
     pub nose: f32,
     /// The fronts' slip over their grip peak: 1 there, more in a slide (0 until the peak is read).
     pub slip: f32,
+    /// A wet road under the fronts (0..1), and the share of the rack it leaves.
+    pub wet: f32,
+    pub wet_left: f32,
     /// Whether the rack came from the game's own tyre forces (true) or the stand-in.
     pub from_tyres: bool,
 }
@@ -202,35 +209,9 @@ pub struct ModelV3 {
     knock_sign: f32,
     // weight transfer
     nose: crate::road_feel::Nose,
+    pub wet: crate::surface::WetRoad,
     // the rack, from one game reading to the next
     glide: crate::surface::Glide,
-}
-
-/// A repeatable random height in -1..1 for bump number `k` of a layer.
-pub(crate) fn bump_height(k: i64, seed: u64) -> f32 {
-    let mut x = (k as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ seed;
-    x ^= x >> 31;
-    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    x ^= x >> 27;
-    x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
-    x ^= x >> 31;
-    (x >> 40) as f32 / (1u64 << 23) as f32 - 1.0
-}
-
-/// Uneven ground as the rim feels it at `m` metres rolled: bumps of random size and side, `spacing` metres apart,
-/// eased from one to the next (no corners, so no buzz), with every third bump of a layer skipped to break the rhythm.
-pub(crate) fn ground_at(m: f32, layers: &[(f32, f32, u64)]) -> f32 {
-    layers
-        .iter()
-        .map(|&(spacing, weight, seed)| {
-            let x = m / spacing;
-            let k = x.floor() as i64;
-            let f = x - k as f32;
-            let h = |k: i64| if bump_height(k, seed ^ 0x5555).abs() < 0.33 { 0.0 } else { bump_height(k, seed) };
-            let ease = (1.0 - (f * std::f32::consts::PI).cos()) / 2.0;
-            weight * (h(k) + (h(k + 1) - h(k)) * ease)
-        })
-        .sum()
 }
 
 impl ModelV3 {
@@ -349,6 +330,10 @@ impl ModelV3 {
                 (pull, if front_lat.abs() > 0.1 { pull / front_lat } else { 1.0 }, 1.0)
             }
         };
+        // ---- a wet road: lighter sooner and further as the fronts lose it
+        let wet = tyres.and_then(|ty| ty.fronts).map_or(0.0, |f| (f.wet[0] + f.wet[1]) / 2.0);
+        let wet_left = self.wet.step(dt, wet, u.max(1.5 * lock), t.fade_share * ground, tel.speed_fwd, t.wet);
+        let front_pull = front_pull * wet_left;
         let rack_frac = -front_pull * t.rack / t.full_lat.max(1.0);
         let rack = rack_frac.clamp(-1.0, 1.0) * full;
 
@@ -415,6 +400,8 @@ impl ModelV3 {
             understeer,
             nose,
             slip: u,
+            wet,
+            wet_left,
             from_tyres: from_tyres.is_some(),
         };
         self.out = Forces { constant, spring: 0.0, damper: 0.0, vibration: 0.0, vibration_hz: 0.0 };
@@ -455,24 +442,6 @@ mod tests {
         let t = V3Tuning::default();
         let f = run(&mut ModelV3::new(), tel(25.0, 0.0, 0.32), wheel(-0.1), -45.0, 0.5, &t);
         assert!(f.constant > 0.2 && f.constant < 0.35, "{f:?}");
-    }
-
-    const GROUND: [(f32, f32, u64); 2] = [(2.5, 0.7, 0x51), (0.9, 0.3, 0x52)];
-
-    #[test]
-    fn ground_bumps_are_eased_and_uneven() {
-        // no step between two points a centimetre apart, and not the same bump over and over
-        let mut worst = 0.0f32;
-        let mut seen = Vec::new();
-        for i in 0..2000 {
-            let m = i as f32 * 0.01;
-            worst = worst.max((ground_at(m + 0.01, &GROUND) - ground_at(m, &GROUND)).abs());
-            seen.push((ground_at(m, &GROUND) * 10.0).round() as i32);
-        }
-        assert!(worst < 0.05, "a step of {worst}");
-        seen.sort();
-        seen.dedup();
-        assert!(seen.len() > 8, "{seen:?}");
     }
 
     #[test]

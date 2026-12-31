@@ -237,6 +237,8 @@ pub struct Settings {
     pub paddles_direct: bool,
     /// Standalone mod: start with the manual gearbox on.
     pub start_manual: bool,
+    /// Automatic while a controller or the keyboard drives instead of the wheel (`crate::away`).
+    pub auto_away: bool,
     /// Controller buttons for the manual gearbox (names: A B X Y LB RB LS RS UP DOWN LEFT RIGHT VIEW): taps shift,
     /// held past a moment the game gets the button back. Both shift buttons together switch manual on and off.
     pub pad_shift_up: String,
@@ -357,9 +359,10 @@ pub struct Settings {
     pub ffb_nitrous: u32,
     /// The engine felt in the wheel, percent (0 = off).
     pub ffb_engine: u32,
-    /// Kerbs and bumps, from how fast each front wheel moves up, and water under the front tyres, percent.
-    pub ffb_kerbs: u32,
-    pub ffb_water: u32,
+    /// Everything on the Effects page (engine, shifts, landings, collisions, flat tyres, nitrous), on or off together.
+    pub ffb_effects: bool,
+    /// The force meter under the gauge (`crate::meter`).
+    pub force_meter: bool,
     /// The tug when one front tyre pushes or brakes harder than the other (`crate::tug`), percent (0 = off).
     pub ffb_tug: u32,
     /// The steering force goes from one game reading to the next instead of jumping (`crate::surface::Glide`).
@@ -400,6 +403,14 @@ pub struct Settings {
     pub key_menu: String,
 }
 
+impl Settings {
+    /// What a page of the menu goes back to: the values a new player starts with. The wheel drives the car directly, as
+    /// `Profile::load` has set it for every saved profile since version 5.
+    pub fn standard() -> Settings {
+        Settings { direct_inputs: true, ..Settings::default() }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -427,6 +438,7 @@ impl Default for Settings {
             foot_wheel_turns: true,
             paddles_direct: true,
             start_manual: false,
+            auto_away: false,
             pad_shift_up: "B".into(),
             pad_shift_down: "X".into(),
             pad_clutch: "LB".into(),
@@ -483,8 +495,8 @@ impl Default for Settings {
             ffb_landing: 0,
             ffb_nitrous: 0,
             ffb_engine: 0,
-            ffb_kerbs: 0,
-            ffb_water: 0,
+            ffb_effects: true,
+            force_meter: true,
             ffb_tug: 0,
             v3_glide: false,
             hold_boost: false,
@@ -526,7 +538,7 @@ impl Default for Settings {
 }
 
 /// Written into saved profiles; older numbers get `migrate`d on load.
-pub const PROFILE_VERSION: u32 = 20;
+pub const PROFILE_VERSION: u32 = 21;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -589,7 +601,7 @@ impl CarTune {
     }
 }
 
-/// What [`Profile::without_full_rim`] needs of a file from before version 19.
+/// What [`Profile::without_full_rim`] (before version 19) and [`Profile::one_road`] (before 21) need of an old file.
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Old {
@@ -601,11 +613,12 @@ struct Old {
 struct OldSettings {
     steer_ranges: bool,
     steering_gain: f32,
+    ffb_kerbs: u32,
 }
 
 impl Default for OldSettings {
     fn default() -> Self {
-        OldSettings { steer_ranges: true, steering_gain: 1.0 }
+        OldSettings { steer_ranges: true, steering_gain: 1.0, ffb_kerbs: 0 }
     }
 }
 
@@ -657,9 +670,18 @@ impl Profile {
         if profile.version < 19 {
             profile.without_full_rim(&serde_json::from_str(&text).unwrap_or_default());
         }
+        if profile.version < 21 {
+            profile.one_road(&serde_json::from_str(&text).unwrap_or_default());
+        }
         // car buttons bound in an older version to entries that are gone are dropped
         profile.action_buttons.retain(|b| crate::actions::by_id(b.action).is_some());
         Ok(profile)
+    }
+
+    /// Kerbs and bumps went into Road and ground (Road feel since 0.72.0): the stronger of the two stays, so that nobody
+    /// who only had the kerbs on loses them.
+    fn one_road(&mut self, old: &Old) {
+        self.settings.ffb_road = self.settings.ffb_road.max(old.settings.ffb_kerbs.min(200));
     }
 
     /// The steering mode Full rim (the whole rim is the car's lock) and Sensitivity are gone: the ranges do both. A profile
@@ -838,6 +860,25 @@ pub fn parse_key(name: &str) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_profile_with_only_the_kerbs_on_keeps_them_in_road_feel() {
+        let dir = std::env::temp_dir().join(format!("wg-one-road-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = dir.join("p.json");
+        for (road, kerbs, after) in [(0, 100, 100), (100, 100, 100), (50, 0, 50)] {
+            std::fs::write(&at, format!(r#"{{"version":20,"settings":{{"ffb_road":{road},"ffb_kerbs":{kerbs},"ffb_water":100,"ffb_rear":0}}}}"#)).unwrap();
+            let p = Profile::load(&at).unwrap();
+            assert_eq!((p.settings.ffb_road, p.settings.ffb_rear), (after, 0));
+            assert!(p.settings.ffb_effects && p.settings.force_meter);
+            // turned off afterwards, it stays off
+            let mut p = p;
+            p.settings.ffb_road = 0;
+            p.save(&at).unwrap();
+            assert_eq!(Profile::load(&at).unwrap().settings.ffb_road, 0);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn old_profiles_move_their_b_and_x_to_the_paddles() {
         let mut p = Profile { version: 16, ..Profile::default() };

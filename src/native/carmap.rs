@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering::
 use std::time::{Duration, Instant};
 
 use super::{image, log, tick};
-use crate::road_feel::{Travel, Water};
+use crate::road_feel::Travel;
 
 /// The registry's lookup code (DriveLab: at 0x50572A0, and again at 0x5056860, in its image). From its start, the
 /// instructions reading the table width, the mapping and the arrays (7 bytes each, displacement at +3).
@@ -69,7 +69,7 @@ pub fn front_tyres() -> Option<crate::ffb::Tyres> {
         fronts: {
             let [ul, ur, wl, wr, rl, rr] = std::array::from_fn(|i| f32::from_bits(FRONT_ROAD[i].load(Relaxed)));
             let up = [ul, ur].map(|v| Some(v).filter(|v| v.is_finite()));
-            (wl.is_finite() && wr.is_finite()).then(|| crate::road_feel::Fronts { up, water: [wl, wr].map(Water::unpack), rough: [rl, rr] })
+            (wl.is_finite() && wr.is_finite()).then(|| crate::road_feel::Fronts { up, wet: [wl, wr], rough: [rl, rr] })
         },
     })
 }
@@ -188,7 +188,7 @@ static REAR_SLIP: AtomicU32 = AtomicU32::new(0);
 /// How rough the ground under the fronts is, from 0 up, f32 bits (NaN when not read).
 static FRONT_ROUGH: AtomicU32 = AtomicU32::new(0x7fc0_0000);
 
-/// How fast the fronts move up (left, right, m/s; NaN when not known) and the water they are in (`Water::pack`; NaN: not
+/// How fast the fronts move up (left, right, m/s; NaN when not known) and how much grip the wet takes from them (NaN: not
 /// read), and how rough the ground under each is (0 in the air or not read).
 static FRONT_ROAD: [AtomicU32; 6] = [const { AtomicU32::new(0x7fc0_0000) }; 6];
 
@@ -680,25 +680,21 @@ pub struct WheelObj {
     /// when unreadable). Found by 0.19.1's tyre search on the Elegy: follows each front's own slip (+0.75 both sides),
     /// against the car's cornering, up to about 1.35 times a wheel's weight. The force IKT's model is built on.
     pub fy: f32,
+    /// The grip the ground gives (+0xb00: 1.0 on a dry road, 0.68 to 0.81 off it, down to 0.78 on a wet one; NaN when
+    /// unreadable).
+    pub ground_grip: f32,
     /// The ground under the tyre (found by 0.24.1's surface search on the Sultan): the rough-ground flag (+0x13c, 1 only
     /// off the road) and the size of its bumps (+0xb14: 0 on road, 0.15 to 0.19 off it; NaN when unreadable). Known and
-    /// not used: the material number (+0x128, low byte) and the grip the ground gives (+0xb00: 1.0 on road, 0.68 to 0.81
-    /// off it).
+    /// not used: the material number (+0x128, low byte).
     pub rough: bool,
     pub ground_bumps: f32,
     /// The numbers beside the sideways force (`tug::PLACES`), newtons; NaN when unreadable. The first should be the lengthwise
     /// force, by wheel-bridge's notes; [`TugCheck`] says whether it is.
     pub beside: [f32; 3],
-    /// What the tyre stands in, by the game's own name for it (+0x139c, a hash; "Puddle" is a rain puddle), and the depth of
-    /// open water there (+0x13d8, metres). Both found by kipavy (gta6-wheel), who saw the name in rain puddles and the depth
-    /// in the sea. Read for the two fronts only; 0 when dry or not read.
-    pub stands_in: u32,
-    pub water_m: f32,
 }
 
-/// How much of a wheel object is read, in one go: up to its steering angle, and for the fronts up to the water.
+/// How much of a wheel object is read, in one go: up to its steering angle.
 const WHEEL_BYTES: usize = 0x12C0;
-const FRONT_WHEEL_BYTES: usize = 0x13DC;
 
 /// A wheel object's bytes (`b`, from its start), its links to the car and to itself checked before.
 fn decode_wheel(b: &[u8]) -> Result<WheelObj, String> {
@@ -721,9 +717,7 @@ fn decode_wheel(b: &[u8]) -> Result<WheelObj, String> {
         beside: crate::tug::PLACES.map(|at| some(at, &|v| v.abs() < 200_000.0)),
         rough: ground && flag == 1,
         ground_bumps: if ground { bumps } else { f32::NAN },
-        // (past the end of a rear wheel's bytes: 0, dry)
-        stands_in: u32_in(b, 0x139C),
-        water_m: Some(f32_in(b, 0x13D8)).filter(|d| (0.0..100.0).contains(d)).unwrap_or(0.0),
+        ground_grip: if ground { grip } else { f32::NAN },
     };
     let v = [w.spin, w.radius, w.side_slip, w.fwd_slip, w.side_speed, w.fwd_speed];
     if !v.iter().all(|x| x.is_finite()) {
@@ -786,7 +780,7 @@ pub fn wheels(ent: usize) -> Result<Vec<WheelObj>, String> {
     ptrs.iter()
         .enumerate()
         .map(|(i, &w)| {
-            let b = image::read(w, if i < 2 { FRONT_WHEEL_BYTES } else { WHEEL_BYTES }).ok_or("wheel unreadable")?;
+            let b = image::read(w, WHEEL_BYTES).ok_or("wheel unreadable")?;
             if u64_in(&b, 0x1160) as usize != ent || u64_in(&b, 0x1188) as usize != w {
                 return Err(format!("wheel {i}: owner or self link differs"));
             }
@@ -1011,6 +1005,8 @@ pub struct Probe {
     grip: GripMeter,
     /// How fast the fronts move on their suspension.
     travel: [Travel; 2],
+    /// How wet the game has the road (0..1; NaN when not read), and when that was asked.
+    road_wet: Option<(f32, Instant)>,
     tug: TugCheck,
     /// What the handbrake stops.
     hand: crate::locked::Watch,
@@ -1137,7 +1133,7 @@ impl Probe {
         }
         let dt = self.last_read.replace(Instant::now()).map_or(0.0, |t| t.elapsed().as_secs_f32()).min(0.1);
         let mut read = wheels(ent);
-        // (the suspension has its own way with a torn reading: `road_feel::Travel`)
+        // (the suspension has its own way with a torn reading, `road_feel::Travel`: it takes the ground as it was read)
         let on_ground: [bool; 4] = std::array::from_fn(|i| read.as_ref().is_ok_and(|w| w.get(i).is_some_and(|x| x.contact > 0)));
         if let Ok(w) = read.as_mut() {
             self.bridge(dt, w, speed);
@@ -1185,7 +1181,10 @@ impl Probe {
                     let depth = w.get(i).filter(|_| w.len() >= 4 && on_ground[i]).map(|x| x.compress);
                     self.travel[i].step(t_now, depth)
                 });
-                store_road(&w, up);
+                if self.road_wet.is_none_or(|(_, at)| at.elapsed() >= Duration::from_millis(250)) {
+                    self.road_wet = Some((super::carfx::wetness()[0], Instant::now()));
+                }
+                store_road(&w, up, self.road_wet.map_or(f32::NAN, |r| r.0));
                 self.tug.step(&w);
                 for (cell, v) in FRONT_LOADS.iter().zip(front_loads(&w, current_mass()).unwrap_or([f32::NAN; 3])) {
                     cell.store(v.to_bits(), Relaxed);
@@ -1311,16 +1310,16 @@ impl Probe {
     }
 }
 
-/// The fronts' movement and water for the force feedback.
-fn store_road(w: &[WheelObj], up: [Option<f32>; 2]) {
+/// The fronts' movement and the wet under them for the force feedback.
+fn store_road(w: &[WheelObj], up: [Option<f32>; 2], road_wetness: f32) {
     if w.len() < 4 {
         FRONT_ROAD.iter().for_each(|c| c.store(f32::NAN.to_bits(), Relaxed));
         return;
     }
     for i in 0..2 {
-        let water = Water::read(w[i].stands_in, w[i].water_m, w[i].contact > 0);
+        let wet = if w[i].contact > 0 { crate::surface::how_wet(w[i].ground_grip, w[i].rough, road_wetness) } else { 0.0 };
         FRONT_ROAD[i].store(up[i].unwrap_or(f32::NAN).to_bits(), Relaxed);
-        FRONT_ROAD[2 + i].store(water.pack().to_bits(), Relaxed);
+        FRONT_ROAD[2 + i].store(wet.to_bits(), Relaxed);
         let rough = if w[i].contact > 0 && w[i].ground_bumps.is_finite() { roughness(w[i].ground_bumps) } else { 0.0 };
         FRONT_ROAD[4 + i].store(rough.to_bits(), Relaxed);
     }
@@ -1548,15 +1547,15 @@ mod tests {
             }
             b
         };
-        let front = object(FRONT_WHEEL_BYTES, &[(0x2C4, 0.12), (0xBBC, 3800.0), (0xB40, -2500.0), (0xB44, 900.0), (0x12BC, 0.4), (0x13D8, 0.3)]);
+        let front = object(WHEEL_BYTES, &[(0x2C4, 0.12), (0xBBC, 3800.0), (0xB40, -2500.0), (0xB44, 900.0), (0x12BC, 0.4)]);
         let w = decode_wheel(&front).expect("decodes");
         assert_eq!((w.spin, w.side_slip, w.fwd_slip, w.fwd_speed, w.driven, w.contact), (50.0, 0.1, -0.2, 16.0, true, 2));
-        assert_eq!((w.compress, w.load, w.fy, w.steer, w.water_m), (0.12, 3800.0, -2500.0, 0.4, 0.3));
+        assert_eq!((w.compress, w.load, w.fy, w.steer, w.ground_grip), (0.12, 3800.0, -2500.0, 0.4, 0.7));
         assert_eq!((w.rough, w.ground_bumps, w.beside), (true, 0.18, [900.0, 0.0, 0.0]));
-        // a rear wheel is read without the water behind it, and nonsense in one place does not spoil the rest
+        // nonsense in one place does not spoil the rest
         let rear = decode_wheel(&object(WHEEL_BYTES, &[(0x2C4, 9.0), (0xBBC, f32::NAN), (0xB40, 1.0e9), (0x12BC, f32::NAN), (0xB00, 55.0)])).expect("decodes");
-        assert_eq!((rear.stands_in, rear.water_m, rear.steer, rear.rough), (0, 0.0, 0.0, false));
-        assert!([rear.compress, rear.load, rear.fy, rear.ground_bumps].iter().all(|v| v.is_nan()));
+        assert_eq!((rear.steer, rear.rough), (0.0, false));
+        assert!([rear.ground_grip, rear.compress, rear.load, rear.fy, rear.ground_bumps].iter().all(|v| v.is_nan()));
         assert!(decode_wheel(&object(WHEEL_BYTES, &[(0x1290, 7.0)])).is_err(), "a 7 m tyre is not a tyre");
         assert!(decode_wheel(&object(WHEEL_BYTES, &[(0xA0, f32::from_bits(99)), (0x14, f32::NAN)])).is_err());
     }

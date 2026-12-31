@@ -54,6 +54,8 @@ pub struct Data {
     pub drift: bool,
     pub rain: bool,
     pub cruise: bool,
+    /// The force meter; none: switched off, or no wheel.
+    pub force: Option<crate::meter::Shown>,
 }
 
 impl Data {
@@ -95,6 +97,7 @@ impl Data {
             drift: false,
             rain: false,
             cruise: false,
+            force: None,
         }
     }
 }
@@ -103,6 +106,34 @@ impl Data {
 pub fn demo_heat(t: f32) -> [crate::tyre_heat::Tyre; 4] {
     let up = 0.5 - 0.5 * (t * 0.35).cos();
     [0.35, 0.45, 1.15, 1.0].map(|most| crate::tyre_heat::Tyre { heat: most * up, pressure: ((most * up - 0.9) * 4.0).max(0.0) })
+}
+
+/// A made-up force to go with [`Data::demo`].
+pub fn demo_force(t: f32) -> crate::meter::Shown {
+    let force = (t * 0.7).sin() * 0.7;
+    crate::meter::Shown { force, most: [0.62, 0.74], limit: false }
+}
+
+/// The height the force meter adds under a gauge, in design units.
+pub const METER: f32 = 16.0;
+
+/// The force meter, in the strip under a dashboard whose own height is `top`.
+fn force_meter(c: &mut Canvas, p: &Palette, m: &crate::meter::Shown, w: f32, top: f32) {
+    let long = (w - 24.0).min(360.0);
+    let (x, y, mid, half) = ((w - long) / 2.0, top + 3.0, w / 2.0, long / 2.0 - 8.0);
+    c.plate(x, y, long, 11.0, 4.0, 0.0, ink(p.panel).alpha(0.82));
+    c.plate(x, y, long, 11.0, 4.0, 1.0, ink(if m.limit { p.hot } else { p.line }).alpha(0.9));
+    c.bar(mid - half, y + 4.0, half * 2.0, 3.0, ink(p.line).alpha(0.6));
+    let end = m.force.clamp(-1.0, 1.0) * half;
+    if end.abs() > 0.5 {
+        c.bar(mid + end.min(0.0), y + 3.0, end.abs(), 5.0, ink(if m.limit { p.hot } else { p.a }).glow(4.0, 0.3));
+    }
+    for (most, side) in [(m.most[0], -1.0), (m.most[1], 1.0)] {
+        if most > 0.02 {
+            c.bar(mid + side * most.min(1.0) * half - 1.0, y + 2.0, 2.0, 7.0, ink(if most >= crate::meter::FULL { p.hot } else { p.text }));
+        }
+    }
+    c.bar(mid - 0.75, y + 1.5, 1.5, 8.0, ink(p.text).alpha(0.9));
 }
 
 /// The size of a dashboard in design units (pixels at 1080p and 100%).
@@ -132,7 +163,7 @@ const SCOPE_HZ: f32 = 30.0;
 #[derive(Default)]
 pub struct Dash {
     still: Canvas,
-    of: Option<(u32, u32, usize, u32)>,
+    of: Option<(u32, u32, usize, u32, bool)>,
     out: Canvas,
     last: f32,
     /// Metres rolled, for the road.
@@ -200,17 +231,21 @@ impl Dash {
             }
         }
         let p = palette(colours, theme, self.revs);
-        let of = (style, colours, theme, scale.to_bits());
+        let of = (style, colours, theme, scale.to_bits(), d.force.is_some());
         if self.of != Some(of) {
             self.of = Some(of);
             let (w, h) = size(style);
-            self.still = Canvas::new(w, h, scale);
+            self.still = Canvas::new(w, h + if d.force.is_some() { METER } else { 0.0 }, scale);
             styles::still(&mut self.still, style - FIRST, &p);
             self.out = self.still.clone();
         }
         self.out.px.copy_from_slice(&self.still.px);
         let f = Frame { d, p, t, revs: self.revs, speed: self.speed, road: self.road, scope: &self.scope };
         styles::moving(&mut self.out, style - FIRST, &f);
+        if let Some(m) = &d.force {
+            let (w, h) = size(style);
+            force_meter(&mut self.out, &f.p, m, w, h);
+        }
         &self.out
     }
 }
@@ -289,6 +324,7 @@ mod tests {
             for colours in 0..crate::theme::DASH_COLOURS.len() as u32 {
                 let mut d = Data::demo(3.4);
                 d.tyres = [Tyre::Good, Tyre::Rim, Tyre::Flat, Tyre::Good];
+                d.force = (colours % 2 == 0).then(|| demo_force(3.4));
                 (d.engine, d.fuel, d.limit) = (None, Some(0.05), None);
                 let c = dash.draw(style, colours, 5, 0.7, &d, 1.0);
                 assert!(c.px.iter().any(|p| p[3] > 200), "style {style}");
@@ -299,6 +335,18 @@ mod tests {
         let d = Data { gear: "R".into(), revs: 1.4, speed: 999.0, mps: -80.0, steer: 3.0, g: (9.0, -9.0), slip: [5.0; 4], ..Data::demo(0.0) };
         for style in FIRST..FIRST + COUNT {
             dash.draw(style, 6, 0, 2.5, &d, 5.0);
+        }
+    }
+
+    #[test]
+    fn the_force_meter_stands_under_the_gauge_and_changes_nothing_in_it() {
+        let red = crate::meter::Shown { force: -1.0, most: [1.0, 0.3], limit: true };
+        for style in FIRST..FIRST + COUNT {
+            let with = |force| Dash::default().draw(style, 0, 5, 1.0, &Data { force, ..Data::demo(3.4) }, 1.0).clone();
+            let (off, on, limit) = (with(None), with(Some(demo_force(3.4))), with(Some(red)));
+            assert_eq!((on.w, on.h), (off.w, off.h + METER as usize));
+            assert!(on.px[..off.px.len()] == off.px[..], "style {style}: the gauge itself stays as it was");
+            assert!(on.px[off.px.len()..] != limit.px[off.px.len()..]);
         }
     }
 
@@ -315,6 +363,7 @@ mod tests {
                     dash.draw(style, colours, 0, 2.0, &Data::demo(start + i as f32 * 0.03), start + i as f32 * 0.03);
                 }
                 let mut d = Data::demo(start + 200.0 * 0.03);
+                d.force = Some(if n == 2 { crate::meter::Shown { force: 1.0, most: [0.4, 1.0], limit: true } } else { demo_force(start + 6.0) });
                 if n == 1 {
                     d.heat = Some([0.1, 0.45, 1.1, 0.8].map(|heat| crate::tyre_heat::Tyre { heat, pressure: heat - 0.2 }));
                 }

@@ -207,6 +207,7 @@ fn publish(profile: &Profile) {
     tick::BRAKE_KEY.store(s.direct_brake_key, Relaxed);
     overlay::SHOW_GAUGE.store(s.overlay, Relaxed);
     overlay::KMH.store(s.speed_kmh, Relaxed);
+    overlay::SHOW_METER.store(s.force_meter && s.ffb, Relaxed);
     xinput::set_join(s.merge_with_pad);
     tick::INSANE_REVERSE.store(s.insane_reverse, Relaxed);
     super::steer::ENABLED.store(s.raw_steering, Relaxed);
@@ -234,7 +235,7 @@ fn publish(profile: &Profile) {
     super::tandem::COPY.store(s.partner_copy, Relaxed);
     super::tandem::SPEED.store(s.partner_speed, Relaxed);
     carfx::NITROUS_ANY.store(s.nitrous_any, Relaxed);
-    carfx::NITROUS_FELT.store(s.ffb_nitrous > 0, Relaxed);
+    carfx::NITROUS_FELT.store(s.ffb_effects && s.ffb_nitrous > 0, Relaxed);
     super::turbo::set(s.hold_boost, s.bleed_secs, s.added_psi);
     carfx::BLINKER_CANCEL.store(s.blinker_cancel, Relaxed);
 }
@@ -333,6 +334,9 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
     // rows): the wheel lets go (no steering, no pedals, no force) until they are idle and the wheel moves again.
     // `Some(steer)`: handed over, the rim's position then.
     let mut handed: Option<f32> = None;
+    // Automatic while they drive (a setting), and whether the paddles picked the gear before that.
+    let mut away = crate::away::Away::default();
+    let mut away_paddles = false;
     // Car buttons that are controller presses (taps and holds), and when the keyboard last drove or walked.
     let mut presets = crate::actions::Presets::default();
     let mut native_prev: Vec<u16> = Vec::new();
@@ -446,7 +450,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
     let mut rumble_watch = crate::rumble::Watch::default();
     let mut rumble_at = Instant::now();
     let mut rumble_told = Instant::now();
-    let mut road_feel = crate::road_feel::RoadFeel::default();
+    let mut meter = crate::meter::Meter::default();
     let mut surface = crate::surface::Surface::default();
     let mut tug = crate::tug::Tug::default();
     let mut road_check = Instant::now();
@@ -799,8 +803,9 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         if game_focused() && [0x57u16, 0x41, 0x53, 0x44].iter().any(|&k| key_down(k)) {
             kb_at = tick::now_ms();
         }
-        {
+        let away_swap = {
             let raw = read_controls(&profile, &devices);
+            let mut wheel_used = raw.is_some_and(|c| c.throttle > 0.2 || c.brake > 0.2);
             let real_at = if pad_live { super::padwriter::real_at().max(kb_at) } else { super::actions::real_drive_at() };
             let real_ago = tick::now_ms().saturating_sub(real_at);
             match handed {
@@ -818,6 +823,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                         handed = None;
                         ffb_next_try = Instant::now();
                         if wheel_on && mode == Mode::Car {
+                            wheel_used = true;
                             overlay::message("wheel drives", 1.5);
                             log::line("handover: the wheel drives again (moved after the controller was idle 1.5 s)");
                         }
@@ -825,7 +831,15 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 }
                 None => {}
             }
-        }
+            away.step(crate::away::Seen {
+                on: profile.settings.auto_away,
+                wheel_here: raw.is_some(),
+                in_car: mode == Mode::Car,
+                away: !wheel_on || handed.is_some(),
+                wheel_used: wheel_used && setup.is_none(),
+                manual: gearbox::is_manual(),
+            })
+        };
         let wheel_live = wheel_on && handed.is_none();
         super::camera::WHEEL_DRIVING.store(wheel_live && mode == Mode::Car && setup.is_none(), Relaxed);
         // What the game sends to a controller's motors, for the log only.
@@ -1039,6 +1053,32 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
             };
             let lever = crate::hshifter::position(profile.shifter.iter().filter(|b| held(b)).map(|b| b.gear));
             let no_clutch_pedal = !profile.axes.contains_key(&AxisRole::Clutch);
+            // Automatic while a controller or the keyboard drives, and back.
+            match away_swap {
+                Some(false) => {
+                    away_paddles = lead.paddles;
+                    gearbox::set_manual(false);
+                    overlay::message("automatic gearbox while the wheel rests", 2.0);
+                    log::line("gearbox: automatic, because something else drives now (Automatic off the wheel)");
+                }
+                Some(true) => {
+                    // As it was left: the paddles pick the gear, or the lever's gear is in. It went in with the clutch
+                    // before, so it needs none now; without this the car stood in neutral until a clutch press.
+                    if away_paddles && gearbox::h_mode() > 0 {
+                        lead = crate::hshifter::Lead::default();
+                        lead.pulled(lever);
+                        gearbox::set_paddles_lead(true);
+                    } else if gearbox::h_mode() > 0 {
+                        h_state = crate::hshifter::State::in_gear(lever);
+                        h_session = Some(tick::vehicle_handle());
+                        gearbox::set_h_command(h_state.command_word());
+                    }
+                    gearbox::set_manual(true);
+                    overlay::message("manual gearbox", 2.0);
+                    log::line("gearbox: manual again (Automatic off the wheel)");
+                }
+                None => {}
+            }
             if direct_paddles && !menu.open {
                 match paddles.update(paddle_held(true), paddle_held(false), tick::now_ms()) {
                     Some(pull @ (Paddle::Up | Paddle::Down)) => {
@@ -1316,6 +1356,11 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                         super::tandem::ask(a);
                         continue;
                     }
+                    Action::PageReset(page, n) => {
+                        overlay::message(format!("{page}: back to default"), 2.5);
+                        log::line(format!("menu: {page} put back to default, {n} settings changed"));
+                        continue;
+                    }
                     Action::RepairTyres => {
                         super::tyre_heat::repair();
                         continue;
@@ -1542,6 +1587,8 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 if !resting {
                     resting = true;
                     overlay::FORCE.store(0f32.to_bits(), Relaxed);
+                    meter = Default::default();
+                    overlay::set_meter(Default::default());
                     log::line("force feedback: the wheel rests without force and stays open");
                 }
                 stage(&mut beat, 4);
@@ -1646,28 +1693,32 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 // Flat tyres and bare rims on top; on its roof the car has little to say.
                 if let Some((t, _)) = motion {
                     let rough = t.tyres.and_then(|t| t.rough).unwrap_or(0.0);
-                    let extra = flat_feel.step(dt, carfx::tyres(), if t.in_air { 0.0 } else { t.speed_fwd }, rough, profile.settings.ffb_flat as f32 / 100.0);
+                    let extra = flat_feel.step(dt, carfx::tyres(), if t.in_air { 0.0 } else { t.speed_fwd }, rough, if profile.settings.ffb_effects { profile.settings.ffb_flat as f32 / 100.0 } else { 0.0 });
                     forces.constant = (forces.constant + extra * (profile.settings.ffb_strength.min(100) as f32 / 100.0)).clamp(-1.0, 1.0);
                     if carfx::STATE.load(Relaxed) & carfx::state::ROLLED != 0 {
                         forces.constant *= 0.25;
                     }
                 }
+                // The road, the tug and the rear slide now, Nm, for the recording.
+                let now_felt;
                 // Gear shifts and the rear sliding, on top.
                 {
                     let s = &profile.settings;
                     let share = s.ffb_strength.min(100) as f32 / 100.0;
+                    // the Effects page, all of it on or off
+                    let effect = |percent: u32| if s.ffb_effects { percent.min(200) as f32 / 100.0 } else { 0.0 };
                     let g = gearbox::reading();
                     let missed = g.refused || (h_state.blocked && g.rpm > 0);
                     let live = motion.is_some() && g.driving && g.gear != i32::MIN;
-                    let shift = shift_feel.step(dt, live.then_some(g.gear), g.revs, missed, s.ffb_shift.min(200) as f32 / 100.0);
+                    let shift = shift_feel.step(dt, live.then_some(g.gear), g.revs, missed, effect(s.ffb_shift));
                     let rear = match motion {
                         Some((t, _)) => rear_feel.step(dt, t.tyres.filter(|_| !t.in_air).map(|t| t.rear_slip), t.speed_fwd, t.speed_side, t.yaw_rate, s.ffb_rear.min(200) as f32 / 100.0),
                         None => rear_feel.step(dt, None, 0.0, 0.0, 0.0, 0.0),
                     };
                     // The front wheels landing and the nitrous firing.
-                    let landing = landing_feel.step(dt, motion.map(|(t, _)| t.tyres.map_or(if t.in_air { 0.0 } else { 1.0 }, |y| y.ground)), motion.map_or(0.0, |(t, _)| t.speed_up), s.ffb_landing.min(200) as f32 / 100.0);
+                    let landing = landing_feel.step(dt, motion.map(|(t, _)| t.tyres.map_or(if t.in_air { 0.0 } else { 1.0 }, |y| y.ground)), motion.map_or(0.0, |(t, _)| t.speed_up), effect(s.ffb_landing));
                     let fires = motion.is_some().then(|| carfx::STATE.load(Relaxed) & carfx::state::NITROUS != 0);
-                    let nitrous = nitrous_feel.step(dt, fires, s.ffb_nitrous.min(200) as f32 / 100.0);
+                    let nitrous = nitrous_feel.step(dt, fires, effect(s.ffb_nitrous));
                     let jolts = (landing_feel.count, nitrous_feel.count);
                     if jolts != jolts_logged {
                         // the first of each kind and then every tenth
@@ -1679,29 +1730,32 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                         }
                         jolts_logged = jolts;
                     }
-                    // Kerbs, bumps and water, in Nm against the base; a landing's hit is the landing thump's, when that is on.
-                    let road = {
+                    // The road and the tug, in Nm against the base; a landing's hit is the landing thump's, when that is on.
+                    let base = s.v3_wheelbase_nm10.clamp(5, 300) as f32 / 10.0;
+                    let (road_nm, tug_nm) = {
                         let t = motion.map(|(t, _)| t);
                         let tyres = t.and_then(|t| t.tyres);
-                        let amounts = crate::road_feel::Amounts { kerbs: s.ffb_kerbs.min(200) as f32 / 100.0, water: s.ffb_water.min(200) as f32 / 100.0 };
                         let slide = crate::road_feel::slide(tyres.map_or(0.0, |y| y.rear_slip));
-                        let nm = road_feel.step(dt, tyres.and_then(|y| y.fronts), t.map_or(0.0, |t| t.speed_fwd), slide, landing_feel.settling(), amounts);
                         let speed = t.map_or(0.0, |t| t.speed_fwd);
                         let ground = surface.step(dt, tyres.and_then(|y| y.fronts), speed, landing_feel.settling(), s.ffb_road.min(200) as f32 / 100.0);
                         let pull = tug.step(dt, tyres.and_then(|y| y.front_fx), super::carmap::current_mass().unwrap_or(1500.0), speed, slide, s.ffb_tug.min(200) as f32 / 100.0);
-                        (nm + ground + pull) / (s.v3_wheelbase_nm10.clamp(5, 300) as f32 / 10.0)
+                        (ground, pull)
                     };
+                    now_felt = (road_nm, tug_nm, rear);
                     if road_check.elapsed() >= Duration::from_secs(30) {
                         road_check = Instant::now();
                         if motion.is_some() {
                             log::line(force_check.take());
                         }
-                        let n = road_feel.take_tally();
-                        if n != Default::default() {
-                            log::line(format!("road feel: {}", crate::road_feel::tell(&n, s.ffb_kerbs, s.ffb_water)));
-                        }
                         if let Some(text) = crate::surface::tell(&surface.take_tally()).filter(|_| s.ffb_road > 0) {
-                            log::line(format!("road and ground: {text} (setting {}%)", s.ffb_road));
+                            log::line(format!("road feel: {text} (setting {}%)", s.ffb_road));
+                        }
+                        if let Some(text) = ffb_v3.wet.tell().filter(|_| s.ffb_road > 0) {
+                            log::line(format!("wet road: {text}"));
+                        }
+                        let pulled = std::mem::take(&mut rear_feel.most);
+                        if pulled > 0.0 {
+                            log::line(format!("rear slide: up to {pulled:.2} Nm toward the countersteer (setting {}%)", s.ffb_rear));
                         }
                         let [left, right] = std::mem::take(&mut tug.hardest);
                         if left.max(right) > 0.0 {
@@ -1716,11 +1770,11 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                             log::line(format!("weight transfer: the steering went from {:.0}% (nose light) to {:.0}% (nose loaded) of itself", lo * 100.0, hi * 100.0));
                         }
                     }
-                    forces.constant = (forces.constant + (shift.push + rear.push + landing.push + nitrous.push + road) * share).clamp(-1.0, 1.0);
+                    forces.constant = (forces.constant + (shift.push + landing.push + nitrous.push + (road_nm + tug_nm + rear) / base) * share).clamp(-1.0, 1.0);
                     let engine = {
                         let (idle, gears) = gearbox::idle_and_gears();
                         let now = motion.filter(|_| live).map(|(t, _)| crate::engine_feel::Engine { revs: g.revs, idle, gas: gearbox::pedals().0, gears, in_air: t.in_air });
-                        engine_feel.step(dt, now, s.v3_wheelbase_nm10.clamp(5, 300) as f32 / 10.0, s.ffb_engine.min(200) as f32 / 100.0)
+                        engine_feel.step(dt, now, s.v3_wheelbase_nm10.clamp(5, 300) as f32 / 10.0, effect(s.ffb_engine))
                     };
                     if engine.vibration * share > forces.vibration {
                         (forces.vibration, forces.vibration_hz) = (engine.vibration * share, engine.hz);
@@ -1812,6 +1866,9 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                     health_oldest = health_oldest.max(age);
                 }
                 overlay::FORCE.store(forces.constant.to_bits(), Relaxed);
+                // (what the steering force lost at its own limit counts too; the soft lock's wall does not)
+                let cut = ffb_v3.parts.rack.abs() >= crate::meter::FULL * profile.settings.v3_wheelbase_nm10.clamp(5, 300) as f32 / 10.0;
+                overlay::set_meter(meter.step(dt, forces.constant, cut && motion.is_some(), wheel_beyond != 0.0));
                 let center = profile.axes.get(&AxisRole::Steering).and_then(|b| b.center).unwrap_or(0);
                 stage(&mut beat, 4);
                 driver.apply(&forces, center, force_flip(&profile), now_i);
@@ -1843,6 +1900,12 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                         steering: p.main,
                         damping: p.viscous + p.resist,
                         parked: p.scrub,
+                        road: now_felt.0,
+                        tug: now_felt.1,
+                        rear: now_felt.2,
+                        wet: p.wet,
+                        wet_left: p.wet_left,
+                        up: tyres.and_then(|y| y.fronts).map_or([f32::NAN; 2], |f| f.up.map(|v| v.unwrap_or(f32::NAN))),
                         rest: total - (p.main + p.viscous + p.resist + p.scrub) * v3_strength,
                         total,
                         sent: driver.sent_force() * full,
@@ -1957,14 +2020,14 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 let st = &profile.settings;
                 let car = profile.car(super::carmap::current_model());
                 let now = format!(
-                    "settings: wheelbase {:.1} Nm, strength {}% (this car {}%), full force at {:.1} m/s², reverse {}; sim steering {}; fade end {}% min {}%; weight transfer {}%, kerbs {}%, water {}%; damping {:.3} Nm per deg/s up to {:.2} Nm; resistance {:.2} Nm {}..{} deg/s, dead zone {:.2} Nm; scrub {}% ({:.2} Nm/deg, break {:.2} Nm, {:.2} m, {:.1}..{:.1} m/s); smoothing {} ms, force filled in {}; road and ground {}%, tug {}%, collision {}%; steering {}, wheel {} deg, car range {} deg{}",
+                    "settings: wheelbase {:.1} Nm, strength {}% (this car {}%), full force at {:.1} m/s², reverse {}; sim steering {}; fade end {}% min {}%; weight transfer {}%; damping {:.3} Nm per deg/s up to {:.2} Nm; resistance {:.2} Nm {}..{} deg/s, dead zone {:.2} Nm; scrub {}% ({:.2} Nm/deg, break {:.2} Nm, {:.2} m, {:.1}..{:.1} m/s); smoothing {} ms, force filled in {}; road feel {}%, tug {}%, rear slide {}%; effects {}: collision {}%, engine {}%, shifts {}%, landings {}%, flat tyres {}%, nitrous {}%; steering {}, wheel {} deg, car range {} deg{}",
                     st.v3_wheelbase_nm10 as f32 / 10.0, st.ffb_strength, car.force, st.v3_full_lat10 as f32 / 10.0, if st.ffb_flip { "ON" } else { "off" },
                     if st.sim_steering { format!("ON, caster {:.1} deg (fade and weight transfer not used)", st.caster10 as f32 / 10.0) } else { "off".to_string() },
-                    st.v3_fade_end, st.v3_fade_min, st.v3_nose, st.ffb_kerbs, st.ffb_water,
+                    st.v3_fade_end, st.v3_fade_min, st.v3_nose,
                     st.v3_viscous as f32 / 1000.0, st.v3_viscous_max as f32 / 100.0, st.v3_resist as f32 / 100.0, st.v3_resist_from, st.v3_resist_full, st.v3_resist_deadband as f32 / 100.0,
                     st.v3_scrub, st.v3_scrub_stiff as f32 / 100.0, st.v3_scrub_break as f32 / 100.0, st.v3_scrub_relax as f32 / 100.0, st.v3_scrub_full10 as f32 / 10.0, st.v3_scrub_zero10 as f32 / 10.0,
                     st.v3_smooth_ms, if st.v3_glide { "ON" } else { "off" },
-                    st.ffb_road, st.ffb_tug, st.v3_collision,
+                    st.ffb_road, st.ffb_tug, st.ffb_rear, if st.ffb_effects { "ON" } else { "off" }, st.v3_collision, st.ffb_engine, st.ffb_shift, st.ffb_landing, st.ffb_flat, st.ffb_nitrous,
                     if st.steer_one_to_one { format!("1:1 at {}:1", profile.strength_and_ratio(super::carmap::current_model()).1) } else { "range per vehicle".to_string() },
                     st.wheel_rotation, st.steer_range_car,
                     if car.range > 0 { format!(" (this car {})", car.range) } else { String::new() }

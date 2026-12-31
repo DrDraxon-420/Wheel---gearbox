@@ -1,10 +1,40 @@
-# Wheel + Gearbox 0.71.1
+# Wheel + Gearbox 0.73.0
 
 Sim wheel support: force feedback from the car's own tyres, a manual
 gearbox (jackonick's Manual 6, built in) with paddles and a clutch pedal, 1:1 steering, and a gear / rpm / speed gauge.
 Works with a wheel and pedals, or with a controller alone.
 
 One DLL in the `mods` folder, no script extender. What it runs on and where it goes: [INSTALL.md](INSTALL.md).
+
+## New in 0.73.0
+
+- **Automatic off the wheel** (Gearbox, off by default): you drive in manual, grab the keyboard or a controller, and the gearbox goes to automatic by itself. Use the wheel again and you are back in manual, with the paddles or the lever as you left them.
+- **Reset this page** (under the settings): puts one page back to default. It asks first, a second press does it. What belongs to your own wheel, and every button you set up, stays.
+
+## New in 0.72.4
+
+- OnePunchDoge is credited for the radio controls, radio volume, ignition and neutral (CREDITS.md). Nothing else changed.
+
+## New in 0.72.3
+
+- Licence texts added for work this mod uses (folder `licenses`). Nothing else changed.
+
+## New in 0.72.2
+
+- **Wet road**: the shudder while the front tyres slide is gone, it could hardly be felt. The wheel still goes light as the grip goes and gets its weight back when it returns.
+
+## New in 0.72.1
+
+- **Road feel on dirt**: bumps instead of small steps. While the ground keeps shaking the wheel, its bumps are rounded off; you still feel it is dirt, a little more than half as strong. A kerb from a smooth road is as before.
+
+## New in 0.72.0
+
+- **Road feel** (new page **Sim feel**): one effect for the road, from what the front wheels really do on it: small on an uneven road, more on grass and dirt, a knock from a kerb that builds up instead of jumping. It takes the place of Road and ground and of Kerbs and bumps; the higher of your two settings is kept.
+- **Wet road, part of Road feel**: the wheel goes light sooner and further the wetter it is, and gets its weight back when they grip. Driving straight, nothing.
+- **Rear slide** builds while the rear steps out and lets go as you catch it. Almost nothing in a steady drift.
+- **Two pages instead of one**: **Sim feel** for what belongs to driving, **Effects** for engine, gear shifts, landings, collisions, flat tyres and nitrous, with one switch for all of them.
+- **Force meter** (Display): a slim bar under the gauge shows how hard the wheel pushes, left and right, with marks for the hardest push of the last seconds. Red means the force was at its limit.
+- **Puddles** is gone: the tug was made up, and the cars lose no grip in one.
 
 ## New in 0.71.1
 
@@ -244,17 +274,18 @@ manual; View + Start opens the menu (a tap is enough, do not hold them).
 Opens over the left of the game. The pages run down a sidebar: up / down picks a page, right or A goes into it, left /
 right change a setting, A switches; the mouse works too (click, drag a slider, wheel to move). F5 closes. No page
 scrolls. You can tune while driving; changes save by themselves. The bar at the bottom shows the force being played
-(red = clipping).
+(red = clipping). **Reset this page**, below the last setting, puts that page back to default on the second press.
 
 - **Controls**: the grid of every control, and the guided setup. A or a click sets one; X, Delete or a right click clears it.
 - **Wheel & pedals**: turn a control round that works backwards, reverse force direction, force safety, what is connected.
 - **Steering**: wheel rotation, how far you turn in cars, on bikes and in boats (or one ratio for all cars), soft lock, the steering wheel you
   see in the car, and how your wheel reaches the game. Settings the mode does not use are dimmed.
-- **Force feedback**: on/off; strength; Sim steering and its caster; weight transfer, damping, friction and parked weight; what is left when the front tyres slide.
+- **Force feedback**: on/off; strength; weight transfer, damping and friction; what is left when the front tyres slide.
 - **Force details**: smoothing, and the fine points of damping, friction and parked weight. Fine to leave alone.
-- **Road & car effects**: kerbs and bumps, rough ground, puddles; the rear sliding, engine, gear shifts, landings, collisions, flat tyres, nitrous.
+- **Sim feel**: Sim steering and its caster, the road (dry and wet), the left/right tug, the rear sliding, parked weight.
+- **Effects**: engine, gear shifts, landings, collisions, flat tyres, nitrous, and one switch for all of them.
 - **This car**: force, range, ratio, steering angle, engine power and wheelspin, kept for the car you are in.
-- **Gearbox**: manual, paddles, H-shifter, clutch, and the shift buttons on a controller.
+- **Gearbox**: manual, automatic while the wheel rests, paddles, H-shifter, clutch, and the shift buttons on a controller.
 - **Everyday driving**: speed limiter and cruise, blinkers, ignition, walking with the pedals.
 - **Drifting**: drift tyres, gradual handbrake, drift score, tyre heat and the repair, and the drift partner. The score is angle times speed while the
   rear tyres slide, with the full angle set by how much the car drives its front wheels, so rear drive and all-wheel drive
@@ -265,7 +296,7 @@ scrolls. You can tune while driving; changes save by themselves. The bar at the 
 - **Turbo & cheats**: anti-lag, added boost, nitrous in any car, insane reverse.
 - **Weather & smoke**: rain, how wet the ground is, 3D tyre smoke.
 - **Camera & slow-mo**: drift camera, head movement in first person, the slow motion button.
-- **Display**: the gauge (style, colours, place, grid, size), km/h, menu theme.
+- **Display**: the gauge (style, colours, place, grid, size), the force meter, km/h, menu theme.
 - **Help**: pick what is happening (too heavy, nervous at speed, numb, goes light in slides...) and it says which settings to change.
 
 **First:** set **Wheelbase maximum torque** to your wheelbase's rated torque (Moza R3 3.9, R5 5.5, CSL DD 8...), then

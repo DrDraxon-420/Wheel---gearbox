@@ -2,6 +2,8 @@
 //! rules for slow motion. Plain and tested; the game side is `native::drift` (the game's own natives) and
 //! `native::handling` (the handling values).
 
+use crate::ffb::smoothstep;
+
 /// What this adds to the wheel in one step: a push (positive turns the rim right) and a vibration.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Feel {
@@ -67,68 +69,80 @@ impl ShiftFeel {
     }
 }
 
-/// The rear counts as out past this slip angle, and as gripping again below the other (radians: 8 and 4 degrees).
+/// The rear counts as out past this slip angle, and as gripping again below the other (radians: 8 and 4 degrees). For the log.
 const REAR_OUT: f32 = 0.14;
 const REAR_BACK: f32 = 0.07;
 /// Below this speed over the road, whichever way (m/s), slip angles say little, and a burnout is not a slide.
 const REAR_FROM: f32 = 5.0;
 /// Rolling backward faster than this it has spun: the wheel has nothing to say about the rear.
 const SPUN: f32 = -2.0;
-const TUG: f32 = 0.18;
 const REAR_AXLE_M: f32 = 1.3;
+/// It begins at the first slip angle and is all there at the second (radians: 3 and 9 degrees).
+const GOING: (f32, f32) = (0.05, 0.16);
+/// Nm at 100%: while the rear is on its way out, and in a slide that stands. The second is small on purpose: the caster
+/// already holds the countersteer there, and he wants to swing the wheel freely.
+const REAR_MOST: f32 = 0.70;
+const REAR_STAYS: f32 = 0.12;
+/// How fast the slip angle grows for all of it, and how fast it shrinks for nothing (radians a second).
+const GROWS: (f32, f32) = (0.10, 0.90);
+const SHRINKS: (f32, f32) = (0.05, 0.50);
 
-/// A tug in the wheel when the rear steps out, and one the other way when it grips again.
+/// The rear sliding, as a pull toward the countersteer that follows it: it builds while the rear goes out, is almost gone
+/// in a slide that stands, and lets go while the rear comes back.
+///
+/// Until 0.72.0 it was one tug as the rear let go and one as it gripped, up to 1.4 Nm on his base and nothing in between
+/// (DrDraxon: "kind of nice but also doesnt do much in a sense").
 #[derive(Debug, Default)]
 pub struct RearFeel {
-    /// Sliding: which way the rear went (+1 right) and for how long.
-    out: Option<(f32, f32)>,
-    tug: f32,
-    since: Option<f32>,
+    last: Option<f32>,
+    /// How fast the slip angle grows, radians a second, smoothed over the game's readings.
+    rate: f32,
+    now: f32,
+    out: bool,
     pub outs: u32,
     pub grips: u32,
+    /// The hardest since it was last asked, Nm.
+    pub most: f32,
 }
 
 impl RearFeel {
-    /// `slip` the rear tyres' slip angle, radians (the game's; None when not read), `fwd` and `side` the car's speeds
-    /// (m/s, right positive), `yaw` its turning (rad/s, left positive). `strength` 0..2.
-    pub fn step(&mut self, dt: f32, slip: Option<f32>, fwd: f32, side: f32, yaw: f32, strength: f32) -> Feel {
+    /// The pull now, Nm, positive to the right. `slip` the rear tyres' slip angle, radians (the game's; None when not read),
+    /// `fwd` and `side` the car's speeds (m/s, right positive), `yaw` its turning (rad/s, left positive). `strength` 0..2.
+    pub fn step(&mut self, dt: f32, slip: Option<f32>, fwd: f32, side: f32, yaw: f32, strength: f32) -> f32 {
+        let dt = dt.clamp(0.0005, 0.1);
         // the whole speed: deep in a drift the car goes mostly sideways
-        let moving = fwd.hypot(side) > REAR_FROM && fwd > SPUN;
-        let Some(slip) = slip.map(f32::abs).filter(|s| s.is_finite() && moving && strength > 0.0) else {
-            *self = RearFeel { outs: self.outs, grips: self.grips, ..Default::default() };
-            return Feel::default();
-        };
-        match self.out.as_mut() {
-            None if slip > REAR_OUT => {
-                // the rear axle's own sideways speed: turning left swings it to the right
-                let way = if side + REAR_AXLE_M * yaw >= 0.0 { 1.0 } else { -1.0 };
-                self.out = Some((way, 0.0));
-                // toward the countersteer, the way the front wheels want to go
-                (self.tug, self.since) = (way, Some(0.0));
-                self.outs += 1;
-            }
-            Some((way, held)) => {
-                *held += dt;
-                if slip < REAR_BACK {
-                    if *held > 0.15 {
-                        (self.tug, self.since) = (-0.8 * *way, Some(0.0));
-                        self.grips += 1;
-                    }
-                    self.out = None;
+        let speed = fwd.hypot(side);
+        let slip = slip.map(f32::abs).filter(|s| s.is_finite() && speed > REAR_FROM && fwd > SPUN && strength > 0.0);
+        let want = match slip {
+            Some(slip) => {
+                let raw = self.last.map_or(0.0, |l| ((slip - l) / dt).clamp(-10.0, 10.0));
+                self.rate += (raw - self.rate) * (dt / (dt + 0.08));
+                self.last = Some(slip);
+                if slip > REAR_OUT && !self.out {
+                    self.out = true;
+                    self.outs += 1;
+                } else if slip < REAR_BACK && self.out {
+                    self.out = false;
+                    self.grips += 1;
                 }
+                // the rear axle's own sideways speed: turning left swings it to the right, the countersteer is right too
+                let way = (side + REAR_AXLE_M * yaw).clamp(-1.0, 1.0);
+                let (grows, shrinks) = (smoothstep(GROWS.0, GROWS.1, self.rate), smoothstep(SHRINKS.0, SHRINKS.1, -self.rate));
+                let size = REAR_STAYS * (1.0 - shrinks) + (REAR_MOST - REAR_STAYS) * grows;
+                way * size * smoothstep(GOING.0, GOING.1, slip) * smoothstep(REAR_FROM, REAR_FROM + 3.0, speed) * strength
             }
-            None => {}
-        }
-        let mut push = 0.0;
-        if let Some(t) = self.since {
-            if t < TUG {
-                push = 0.35 * strength * self.tug * (std::f32::consts::PI * t / TUG).sin();
-                self.since = Some(t + dt);
-            } else {
-                self.since = None;
+            None => {
+                (self.last, self.rate, self.out) = (None, 0.0, false);
+                0.0
             }
+        };
+        let secs = if want.abs() > self.now.abs() { 0.03 } else { 0.07 };
+        self.now += (want - self.now) * (dt / (dt + secs));
+        if want == 0.0 && self.now.abs() < 1e-3 {
+            self.now = 0.0;
         }
-        Feel { push, ..Default::default() }
+        self.most = self.most.max(self.now.abs());
+        self.now
     }
 }
 
@@ -209,32 +223,45 @@ mod tests {
         assert_eq!(f.grinds, 2);
     }
 
+    /// The pulls while the slip angle goes from one to another in `secs`, the game saying something new every 17 ms.
+    fn slides(f: &mut RearFeel, from: f32, to: f32, secs: f32, way: f32) -> Vec<f32> {
+        (0..(secs / DT) as usize)
+            .map(|i| {
+                let t = (i as f32 * DT / 0.017).floor() * 0.017;
+                f.step(DT, Some(from + (to - from) * t / secs), 15.0, 2.0 * way, 0.8 * way, 1.0)
+            })
+            .collect()
+    }
+
+    /// 0.71.1: one tug, then nothing however far the rear went.
     #[test]
-    fn the_rear_stepping_out_tugs_toward_the_countersteer_and_back_when_it_grips() {
+    fn the_rear_slide_said_nothing_between_its_two_tugs() {
         // turning left, the rear swings right: countersteer is right, positive
         for way in [1.0f32, -1.0] {
             let mut f = RearFeel::default();
-            assert_eq!(f.step(DT, Some(0.05), 15.0, 0.0, 0.3 * way, 1.0).push, 0.0);
-            let out: f32 = (0..40).map(|_| f.step(DT, Some(0.4), 15.0, 1.0 * way, 1.0 * way, 1.0).push).sum();
-            assert!(out * way > 0.5, "{out}");
-            let back: f32 = (0..40).map(|_| f.step(DT, Some(0.02), 15.0, 0.0, 0.2 * way, 1.0).push).sum();
-            assert!(back * way < -0.5, "{back}");
+            let peak = |v: &[f32]| v.iter().map(|x| x * way).fold(f32::MIN, f32::max);
+            assert_eq!(peak(&slides(&mut f, 0.01, 0.02, 0.5, way)), 0.0, "gripping: nothing");
+            let goes = slides(&mut f, 0.02, 0.5, 0.6, way);
+            assert!(peak(&goes) > 0.4 && peak(&goes) <= REAR_MOST, "{}", peak(&goes));
+            assert!(goes[..goes.len() / 8].iter().all(|x| x.abs() < 0.2), "it builds, it does not jump");
+            let stands = *slides(&mut f, 0.5, 0.5, 1.0, way).last().unwrap() * way;
+            assert!((0.05..0.2).contains(&stands), "light in a slide that stands: {stands}");
+            assert!(peak(&slides(&mut f, 0.5, 0.8, 0.5, way)) > 0.35, "and there again when it goes further");
+            let back = slides(&mut f, 0.8, 0.02, 0.8, way);
+            assert!(back.last().unwrap().abs() < 0.03, "gone as it is caught");
+            assert!(back.iter().all(|x| x * way > -0.05), "and no push the other way");
             assert_eq!((f.outs, f.grips), (1, 1));
         }
     }
 
     #[test]
-    fn a_long_drift_tugs_once_and_a_burnout_not_at_all() {
-        let mut f = RearFeel::default();
-        for i in 0..500 {
-            // wobbling between 5 and 30 degrees: never back under the grip line
-            f.step(DT, Some(if i % 40 < 20 { 0.09 } else { 0.5 }), 15.0, 2.0, 0.5, 1.0);
-        }
-        assert_eq!((f.outs, f.grips), (1, 0));
+    fn a_burnout_or_a_spin_is_not_a_rear_slide() {
         let mut f = RearFeel::default();
         for _ in 0..100 {
-            assert_eq!(f.step(DT, Some(1.2), 1.0, 0.5, 0.0, 1.0), Feel::default());
+            assert_eq!(f.step(DT, Some(1.2), 1.0, 0.5, 0.0, 1.0), 0.0);
         }
+        assert_eq!(f.step(DT, Some(0.8), -9.0, 3.0, 0.0, 1.0), 0.0, "spun round, rolling backward");
+        assert_eq!(f.outs, 0);
     }
 
     #[test]
@@ -247,12 +274,18 @@ mod tests {
                     f.step(DT, Some(0.8), fwd, 10.3 * way, 1.9 * way, 1.0);
                 }
             }
-            assert_eq!((f.outs, f.grips), (1, 0), "one slide, one tug");
-            let back: f32 = (0..40).map(|_| f.step(DT, Some(0.02), 12.0, 0.0, 0.0, 1.0).push).sum();
-            assert!(back * way < -0.5 && f.grips == 1, "and the tug back when it grips");
+            assert_eq!((f.outs, f.grips), (1, 0), "one slide");
         }
+    }
+
+    #[test]
+    fn switched_off_or_out_of_the_car_the_rear_pull_goes_away() {
         let mut f = RearFeel::default();
-        assert_eq!(f.step(DT, Some(0.8), -9.0, 3.0, 0.0, 1.0), Feel::default(), "spun round, rolling backward");
+        slides(&mut f, 0.0, 0.5, 0.4, 1.0);
+        for _ in 0..200 {
+            f.step(DT, None, 0.0, 0.0, 0.0, 1.0);
+        }
+        assert_eq!(f.step(DT, None, 0.0, 0.0, 0.0, 1.0), 0.0);
     }
 
     #[test]

@@ -39,13 +39,21 @@ pub struct Row {
     pub damping: f32,
     pub parked: f32,
     pub rest: f32,
+    /// Of that: the road, the left/right tug and the rear slide. And what the wet did inside `steering`: how wet (0..1), the
+    /// share of the force it left; and how fast the fronts moved up, m/s.
+    pub road: f32,
+    pub tug: f32,
+    pub rear: f32,
+    pub wet: f32,
+    pub wet_left: f32,
+    pub up: [f32; 2],
     /// The force worked out, what the wheel was last sent, and the vibration's strength.
     pub total: f32,
     pub sent: f32,
     pub vibration: f32,
 }
 
-const HEADER: &str = "take,ms,rim_deg,input,car_age_ms,forward,side,yaw,fl_fy,fr_fy,fl_load,fr_load,front_slip_deg,from_tyres_nm,steering_nm,damping_nm,parked_nm,rest_nm,total_nm,sent_nm,vibration_nm";
+const HEADER: &str = "take,ms,rim_deg,input,car_age_ms,forward,side,yaw,fl_fy,fr_fy,fl_load,fr_load,front_slip_deg,from_tyres_nm,steering_nm,damping_nm,parked_nm,rest_nm,total_nm,sent_nm,vibration_nm,road_nm,tug_nm,rear_nm,wet,wet_left,fl_up,fr_up";
 
 impl Row {
     fn text(&self, take: u32) -> String {
@@ -61,7 +69,7 @@ impl Row {
         [self.forward, self.side, self.yaw].into_iter().for_each(|v| put(v, 3));
         [self.fy, self.load].into_iter().flatten().for_each(|v| put(v, 1));
         put(self.slip_deg, 3);
-        [self.tyres, self.steering, self.damping, self.parked, self.rest, self.total, self.sent, self.vibration].into_iter().for_each(|v| put(v, 4));
+        [self.tyres, self.steering, self.damping, self.parked, self.rest, self.total, self.sent, self.vibration, self.road, self.tug, self.rear, self.wet, self.wet_left, self.up[0], self.up[1]].into_iter().for_each(|v| put(v, 4));
         s
     }
 }

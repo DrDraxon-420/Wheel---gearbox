@@ -33,14 +33,15 @@ pub const CHRISTMAS: usize = 6;
 pub const CANDY_CANE: usize = 7;
 pub const NORTH_POLE: usize = 8;
 
-/// Blade's pages: violet, blue, sky, cyan, teal, green, lime, yellow, amber, orange, red, pink, magenta, lilac, grey blue.
-const BLADE_PAGES: [u32; 15] = [
+/// Blade's pages: violet, blue, sky, cyan, teal, green, leaf green, lime, yellow, amber, orange, red, pink, magenta, lilac, grey blue.
+const BLADE_PAGES: [u32; 16] = [
     rgb(124, 92, 255),
     rgb(86, 120, 255),
     rgb(64, 160, 255),
     rgb(40, 196, 230),
     rgb(32, 200, 170),
     rgb(70, 206, 110),
+    rgb(112, 210, 84),
     rgb(160, 210, 60),
     rgb(230, 214, 50),
     rgb(255, 184, 48),
@@ -293,7 +294,7 @@ mod tests {
     fn blade_keeps_its_colours_with_a_theme_after_it() {
         // Blade was known as "the last theme": the next one would have taken its page colours and its blue
         assert_eq!((crate::tune::THEMES.len(), crate::tune::THEMES[BLADE], crate::tune::THEMES[CHRISTMAS]), (THEMES.len(), "Blade", "Christmas"));
-        assert_eq!((page_accent(BLADE, 0), page_accent(BLADE, 8)), (rgb(124, 92, 255), rgb(255, 184, 48)));
+        assert_eq!((page_accent(BLADE, 0), page_accent(BLADE, 9)), (rgb(124, 92, 255), rgb(255, 184, 48)));
         assert_eq!(palette(0, BLADE, 0.5).b, [0.36, 0.78, 1.0]);
         // the one-accent themes, and a number from a newer version
         assert_eq!(page_accent(0, 9), THEMES[0].accent);

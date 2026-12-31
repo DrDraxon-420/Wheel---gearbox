@@ -66,6 +66,8 @@ pub enum Action {
     RestartForce,
     /// 20 seconds of the force into a file.
     RecordForce,
+    /// This page was put back to default; how many settings that changed (to be said and logged).
+    PageReset(&'static str, usize),
 }
 
 /// What the mod's own buttons stand at.
@@ -135,12 +137,22 @@ pub const GAUGE_STYLES: &[&str] = &["full", "compact", "speed only", "rev strip"
 /// pedals; Display shows the gauge while you choose one.
 pub const CONTROLS_PAGE: usize = 0;
 const DEVICES_PAGE: usize = 1;
-pub const DISPLAY_PAGE: usize = 13;
+
+/// The Reset this page button: under the rows, not one of them (some pages are full). As a selection and as a clicked item.
+pub const RESET: usize = usize::MAX - 1;
+/// What a reset leaves alone: what fits the player's own hardware, and which button does what. Wheel & pedals has no reset
+/// for the same reason (inverted controls, the force's direction).
+const KEPT: [&str; 6] = ["Wheel rotation", "Wheelbase maximum torque", "H-shifter", "Shift up button", "Shift down button", "Clutch button"];
+
+fn resettable(item: &Item) -> bool {
+    !matches!(item.kind, Kind::Header | Kind::CarHeader | Kind::Guide | Kind::Button(_) | Kind::Invert(_)) && !KEPT.contains(&item.label)
+}
+pub const DISPLAY_PAGE: usize = 14;
 
 /// The pages, in the sidebar's order: setting up, how it feels, how it drives, the extras, help. A label is used once in the
 /// whole menu, and says what the setting is without its page. A help says what you notice, which way to turn it, and
 /// where to start; how it is worked out belongs in NOTES.md.
-fn pages() -> [(&'static str, Vec<Item>); 15] {
+fn pages() -> [(&'static str, Vec<Item>); 16] {
     [
         ("Controls", Vec::new()),
         (
@@ -196,15 +208,26 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
                 num!("Overall strength", "How strong everything is. The bar at the bottom shows the force now. If it often turns red, the wheel is at its limit and loses detail: lower this.", ffb_strength, 0, 100, 5, "%"),
                 num!("Cornering for full force", "How hard you have to corner before the wheel pushes back fully. Higher = lighter steering, lower = heavier. 15 is a good start; 9.8 is a corner at 1 g.", v3_full_lat10, 30, 400, 5, "~1 m/s²"),
                 header("How the steering feels"),
-                switch!("Sim steering", "The wheel pulls the way it does in Assetto Corsa and other sims: steady into the countersteer, and easing off just before the front slides. Weight transfer and the two slide settings below do nothing while it is on.", sim_steering),
-                num!("Caster", "Only with Sim steering. How far the front suspension leans back. Higher = heavier, and it pulls harder into the countersteer. Lower = lighter, with a clearer warning before the front slides. 5 is a good start.", caster10, 0, 120, 5, "~1°"),
                 num!("Weight transfer", "The steering gets heavier when you brake and the nose goes down, and lighter when you accelerate. In a slide it only ever makes it lighter. 100% is a good start.", v3_nose, 0, 200, 10, "%", "off"),
                 num!("Damping", "Slows down quick movements of the wheel. Raise it a little if the wheel shakes or feels nervous at speed; too much feels like thick oil.", v3_viscous, 0, 100, 1, "~3 Nm", "off"),
                 num!("Steering friction", "A small steady resistance while you turn, like a real steering column. It lets go when the tyres turn the wheel by themselves.", v3_resist, 0, 150, 5, "~2 Nm", "off"),
-                num!("Parked weight", "How heavy the wheel is when the car stands still or crawls. Gone once you drive. Its details are on the Force details page.", v3_scrub, 0, 200, 10, "%", "off"),
                 header("When the front tyres slide"),
                 num!("Weight left in a slide", "How much of the steering force stays once the front tyres have lost their grip. Lower = lighter countersteering. Higher = more weight in your hands.", v3_fade_min, 0, 100, 5, "%"),
                 num!("Goes light after", "How far past their best grip the front tyres slide before the wheel is fully light. Lower = it warns you sooner. Higher = it fades more slowly.", v3_fade_end, 105, 400, 5, "%"),
+            ],
+        ),
+        (
+            "Sim feel",
+            vec![
+                header("The steering"),
+                switch!("Sim steering", "The wheel pulls the way it does in Assetto Corsa and other sims: steady into the countersteer, and easing off just before the front slides. Weight transfer and the two slide settings on the Force feedback page do nothing while it is on.", sim_steering),
+                num!("Caster", "Only with Sim steering. How far the front suspension leans back. Higher = heavier, and it pulls harder into the countersteer. Lower = lighter, with a clearer warning before the front slides. 5 is a good start.", caster10, 0, 120, 5, "~1°"),
+                header("The road"),
+                num!("Road feel", "What the front wheels roll over: small on an uneven road, more on grass and dirt, a knock from a kerb. A flat road stays quiet. On a wet road the wheel goes light sooner and gets its weight back when it grips. 100% is a good start.", ffb_road, 0, 200, 10, "%", "off"),
+                num!("Left/right tug", "The wheel pulls to one side when one front tyre grips or brakes harder than the other, for example with one wheel on the grass. Only a little in a slide. 100% is a good start.", ffb_tug, 0, 200, 10, "%", "off"),
+                header("The car"),
+                num!("Rear slide", "A light pull toward the countersteer that builds while the rear steps out and lets go as you catch it. Almost nothing in a steady drift. 100% is a good start.", ffb_rear, 0, 200, 10, "%", "off"),
+                num!("Parked weight", "How heavy the wheel is when the car stands still or crawls. Gone once you drive. Its details are on the Force details page.", v3_scrub, 0, 200, 10, "%", "off"),
             ],
         ),
         (
@@ -228,15 +251,10 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
             ],
         ),
         (
-            "Road & car effects",
+            "Effects",
             vec![
-                header("Feel the road"),
-                num!("Kerbs and bumps", "A knock in the wheel when a front tyre hits a kerb or a bump, to the side that hits. Both at once, as over a speed bump, gives a jolt. 100% is a good start.", ffb_kerbs, 0, 200, 10, "%", "off"),
-                num!("Road and ground", "The ground under the front wheels: small movements on an uneven road, clear bumps on grass and dirt, more on gravel. A flat road stays quiet. 100% is firm.", ffb_road, 0, 200, 10, "%", "off"),
-                num!("Puddles", "The wheel tugs to the side when a front tyre runs into a puddle, then goes light in it. 100% is a good start. To make the ground wet, see Ground wetness on the Weather & smoke page.", ffb_water, 0, 200, 10, "%", "off"),
-                num!("Left/right tug", "The wheel pulls to one side when one front tyre grips or brakes harder than the other, for example with one wheel on the grass. Only a little in a slide. 100% is a good start.", ffb_tug, 0, 200, 10, "%", "off"),
+                switch!("All effects", "All the effects below, on or off together. Your values stay. Sim feel is not touched by it.", ffb_effects),
                 header("Feel the car"),
-                num!("Rear slide", "A tug toward the countersteer when the rear steps out, and one back when it grips again.", ffb_rear, 0, 200, 10, "%", "off"),
                 num!("Engine", "A soft beat in the wheel while the engine idles, and a finer one when you give gas at high revs. Almost nothing at a steady speed, nothing in electric cars. 100% is meant to be light.", ffb_engine, 0, 200, 10, "%", "off"),
                 num!("Gear shifts", "A thump with every gear, harder at high revs. A gear that does not go in grinds.", ffb_shift, 0, 200, 10, "%", "off"),
                 num!("Landings", "A thump when the car comes down after a jump, harder the higher it was.", ffb_landing, 0, 200, 10, "%", "off"),
@@ -284,9 +302,9 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
         (
             "Gearbox",
             vec![
-                header("Shifting"),
                 button("Manual or automatic", "Switches the gearbox now. Both paddles together do the same while you drive, and so does the Shift mode button from the Controls page.", Action::Gearbox),
                 switch!("Start in manual", "The gearbox starts in manual every time you start the game.", start_manual),
+                switch!("Automatic off the wheel", "Drive in manual, grab the keyboard or a controller, and the gearbox goes to automatic by itself. Steer or press a pedal on the wheel again and you are back in manual. Off: it stays in manual.", auto_away),
                 switch!("Paddles shift directly", "The paddles change gear. Off: they act as controller buttons.", paddles_direct),
                 Item {
                     label: "H-shifter",
@@ -400,7 +418,7 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
                     help: "How hard it rains.",
                     kind: Kind::Choice { get: |s| s.rain_level.min(2), set: |s, v| s.rain_level = v, options: crate::extras::RAIN_LEVELS },
                 },
-                num!("Ground wetness", "How wet the roads are, with puddles, even without rain. The tyres have less grip on it. Automatic: the game decides. You do not feel this in the wheel; that is Puddles on the Road & car effects page.", wet_road, 0, 100, 10, "%", "automatic"),
+                num!("Ground wetness", "How wet the roads are, with puddles, even without rain. The tyres have less grip on it. Automatic: the game decides. You feel it in the wheel through Road feel on the Sim feel page.", wet_road, 0, 100, 10, "%", "automatic"),
                 header("Tyre smoke"),
                 Item {
                     label: "Tyre smoke",
@@ -458,6 +476,7 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
                 },
                 num!("Gauge size", "How big it is.", gauge_size, 50, 200, 10, "%"),
                 switch!("Speed in km/h", "Off: mph.", speed_kmh),
+                switch!("Force meter", "A slim bar under the gauge: how hard the wheel pushes now, left and right. The two marks are the hardest push of the last seconds. Red for a second: the force was at its limit and lost detail. Then raise Cornering for full force, or lower Overall strength.", force_meter),
                 header("Menu"),
                 Item {
                     label: "Menu theme",
@@ -475,12 +494,12 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
                 guide("Too light", "Force feedback page: lower Cornering for full force (15 to 12), or raise Overall strength."),
                 guide("Notchy, like turning a gear", "Force details page: switch on Fill in the force. Still there: Force smoothing 10 ms, 20 at most; more makes the force late."),
                 guide("Nervous or shaking at speed", "Force details page: raise Force smoothing (20 to 30 or 40 ms) first. Then Force feedback page: a little more Damping (0.005 to 0.007). Only one car: lower Force in this car on the This car page."),
-                guide("Numb, no feeling for the road", "Road & car effects page: raise Road and ground, and Kerbs and bumps. Force feedback page: a little less Damping."),
-                guide("Too much buzzing on rough roads", "Road & car effects page: lower Road and ground, then Kerbs and bumps."),
-                guide("Kerbs and crashes too hard", "Road & car effects page: lower Kerbs and bumps, and Collisions (50 to 25%)."),
-                guide("Too light or too heavy in a slide", "Force feedback page: Weight left in a slide. Lower (70 to 50%) makes countersteering lighter, higher keeps more weight. Weight transfer also makes a slide lighter. With Sim steering on: Caster instead."),
-                guide("No warning before the front slides", "Force feedback page: lower Goes light after (150 to 125%). With Sim steering on: lower Caster."),
-                guide("Too heavy when parked", "Force feedback page: lower Parked weight. Or Force details page: lower Parked: at most (1.00 to 0.60 Nm)."),
+                guide("Numb, no feeling for the road", "Sim feel page: raise Road feel. Force feedback page: a little less Damping."),
+                guide("Too much buzzing on rough roads", "Sim feel page: lower Road feel. Effects page: lower Engine."),
+                guide("Kerbs and crashes too hard", "Sim feel page: lower Road feel. Effects page: lower Collisions (50 to 25%)."),
+                guide("Too light or too heavy in a slide", "Force feedback page: Weight left in a slide. Lower (70 to 50%) makes countersteering lighter, higher keeps more weight. Weight transfer also makes a slide lighter. With Sim steering on: Caster on the Sim feel page instead."),
+                guide("No warning before the front slides", "Force feedback page: lower Goes light after (150 to 125%). With Sim steering on: lower Caster on the Sim feel page."),
+                guide("Too heavy when parked", "Sim feel page: lower Parked weight. Or Force details page: lower Parked: at most (1.00 to 0.60 Nm)."),
                 guide("Steering too slow or too quick", "Steering page: Range: cars. Lower is quicker; 540 to 720 works well. Only one car: Range in this car on the This car page."),
                 guide("Only one car feels wrong", "Get in it and open the This car page. What you set there is kept for that car alone."),
                 guide("Something does not work", "Send the file bin\\mods\\wheel_gearbox\\wheel-gearbox.log, with the car, what happened and which wheel you have. Your settings are in it. Played again since? The drive before is wheel-gearbox-1.log."),
@@ -524,8 +543,17 @@ pub struct View {
     pub more_below: bool,
     /// What the selected row does.
     pub help: String,
+    /// The Reset this page button, on pages that have one.
+    pub reset: Option<Reset>,
     /// The Controls page, in place of rows.
     pub board: Option<crate::board::Board>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reset {
+    pub selected: bool,
+    /// Pressed once: the next press does it.
+    pub sure: bool,
 }
 
 /// Rows shown at once (the rest scroll).
@@ -559,6 +587,8 @@ pub struct Menu {
     tandem: crate::tandem::Rows,
     /// What the mod's own buttons stand at.
     now: Now,
+    /// Reset this page was pressed once and asks if you are sure.
+    sure: bool,
 }
 
 fn selectable(k: &Kind) -> bool {
@@ -573,6 +603,8 @@ fn applies(label: &str, s: &Settings) -> bool {
         "Hands slide on the wheel" => s.cabin_wheel,
         "Bleed-off time" => s.hold_boost,
         "Caster" => s.sim_steering,
+        "Engine" | "Gear shifts" | "Landings" | "Collisions" | "Flat tyres" | "Nitrous kick" => s.ffb_effects,
+        "Force meter" => s.overlay,
         "Auto start" => !s.manual_ignition,
         "Rev-matched shifts" => s.h_shifter == crate::hshifter::WITH_CLUTCH,
         "Tyre life" | "A burst tyre" => s.tyre_heat,
@@ -609,6 +641,7 @@ impl Menu {
     /// Back (Backspace or a controller's B): out of a page to the page list; from the page list, the menu
     /// closes. Returns whether it closed.
     pub fn back(&mut self) -> bool {
+        self.sure = false;
         if self.sel.is_some() {
             self.sel = None;
             false
@@ -620,6 +653,7 @@ impl Menu {
 
     pub fn toggle(&mut self) {
         self.open = !self.open;
+        self.sure = false;
     }
 
     pub fn set_devices(&mut self, devices: Vec<crate::mapper::DeviceSnapshot>) {
@@ -647,8 +681,58 @@ impl Menu {
         self.now = now;
     }
 
+    fn has_reset(&self) -> bool {
+        match self.page {
+            CONTROLS_PAGE | DEVICES_PAGE => false,
+            page => {
+                let items = &pages()[page].1;
+                items.iter().any(resettable) && (self.car != 0 || !items.iter().any(|i| matches!(i.kind, Kind::CarHeader)))
+            }
+        }
+    }
+
+    /// Reset this page: the first press asks, the second does it.
+    fn press_reset(&mut self, p: &mut Profile) -> Outcome {
+        self.sel = Some(RESET);
+        self.sure = !self.sure;
+        if self.sure {
+            return Outcome::default();
+        }
+        let (name, items) = &pages()[self.page];
+        let standard = Settings::standard();
+        let mut n = 0;
+        for item in items.iter().filter(|i| resettable(i)) {
+            let s = &mut p.settings;
+            match &item.kind {
+                Kind::Number { get, set, .. } | Kind::Choice { get, set, .. } => {
+                    n += usize::from(get(s) != get(&standard));
+                    set(s, get(&standard));
+                }
+                Kind::Switch { get, set } => {
+                    n += usize::from(get(s) != get(&standard));
+                    set(s, get(&standard));
+                }
+                _ => {
+                    let (before, new) = (p.car(self.car), crate::profile::CarTune::default());
+                    p.set_car(self.car, &crate::cars::label(self.car), |c| match item.kind {
+                        Kind::CarForce => c.force = new.force,
+                        Kind::CarRatio => c.steer_ratio = new.steer_ratio,
+                        Kind::CarLock => c.lock_pct = new.lock_pct,
+                        Kind::CarRange => c.range = new.range,
+                        Kind::CarPower => c.power = new.power,
+                        Kind::CarTraction => c.traction = new.traction,
+                        _ => {}
+                    });
+                    n += usize::from(p.car(self.car) != before);
+                }
+            }
+        }
+        Outcome { changed: n > 0, action: Some(Action::PageReset(name, n)) }
+    }
+
     /// A page clicked in the sidebar.
     pub fn go_page(&mut self, page: usize) {
+        self.sure = false;
         if page < pages().len() && page != self.page {
             self.page = page;
             self.top = 0;
@@ -659,6 +743,10 @@ impl Menu {
     /// A row clicked: selects it; a switch flips, a choice moves on, a button starts. `frac`, where on a
     /// slider's bar (0..1), sets a number there.
     pub fn click(&mut self, p: &mut Profile, item: usize, frac: Option<f32>) -> Outcome {
+        if item == RESET {
+            return if self.has_reset() { self.press_reset(p) } else { Outcome::default() };
+        }
+        self.sure = false;
         if self.page == CONTROLS_PAGE {
             self.sel = Some(item).filter(|i| crate::board::place(*i).is_some());
             return self.nav(p, Nav::Select);
@@ -722,6 +810,10 @@ impl Menu {
         if let (CONTROLS_PAGE, Some(at)) = (self.page, self.sel) {
             return self.nav_board(p, at, n);
         }
+        if self.sel == Some(RESET) && n == Nav::Select && self.has_reset() {
+            return self.press_reset(p);
+        }
+        self.sure = false;
         let order: Vec<usize> = (0..items.len()).filter(|&i| selectable(&items[i].kind) && applies(items[i].label, &p.settings)).collect();
         let pos = self.sel.and_then(|s| order.iter().position(|&i| i == s));
         match n {
@@ -741,6 +833,7 @@ impl Menu {
             // In a page: up from the first row goes back to the sidebar; down stops at the last row.
             Nav::Up => {
                 self.sel = match pos {
+                    None if self.sel == Some(RESET) => order.last().copied(),
                     None | Some(0) => None,
                     Some(k) => Some(order[k - 1]),
                 };
@@ -748,13 +841,15 @@ impl Menu {
             }
             Nav::Down => {
                 self.sel = match pos {
+                    None if self.sel == Some(RESET) => self.sel,
                     None => order.first().copied(),
+                    Some(k) if k + 1 == order.len() && self.has_reset() => Some(RESET),
                     Some(k) => Some(order[(k + 1).min(order.len() - 1)]),
                 };
                 Outcome::default()
             }
             _ => {
-                let Some(i) = self.sel else { return Outcome::default() };
+                let Some(i) = self.sel.filter(|&i| i < items.len()) else { return Outcome::default() };
                 let dir: i64 = if n == Nav::Left { -1 } else { 1 };
                 if let Kind::Button(a) = items[i].kind {
                     // only a press: left and right change values, and there is none here
@@ -971,7 +1066,8 @@ impl Menu {
             }
         }
         // Scroll so the selection shows, with a header kept above it when there is room.
-        let sel = self.sel.unwrap_or(0);
+        // (Reset this page is below the rows: the last of them show with it)
+        let sel = self.sel.unwrap_or(0).min(rows.len().saturating_sub(1));
         if self.sel.is_none() {
             self.top = 0;
         } else if sel < self.top + 1 {
@@ -990,6 +1086,14 @@ impl Menu {
         let shown = rows.into_iter().skip(self.top).take(VISIBLE).collect();
         let help = match self.sel {
             None => "Up / down: change page.   Right or A: open it.   New here? Start with the Help page, at the bottom.".to_string(),
+            Some(RESET) if self.sure => "Sure? Press it again and this page goes back to default. Anything else leaves it as it is.".to_string(),
+            Some(RESET) => format!("Puts the settings on this page back to what they were when the mod was new.{}", match pages[self.page].0 {
+                "This car" => " Only for the car you are in.",
+                "Steering" => " Wheel rotation stays: it belongs to your wheel.",
+                "Force feedback" => " Wheelbase maximum torque stays: it belongs to your wheel.",
+                "Gearbox" => " The H-shifter setting and the controller buttons stay.",
+                _ => "",
+            }),
             // what a ratio or a range comes to in the car you are in
             Some(i) if self.page != CONTROLS_PAGE && self.lock_deg > 0.0 && (items[i].label == "Ratio: all cars" || (matches!(items[i].kind, Kind::CarRatio) && self.car != 0)) => {
                 let ratio = if matches!(items[i].kind, Kind::CarRatio) { p.strength_and_ratio(self.car).1 } else { s.steer_ratio };
@@ -1015,8 +1119,9 @@ impl Menu {
             Some(i) if self.page == CONTROLS_PAGE => crate::board::help(p, &self.devices, i),
             Some(i) => items[i].help.to_string(),
         };
+        let reset = self.has_reset().then_some(Reset { selected: self.sel == Some(RESET), sure: self.sure });
         let board = (self.page == CONTROLS_PAGE).then(|| crate::board::view(p, &self.devices, self.sel, self.asking.clone()));
-        View { pages: pages.iter().map(|p| p.0).collect(), page: self.page, on_tabs: self.sel.is_none(), rows: shown, more_above, more_below, help, board }
+        View { pages: pages.iter().map(|p| p.0).collect(), page: self.page, on_tabs: self.sel.is_none(), rows: shown, more_above, more_below, help, reset, board }
     }
 }
 
@@ -1202,10 +1307,11 @@ mod tests {
         assert!(row(&mut m, &p, "Caster").inactive);
         m.nav(&mut p, Nav::Right);
         assert!(p.settings.sim_steering && !row(&mut m, &p, "Caster").inactive);
+        assert_eq!(row(&mut m, &p, "Caster").value, "5.0°");
+        go_to(&mut m, &mut p, 0, "Overall strength");
         for label in ["Weight transfer", "Weight left in a slide", "Goes light after"] {
             assert!(row(&mut m, &p, label).inactive, "{label}");
         }
-        assert_eq!(row(&mut m, &p, "Caster").value, "5.0°");
         assert_eq!((p.settings.v3_nose, p.settings.v3_fade_min), (100, 70), "there again when it is switched off");
     }
 
@@ -1226,7 +1332,7 @@ mod tests {
         assert!(m.view(&p).rows.iter().all(|r| !(r.selected && r.inactive)));
         assert!(!m.click(&mut p, pages()[2].1.iter().position(|i| i.label == "Range: cars").unwrap(), Some(1.0)).changed, "a dimmed row ignores clicks");
         assert!(!row(&mut m, &p, "Ratio: all cars").inactive);
-        m.go_page(6);
+        m.go_page(7);
         assert!(row(&mut m, &p, "Range in this car").inactive);
         assert!(!row(&mut m, &p, "Ratio in this car").inactive);
     }
@@ -1459,9 +1565,9 @@ mod tests {
     fn what_changes_the_driving_is_off_until_switched_on() {
         let s = Settings::default();
         assert!(!s.slow_motion && s.handbrake_pull == 0);
-        assert!(!s.ffb_safety && !s.cabin_wheel && s.clutch_bite == 0 && !s.quick_shifts && !s.rev_match && !s.auto_blip);
+        assert!(!s.ffb_safety && !s.cabin_wheel && s.clutch_bite == 0 && !s.quick_shifts && !s.rev_match && !s.auto_blip && !s.auto_away);
         assert!(!s.drift_camera && s.moving_first_person == 0);
-        assert_eq!((s.v3_nose, s.ffb_kerbs, s.ffb_water), (0, 0, 0));
+        assert_eq!((s.v3_nose, s.ffb_tug), (0, 0));
         assert!(!s.sim_steering && !s.tyre_heat);
         assert_eq!((s.gauge_pos, s.gauge_size), (0, 100), "the gauge stays where it was");
         let old: Profile = serde_json::from_str("{\"settings\":{\"ffb\":true}}").unwrap();
@@ -1528,7 +1634,7 @@ mod tests {
     #[test]
     fn every_setting_the_menu_had_is_still_in_it() {
         // 0.50.0's, before the pages were regrouped and renamed: a setting goes out only on purpose
-        const HAD: &str = "added_psi auto_blip auto_start bleed_secs blinker_cancel cabin_wheel caster10 clutch_bite clutch_threshold cruise_accel cruise_decel dash_colours direct_brake_pad_only direct_inputs drift_camera drift_camera_share drift_score drift_tyres ffb ffb_engine ffb_flat ffb_flip ffb_kerbs ffb_landing ffb_nitrous ffb_rear ffb_road ffb_safety ffb_shift ffb_strength ffb_tug ffb_water foot_pedals_walk foot_wheel_turns gauge_grid gauge_pos gauge_size gauge_style gauge_x gauge_y h_shifter handbrake_pull hands_slide hold_boost insane_reverse limit_offset manual_ignition moving_first_person nitrous_any overlay pad_clutch pad_shift_down pad_shift_up paddles_direct partner_copy partner_speed quick_shifts rain rain_level raw_steering rev_match sim_steering slow_motion slow_percent smoke smoke_bright smoke_ground smoke_kind smoke_only soft_lock speed_kmh speed_limit start_manual steer_one_to_one steer_range_bike steer_range_boat steer_range_car steer_ratio theme tyre_burst tyre_heat tyre_secs v3_collision v3_fade_end v3_fade_min v3_full_lat10 v3_glide v3_nose v3_resist v3_resist_deadband v3_resist_from v3_resist_full v3_scrub v3_scrub_break v3_scrub_full10 v3_scrub_relax v3_scrub_stiff v3_scrub_zero10 v3_smooth_ms v3_viscous v3_viscous_max v3_wheelbase_nm10 wet_road wheel_rotation";
+        const HAD: &str = "added_psi auto_away auto_blip auto_start bleed_secs blinker_cancel cabin_wheel caster10 clutch_bite clutch_threshold cruise_accel cruise_decel dash_colours direct_brake_pad_only direct_inputs drift_camera drift_camera_share drift_score drift_tyres ffb ffb_effects ffb_engine ffb_flat ffb_flip ffb_landing ffb_nitrous ffb_rear ffb_road ffb_safety ffb_shift ffb_strength ffb_tug foot_pedals_walk foot_wheel_turns force_meter gauge_grid gauge_pos gauge_size gauge_style gauge_x gauge_y h_shifter handbrake_pull hands_slide hold_boost insane_reverse limit_offset manual_ignition moving_first_person nitrous_any overlay pad_clutch pad_shift_down pad_shift_up paddles_direct partner_copy partner_speed quick_shifts rain rain_level raw_steering rev_match sim_steering slow_motion slow_percent smoke smoke_bright smoke_ground smoke_kind smoke_only soft_lock speed_kmh speed_limit start_manual steer_one_to_one steer_range_bike steer_range_boat steer_range_car steer_ratio theme tyre_burst tyre_heat tyre_secs v3_collision v3_fade_end v3_fade_min v3_full_lat10 v3_glide v3_nose v3_resist v3_resist_deadband v3_resist_from v3_resist_full v3_scrub v3_scrub_break v3_scrub_full10 v3_scrub_relax v3_scrub_stiff v3_scrub_zero10 v3_smooth_ms v3_viscous v3_viscous_max v3_wheelbase_nm10 wet_road wheel_rotation";
         let mut has: Vec<String> = Vec::new();
         for (_, items) in pages() {
             for item in items {
@@ -1591,6 +1697,95 @@ mod tests {
         assert!(!src.contains("Car buttons"));
     }
 
+    fn walk_to_reset(m: &mut Menu, p: &mut Profile, page: &str) {
+        m.go_page(pages().iter().position(|(n, _)| *n == page).expect(page));
+        for _ in 0..30 {
+            m.nav(p, if m.sel.is_none() { Nav::Right } else { Nav::Down });
+        }
+        assert!(m.view(p).reset.expect(page).selected, "{page}: down goes on to the reset");
+    }
+
+    #[test]
+    fn a_page_is_reset_on_the_second_press_and_no_other_page_with_it() {
+        let mut p = Profile::default();
+        let mut m = Menu::default();
+        (p.settings.ffb_road, p.settings.sim_steering, p.settings.ffb_strength) = (180, true, 90);
+        walk_to_reset(&mut m, &mut p, "Sim feel");
+        assert_eq!(m.nav(&mut p, Nav::Select), Outcome::default());
+        assert!(m.view(&p).reset.unwrap().sure && p.settings.ffb_road == 180, "the first press only asks");
+        m.nav(&mut p, Nav::Up);
+        m.nav(&mut p, Nav::Down);
+        assert!(!m.view(&p).reset.unwrap().sure, "moving away is a no");
+        m.nav(&mut p, Nav::Select);
+        assert_eq!(m.nav(&mut p, Nav::Select), Outcome { changed: true, action: Some(Action::PageReset("Sim feel", 2)) });
+        assert_eq!((p.settings.ffb_road, p.settings.sim_steering, p.settings.ffb_strength), (50, false, 90));
+        // the mouse, and closing the menu in between
+        p.settings.ffb_road = 180;
+        m.click(&mut p, RESET, None);
+        m.toggle();
+        m.click(&mut p, RESET, None);
+        assert_eq!(p.settings.ffb_road, 180);
+        m.click(&mut p, RESET, None);
+        assert_eq!(p.settings.ffb_road, 50);
+    }
+
+    #[test]
+    fn a_reset_leaves_the_wheel_setup_and_the_buttons_alone() {
+        let mut p = Profile::default();
+        let mut m = Menu::default();
+        m.set_car(7);
+        p.set_car(7, "", |c| (c.force, c.power, c.traction) = (60, 100, Some(3)));
+        p.set_car(8, "", |c| c.force = 60);
+        let mine = |s: &mut Settings| {
+            (s.wheel_rotation, s.v3_wheelbase_nm10, s.h_shifter, s.ffb_flip, s.ffb_safety) = (540, 90, 2, true, true);
+            (s.pad_shift_up, s.pad_shift_down, s.pad_clutch) = ("A".into(), "Y".into(), "RB".into());
+        };
+        mine(&mut p.settings);
+        p.axes.insert(AxisRole::Brake, AxisBinding { device: DeviceKey::default(), axis: 1, min: 0, max: 100, deadzone: 0.0, gamma: 1.0, invert: true, center: None });
+        let before = p.clone();
+        // every other setting somewhere else than its default
+        for (_, items) in pages() {
+            for i in items.iter().filter(|i| resettable(i) && i.label != "Force safety") {
+                match &i.kind {
+                    Kind::Number { get, set, min, max, .. } => set(&mut p.settings, if get(&before.settings) == *min { *max } else { *min }),
+                    Kind::Switch { get, set } => set(&mut p.settings, !get(&Settings::standard())),
+                    Kind::Choice { get, set, .. } => set(&mut p.settings, u32::from(get(&before.settings) == 0)),
+                    _ => {}
+                }
+            }
+        }
+        for page in 0..pages().len() {
+            m.go_page(page);
+            m.click(&mut p, RESET, None);
+            m.click(&mut p, RESET, None);
+        }
+        let mut want = Settings::standard();
+        mine(&mut want);
+        assert_eq!(p.settings, want);
+        assert_eq!(p.axes, before.axes);
+        assert_eq!((p.cars.contains_key(&7), p.car(8).force), (false, 60), "this car only");
+    }
+
+    #[test]
+    fn a_reset_never_turns_the_wheel_into_a_thumbstick() {
+        // the plain defaults have Direct inputs off; every saved profile has had it on since 0.4
+        let mut p = Profile::default();
+        p.settings.direct_inputs = true;
+        let mut m = Menu::default();
+        walk_to_reset(&mut m, &mut p, "Steering");
+        m.nav(&mut p, Nav::Select);
+        m.nav(&mut p, Nav::Select);
+        assert!(p.settings.direct_inputs && p.settings.raw_steering);
+    }
+
+    #[test]
+    fn the_setup_pages_the_help_and_no_car_have_no_reset() {
+        let p = Profile::default();
+        let mut m = Menu::default();
+        let without: Vec<&str> = (0..pages().len()).filter(|&i| { m.go_page(i); m.view(&p).reset.is_none() }).map(|i| pages()[i].0).collect();
+        assert_eq!(without, ["Controls", "Wheel & pedals", "This car", "Help"]);
+    }
+
     #[test]
     fn auto_start_is_dimmed_while_the_ignition_button_is_on() {
         let mut s = Settings::default();
@@ -1608,12 +1803,23 @@ mod tests {
     }
 
     #[test]
-    fn puddles_felt_in_the_wheel_and_wet_ground_cannot_be_mixed_up() {
-        // "Water" and "Wet road" were: one is what the wheel does, the other is how wet the ground is
+    fn a_wet_road_felt_in_the_wheel_and_wet_ground_cannot_be_mixed_up() {
+        // one is what the wheel does, the other is how wet the ground is
         let at = |label: &str| pages().iter().find_map(|(page, items)| items.iter().find(|i| i.label == label).map(|i| (*page, i.help))).expect(label);
-        let (feel, weather) = (at("Puddles"), at("Ground wetness"));
-        assert_eq!((feel.0, weather.0), ("Road & car effects", "Weather & smoke"));
-        assert!(feel.1.contains("Ground wetness") && weather.1.contains("Puddles"), "each says where the other is");
+        let (feel, weather) = (at("Road feel"), at("Ground wetness"));
+        assert_eq!((feel.0, weather.0), ("Sim feel", "Weather & smoke"));
+        assert!(feel.1.contains("wet road") && weather.1.contains("Road feel"));
+    }
+
+    #[test]
+    fn the_sim_feel_and_the_effects_each_have_their_own_page() {
+        let labels = |page: &str| pages().iter().find(|p| p.0 == page).unwrap().1.iter().filter(|i| selectable(&i.kind)).map(|i| i.label).collect::<Vec<_>>();
+        assert_eq!(labels("Sim feel"), ["Sim steering", "Caster", "Road feel", "Left/right tug", "Rear slide", "Parked weight"]);
+        let effects = labels("Effects");
+        assert_eq!(effects, ["All effects", "Engine", "Gear shifts", "Landings", "Collisions", "Flat tyres", "Nitrous kick"]);
+        let off = Settings { ffb_effects: false, ..Settings::default() };
+        assert!(effects[1..].iter().all(|l| applies(l, &Settings::default()) && !applies(l, &off)), "one switch for all of them");
+        assert!(["Road feel", "Left/right tug", "Rear slide", "Parked weight"].iter().all(|l| applies(l, &off)), "and only them");
     }
 
     #[test]

@@ -37,7 +37,7 @@ and this one goes ON, it's the whole point:
 
 | Setting | Page | Mine | Fresh install |
 | --- | --- | --- | --- |
-| Sim steering | Force feedback | ON | off |
+| Sim steering | Sim feel | ON | off |
 
 Weight transfer, Weight left in a slide and Goes light after do nothing while Sim steering is on. ignore them. I know. ignore them.
 
@@ -49,23 +49,28 @@ put ALL of mine in, then drive, then judge it. they work together.
 | --- | --- | --- | --- | --- |
 | Overall strength | Force feedback | 100% | 50% | everything, up or down |
 | Cornering for full force | Force feedback | 15 | 15 | THE weight knob. lower = heavier, higher = lighter |
-| Caster | Force feedback | 5 | 5 | higher = heavier and pulls harder in a slide, lower = lighter |
-| Parked weight | Force feedback | 100% | 100% | how heavy it is standing still |
+| Caster | Sim feel | 5 | 5 | higher = heavier and pulls harder in a slide, lower = lighter |
+| Parked weight | Sim feel | 100% | 100% | how heavy it is standing still |
 | Parked: builds up | Force details | 0.15 Nm/deg | 0.50 | how fast that weight comes in |
 | Parked: at most | Force details | 0.50 Nm | 1.00 | how much of it there is. big arms or no big arms |
 
-then the road stuff, Road & car effects page:
+then the road, Sim feel page:
 
 | Setting | Mine | Fresh install |
 | --- | --- | --- |
-| Kerbs and bumps | 100% | off |
-| Puddles | 100% | off |
-| Road and ground | 100% | 50% |
+| Road feel | 100% | 50% |
+| Rear slide | off | 50% |
+
+and the extras, Effects page:
+
+| Setting | Mine | Fresh install |
+| --- | --- | --- |
 | Collisions | 50% | 50% |
 | Gear shifts | 70% | 50% |
 | Landings | 50% | off |
 | Engine | 70% | off |
-| Rear slide | off | 50% |
+
+(Road feel and Rear slide were made new in 0.72.0. my numbers there are from before, so start at 100% and judge for yourself.)
 
 ## 4. Not on 3.9 Nm? Read this, it matters
 
@@ -100,7 +105,7 @@ now drive. corner, slide it, park it, turn the wheel standing still. you should 
 | still big arms or shaking when parked | Parked: builds up and Parked: at most down, together |
 | still grainy | check that damping and friction are really off (your wheel's own software has them too!!), then weight, caster and parked again |
 | swings side to side on a straight, hands off | Caster down. if it won't quit, a tiny bit of Damping, 0.005 |
-| bar at the bottom of the menu keeps going red | you're out of torque and losing detail. Cornering for full force up |
+| force meter under the gauge (or the bar at the bottom of the menu) keeps going red | you're out of torque and losing detail. Cornering for full force up |
 | only one car is weird | This car page, it has its own force |
 
 fps matters. the tyres only talk as fast as your game runs, mine's at about 48 fps like this. if yours is a lot lower and it's
