@@ -247,6 +247,20 @@ mod tests {
     }
 
     #[test]
+    fn a_gear_left_out_goes_in_once_its_revs_fit() {
+        let mut s = State::default();
+        s.step(Some(2), true, true);
+        s.step(Some(2), true, false);
+        s.step(None, true, false);
+        // the lever in third, the revs still too high: out, grinding
+        assert!(s.step(Some(3), true, false) && s.blocked);
+        // they have fallen: the caller asks for no clutch
+        assert!(s.step(Some(3), false, false));
+        assert_eq!((s.engaged, s.blocked), (Some(3), false));
+        assert!(!s.step(Some(3), true, false), "and it stays in when they no longer fit");
+    }
+
+    #[test]
     fn clutch_held_allows_multiple_positions_but_only_final_selection_commits() {
         let mut s=State::default();
         s.step(Some(1),false,false);

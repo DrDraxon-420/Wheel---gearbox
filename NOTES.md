@@ -5,7 +5,7 @@ Version history: CHANGELOG.md.
 
 ## Hooks beside other mods
 
-- A hook that only reads (the frame update on `PLAYER_PED_ID`, the camera's auto-center call unless the drift camera is on, `XInputGetState`) goes
+- A hook that only reads (the frame update on `PLAYER_PED_ID`, the camera's auto-center call, `XInputGetState`) goes
   in front of another mod's hook and hands every call on to it (`hook::prepare_entry_chained`, `camera::prepare`,
   the import's current value in `xinput`).
 - A hook that changes something (raw steering, the gearbox, the action rows, the pad writer) needs the game's own
@@ -173,6 +173,29 @@ game's own state gives torque (0; 1 or 2 without the byte at +0x6c; 4, multiplie
 put back at the entry of the next update. "Pressed" starts at the end of the bite, so the H-shifter's new gear is in at a share under
 0.05. Not known: what the revs do in state 4 (in state 1 the game ties them to the wheels within 0.1 s, see the shelved clutch kick). The
 log line "gradual clutch: released through the bite" has revs and speed before and after. No stalling, on purpose.
+
+## Quick shifts and rev-matched shifts
+
+0.69.0, both off by default. Rules in `shift.rs` (pure), used in `native/gearbox.rs` (`quicken`, the block before `if h_manual`) and `native/input.rs` (`matched`).
+- **What the game does** (wheel-bridge 0.9.6, src/QuickShift.h, "295 recorded shifts"; read there, not checked by us): its clutch +0x58 opens in about 0.05 s (+0x60 = where it goes, 0 or 1), a timer +0x70 counts up to the car's own time (0.08 to 0.35 s),
+  then +0xc4 becomes +0xcc and the clutch closes in about 0.1 s.
+- **Quick**: at the entry of the player's update, after `give_back`. Timer = 1.0 while engaged != wanted and wanted == the held gear. Clutch = 0 at once (0.71.0). Clutch = 1 once, when the gear is in and the pedal
+  is still down. No write if the timer is not 0..60, the clutch not 0..1 or +0x60 neither 0 nor 1.
+- **Not known**: whether the game sets the timer back to 0 after a shift. The log line "the gear was in after N ms (...; the game's timer after it X)" says it. If X stays at 1.00, the next shift is quick by itself, the automatic's first one too: then put the old value back.
+- H modes commit the gear when the clutch is let go, so the shift starts there.
+- **Rev match**: `Final` measures engine speed x grip / ratio / road speed while coupled for 0.3 s, over 5 m/s, grip 0.9 to 1.1, revs 20 to 97% of the top. Need = that x ratio x speed. Window 10% of the top revs, from 4 m/s, only out of neutral, `H_MODE` 2 only.
+  A lever held against a gear goes in as soon as the revs come by.
+- Paddles need no clutch, so rev match does nothing for them.
+- **In game (0.69.0, WingVIn, 2026-12-30, Sultan)**: one shift timed, 1 to 2 in 163 ms with quick shifts, timer 0.00 after it, so the game resets it. The wait was written once and stood, so most of the 163 ms was the game's clutch opening, longer than wheel-bridge's 0.05 s. No shift without
+  quick shifts to compare. If he wants it faster: clutch +0x58 to 0 at once, as is done already when the drive is open.
+- **0.70.0 in game, two logs (WingVIn, 2026-12-30)**: 13 blips with a line, the revs rose in 6 and fell in 7. In the first log the 2 that rose had his own gas on. So xmm1 of the gearbox update does not reach the engine. Upshifts 158 to 180 ms (Sultan), 99 to 116 (Elegy), nearly all of it clutch +0x58 on its way to 0; where it was written to 0 at once (blipped downshifts) 0 to 20 ms.
+- **Quick (0.71.0)**: clutch +0x58 = 0 in every shift to the held gear, as soon as +0x60 is 0; the timer as before. The closing is the game's.
+- **Blip (0.71.0)**: `gearbox::blip_gas` -> `tick::direct` writes INPUT_THROTTLE 1.0 (`blip_alone` when no wheel drives). Not over a negative throttle (a brake). It falls away 60 ms after the last gearbox update. Gas off when revs + climb x 30 ms reach 96% of the need;
+  the drive stays open until engine +0x30 is within 0.15 of the pedal, 80 ms at most. No answer in 160 ms: given up. 350 ms in all. xmm1 is not written any more.
+- Not known: how far the game smooths that input, so 30 and 80 ms are estimates; "half after N ms" in the log measures the way in. A controller's blip was never tried.
+- **Backing up**: from a stop the mod holds first, the game takes reverse itself. A shift the game answers with another gear for 0.1 s is no longer timed.
+- **0.71.0 in game (Sultan, 2026-12-30)**: the way in works, 6 of 6 blips off the gas. Engine +0x30 came to 0.25 to 0.33 at INPUT_THROTTLE 1.0, the same in blips of 109 and 188 ms, so more a limit than a slow rise (inferred). They end 4 to 8% under the target, which is capped at 97% of the redline. Upshifts 0 to 18 ms with +0x58 = 0 at once. How long the game's clutch takes to close afterwards is not logged.
+- **Given-up gearbox**: `note_update` / `quiet_after` count time only while the game updates some gearbox. Before, a pause of over 3 s with the last speed over 1 m/s gave the car map's gearbox up (his log: pause 161.4, given up 164.6).
 
 ## Force safety
 
@@ -403,7 +426,7 @@ deg/s capped 0.1 Nm; collision ×1, acceleration 75 m/s², jerk log 3.3 to 5.3, 
 - **Car**: wheel places from the bones, tyre slide and spin from the car map's wheels (`carmap::smoke_tyres`), read in the tick.
 - **Two grids** (`src/smoke/smoke.hlsl`, engine `native/smoke_gpu.rs`): a simulated one, 128 x 128 x 64 cells of 12.5 cm with the car, and a passive one, 256 x 256 x 32 of 37.5 cm, for the trail. Both
   belong to fixed places in the world and wrap. Passes: Advect, Curl, Confine, Diverge, 7 x Red + Black (in place, starting from the last picture's pressure), Project, Guess + Carry (MacCormack), Trail
-  (filled from the fine grid, spreads by itself, skipped outside the box that can hold smoke), bricks, Light (half size), Ambient, March, Compose. Rests 14 s after the last smoke. About 90 MB on the card.
+  (filled from the fine grid, spreads by itself, skipped outside the box that can hold smoke), bricks, Light (half size), Ambient, March, Compose. `smoke::GONE_AFTER` holds the seconds the smoke takes to thin out, `thinner` in smoke.hlsl the curve. Drawing rests 3.6 / 5.7 / 9.9 s after the last tyre smoke (14 s after dust), and the last 1.5 s blend out. Smoke also fades over the last 10 m of the wide grid. Device test: the_smoke_of_a_burnout_thins_out_until_nothing_is_left, SMOKE_LEVEL=1, 2 or 3. Shaders built with dxc 1.9.2602. About 90 MB on the card.
 - **Road**: a plane through the four tyres (`Car::slope`), so that the smoke lies on a hill. Steps up to 0.1 s; slow motion scales the time.
 - **Light**: the game's own direction at game+0x8617F90, only read when the function at game+0x5339370 still names it (Volumetriks). Else from above.
 - **Other cars**: `traffic.rs`, on the smoke's own thread, only while there is smoke; six nearest within 30 m.
@@ -432,6 +455,11 @@ deg/s capped 0.1 Nm; collision ×1, acceleration 75 m/s², jerk log 3.3 to 5.3, 
   `RearFeel` uses hypot(forward, sideways); a car rolling backward over 2 m/s counts as spun.
 - **Handbrake by pull** (`handling::HandbrakeTuner`): the game is told "fully on" and its handbrake force (+0xCC) is scaled by the
   pull, in steps of 3%; the stock value goes back 250 ms after the lever is let go. Needs Direct inputs. Works in game.
+- **Which wheels lock** (0.71.0, `src/locked.rs`): from the wheel objects the probe reads anyway. Locked = tread at most 10% of the road's speed along the wheel, or under 0.4 m/s. With under 1.5 m/s of road along the wheel (sideways) a locked one stays locked until it turns. The light needs both rears (one may be in the air) and lingers 0.1 s.
+  In the log a wheel counts as locked from 0.08 s on, as SLOWED under 70% of the road. No line for pulls under 0.1 s or with the car under 2 m/s.
+  Handbrake on = the lever over 2% with Direct inputs, else the game's own word (10 times a second); that word is ignored for 0.3 s after the lever, or it would count a second pull.
+  Known before: 13 "tandem check: handbrake" lines in his logs have the partner's rear tyres going to 0 to 8 mph while the car went on. The notes of the old wheel hunt (CHANGELOG, 0.14/0.15) say the handbrake locked the rears only. No log had the fronts of his own car during a pull.
+  Orbit is narrow: with four signs at once the outer two are cut by a few pixels.
 - **Slow motion**: one press on, the next off since 0.44.2 (`drift::SlowSwitch`, he asked: hard to hold while drifting). SET_TIME_SCALE, never under 0.2 (0 locks the game's clock). Not used while the game has its own scale.
 - **Backfires, left out**: in 0.31.0 no name for the game's exhaust effect was known. Found since (2026-12-25): effect
   `veh_exhaust_backfire` in the asset `core`, started on the bone `exhaust`. Not tried by us; it may have no sound.
@@ -480,6 +508,53 @@ Sources: github.com/maruyamajin/wheel-bridge at 5f8866d (GPL-3.0-or-later, needs
 - Added boost: psi / 14.5 x gauge (0..1) x gas, in steps of 1%, added to the menu's power in `tick::power` (SET_VEHICLE_CHEAT_POWER_INCREASE, 4.0 at most together). `power_of` (the partner's copy) gives the menu's part only.
 - 1 bar at gauge 1 is an assumption (wheel-bridge's too); nothing in the game says psi.
 - Landings, nitrous (`jolts.rs`, called in input.rs after either force model): fronts' contact share 0 for 0.12 s, falling over 1.5 m/s, both down within 0.3 s; `landing_feel.active()` while it plays. Nitrous: IS_NITROUS_ACTIVE, asked every tick only while the setting is on.
+
+## Road and ground, the tug, the filled-in force (0.67.0; not run in game)
+
+- **Why the ground was nothing** (worked out from the code, his 0.66.1 log and profile): `0.35 x roughness x ground_at` has a mean (rms) of 0.30 x 0.35 x 0.85 = 0.09 Nm; his "steering force" lines say 0.15 to 1.10 Nm. Roads have bump size 0, so nothing. Suspension speeds under 0.35 m/s never made a knock.
+- **`surface.rs`**: `Fronts::up` of both fronts, glided between readings, minus everything slower than about 3 Hz (two filters of 50 ms: a flick from drift to drift leaves under 0.1 Nm). 1.6 Nm per m/s left against right, 0.8 for both together, 0.5 Nm at most.
+  Loose ground: 1.0 Nm x roughness (+0xb14 / 0.2, per front), layers 2.5, 0.9 and 0.45 m, each gone between 16 and 28 bumps a second. The Nm are ours, to be tuned from "road and ground:". It left `ffb3.rs`; the setting is still `ffb_road`.
+- What the suspension does on GTA VI's tarmac was never recorded by us; wheel-bridge has up to 0.3 m/s between the fronts in ordinary driving. "the front wheels moving 0.0xx m/s by themselves" in the log says it. Near 0: the game's roads are flat, and only a made-up texture could help (0.24.3 had one, he had it removed).
+- **`tug.rs`**: wheel +0xb44, right after the sideways force. wheel-bridge has sideways and lengthwise side by side in the car's own table (O+0x30, O+0x34, 0x10 a wheel); that the wheel object has the same order is NOT proven. `Check` compares the sum of four over the mass with the
+  car's speeding up: 200 readings with gas and brake, fronts within 0.15 rad of straight, correlation 0.85, size 0.5 to 1.7. Runs whether the setting is on or not, three tries a start. +0xb48 and +0xb54 are only logged. The sign comes from it.
+  2.2 Nm for a difference as big as the front's weight, 1.2 at most, a quarter of it in a slide.
+- **`Glide`** (`v3_glide`): only the rack; damping, parked weight and soft lock stay instant. It adds up to one reading of delay. Sim steering's calm middle (`trail::calm`) was tuned without it: watch for a rim that swings by itself on a fast straight with the hands off.
+
+## The beat (0.68.0, `src/beat.rs`; not run in game)
+
+- **Found in the 0.67.0 code and his WingVIn logs of 2026-12-30:** 118 rounds/s, 45 to 78 forces/s driving. Three causes: `sleep(period - work)` kept each oversleep (about 0.5 ms); `MIN_INTERVAL` 8 ms in `ffb.rs` and `last_read` 8 ms in `carmap.rs` were as long as the round, so an early round skipped; `MIN_CHANGE` 0.003.
+- A made-up drive through both ways (Python, not in the source): old 88 forces/s with 15 tyre looks a second skipped, new 117 and none; the time between forces for the slowest 5% 17 ms before, 9 after. The real log was lower than the old model, so something else may hold some back: the new log line counts it.
+- **Do not fix the grid alone:** with exact 8 ms rounds and the two 8 ms limits left in, it gets worse (69/s). Any "at most this often" inside the round goes by `beat::AT_MOST` (6 ms).
+- `Beat::rest`: next beat = last due + period; already past: 1 ms of sleep and a new grid.
+- Rust's `thread::sleep` uses Windows' high-resolution timer since Rust 1.75. An older Rust gives 1 ms steps.
+- Thread priority HIGHEST (`hurry`). If a weak PC stutters with it, that is the first thing to take out.
+- `FfbDriver::apply` sends at most one of spring, damper, vibration a call; `silence` still sends all at once. `check_one` every 250 ms; one found stopped starts all that stopped.
+- **Read for growth over a long session** (every list and map in the device thread, hooks, overlay, smoke): all have a limit or are emptied; nothing found that grows. His 21 minute log agrees: 1.2 to 1.4 ms a round from start to end. Memory use itself was not measured.
+- Left as it was: the plain gauges and the menu repaint 20 times a second while shown; a dashboard is still drawn 30 times a second, only not handed over unchanged.
+- The game gives a reading every 21 to 38 ms, and in hitches 100 to 200 ms: that is the game, no beat of ours changes it. Fill in the force bridges the first, not the second.
+- Not done: waking the thread at the game's tick, to save up to 8 ms. When in the frame the tyre forces are written is not known.
+
+## Notchy force (cause found in his 0.71.0 recording, fixed in 0.71.1, not run in game)
+
+- **Holes in the tyre force** (force-data-0.71.0/, 2026-12-30): `from_tyres_nm` goes to 0 for one row and back, 70 times in 20 s, 68 of them exactly one row. Two kinds: +0xB40 reads 0 while load and slip stay; or +0xA0 (contact) reads 0, then load is NaN and slip 0 too. `car_age_ms` at them is 8 to 17, median 14: the end of the game's update, so it clears both while it works them out anew and our thread reads in between.
+  Rows read on the game's own thread have none (partner-data of 0.44.3 and 0.44.4: 0 in 4189), so it is the reading from another thread. The same unguarded reading is in every version since 0.20.1; until 0.67.0 some readings and forces were skipped, so fewer holes will have reached the wheel. Not measured.
+- **Fix (0.71.1, `holes::Keeper`, in `Probe::bridge`)**: all four wheels, contact, load, fy, the numbers beside it and both slips together from the last whole reading; 2 readings, 30 ms at most. The suspension (`Travel`) still gets the raw contact: its own rule drops a torn reading. A wheel read that fails as a whole clears the force only from the third in a row.
+  `holes::Check` watches the force as sent (over 0.3 Nm, under a quarter, back to three quarters within 3 rounds). His recording run through both: holes in the sent force 39 -> 1 (a shift thump), steps over 0.5 Nm in the tyre force 76 -> 2.
+- Any new number read from a wheel object needs the same care: read it through `bridge`, or on the game's thread.
+
+- **0.71.0, not run in game:** `force_rec.rs` is the row per round (menu: Force details, Record the force; `force-data.csv`). To look for in it: how far `from_tyres_nm` jumps per game reading on a straight, whether a value shows for one row only (a reading in the middle of the game's update), whether
+  `sent_nm` follows `total_nm`, how the tyre force behaves parked. Written on a thread of its own; its log line gives the jumps while driving.
+- **Parked weight since 0.71.0:** the damping counts only while the spring pushes the rim the way it turns (`back`). On a made-up light rim, 10 ms late, 200%: the old one shook by itself (1.1 to 1.4 Nm), the new one did not.
+
+- With every effect at 0 the wheel gets the rack plus `trail::calm`. The rack is held between game readings (19 ms in his 0.70.0 log), so between them it does not answer the rim: a staircase, felt as detents.
+- Size, Caster 12, full force at 28, 3.9 Nm, from partner-data 0.44.3 and 0.44.4 (Sultan, only 21 rows under 2 degrees of slip): 0.037 to 0.047 Nm per rim degree near straight.
+- A made-up rim movement (Python, not in the source) through 17 to 21 ms readings and 8 ms rounds, 60 degrees at 0.7 Hz: held 51 mNm rms off the smooth force and 17 ms late; `Glide` 27 and 27 ms; following the rim 20 and 3 ms; still 27 with the stiffness 40% too low, 31 with it 40% too high.
+- **Following the rim was already tried:** Delay fill, 0.21.2 (near centre only, over 5 m/s), out in 0.22.1. Its check in his log: next reading missed by 2135, 2231, 2219, 1621 N filled against 2214, 2258, 2208, 1700 held. The made-up rim above takes the force to follow the steering alone; the game's does not. Do not write it again without a recording that says otherwise.
+- That check also says how much the force changes from one reading to the next: about 2000 N in that drive (slides included), some 0.4 to 0.6 Nm at Caster 12 and full force at 28. The load is steady meanwhile (50 to 80 N off the line, partner-data).
+- **Parked weight before 0.71.0 was no clean test of the base:** `scrub` = (spring up to 0.25 Nm + damping 0.05 x stiffness x rim speed, up to another 0.25) x setting. At 200%: 0.5 Nm while the hand rests, 0.8 at 20 deg/s, 1.0 from 33 deg/s. Uneven turning is felt as letting go and catching. With a light rim and 10 ms of delay it can also shake by itself on paper (1.2 Nm swing), not at 4 ms.
+- The game's tyre force is not faded out when standing (only the stand-in is), and the log's averages leave out under 1 m/s, so what it does parked is not known. In his parked log Cornering for full force was 28, later 10 (2.8 times as strong).
+- Clean test from the menu: Parked weight 0 (only the game's force is left), then 200% with Parked: builds up at 0.01: a soft spring, 0.003 Nm per rim degree, 0.5 Nm at 158 degrees, under 0.002 Nm between two rounds, next to no damping.
+- Not known: noise in +0xB40 itself on a straight, whether a reading can fall in the middle of the game's update, the R3's ripple under force. The recording is for the first two.
 
 ## Kerbs, water and weight transfer (0.46.0; ran in game 2026-12-27, he is happy with it)
 - **Water per tyre**: wheel +0x139c (u32) = the name of what it stands in, `joaat("Puddle")` 0x600D74FE is a rain puddle, 0xCADD9676 "water"; +0x13d8 (f32) = metres of open water. From kipavy's `docs/research/research-weather-water-detach.md`,
@@ -717,7 +792,7 @@ Read from other mods for facts; write our own code and credit them. Addresses ar
 ## Cameras (0.44.0; ran in game 2026-12-27; the button fixed in 0.44.1, not run)
 - `drive_cam.rs` is the thinking (tested, no game): `look` = angle from the nose, minus the slide times a share, plus yaw rate times 0.25 s (at most 12 degrees); nothing below 4 m/s, fades out from 75 to 110 degrees of slide. Outside at most 55 degrees, head at most 32. All easing goes by time, not by frames.
 - `native/camera.rs`: call game+0x7C5EE1 to game+0xB69900. The game's update runs first, then our heading goes in. Object: +0xD8 pointer to the heading, +0xE8 pointer to the answer (heading, pitch, 0, 0), +0xF0 the same again, +0x80 heading spring (+0x10 its goal). Only the heading is written, five places, all looked at first. Heading = atan2(-x, y), radians. The set of places as in WheelFFB; jaxe writes the same ones to hold the camera, except the first pointer's.
-- The mod's own follow is gone since 0.66.1: every call goes to the loader's hook as it came. Only the drift camera still passes that hook by (flag 0, then our heading), so with it on jaxe's F8 does not hold the view. The hook stays for the drift camera and for `first_person::from_outside`. WheelFFB hooks the function's start: with both mods in, both write.
+- The mod's own follow is gone since 0.66.1: every call goes to the loader's hook as it came. Drift camera since 0.67.0: every call goes to the loader's hook as it came, then our heading. A hand = the heading at +0xD8 is over 0.4 degrees from where it was left (small moves add up, 0.3 s); without a hand it was 0.00 off in his jaxe logs. While free the heading is written back unchanged. Return over 1.5 s. The hook stays for the drift camera and for `first_person::from_outside`. WheelFFB hooks the function's start: with both mods in, both write.
 - Why it could go: on jaxe the flag came as 0 (follow) by itself in 99% of about 366,000 calls with the wheel driving (26 logs, 0.27.18 to 0.48.0). Not known for WingVIn, VODKA and the larp loaders: `camera::report_passed` counts it now ("the game itself held the view in N of them"). N near all of them = that loader does not follow with a wheel.
 - WingVIn's hook there (`turn.rs`, `center`) puts the view back after the update when its setting Vehicle Camera Auto-Center is off (on by default).
 - `native/first_person.rs`: call game+0x420C5A1 to game+0xFBCF70, camera in the caller's rsi (`hook::prepare_call_with_rsi`): right, forward, up, position at +0x20 to +0x50, zoom +0x1b20. Stands aside when another mod has that call (fp-drivecam, WheelFFB).

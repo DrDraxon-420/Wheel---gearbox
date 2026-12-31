@@ -1,5 +1,5 @@
 name = "Wheel + Gearbox"
-version = "0.66.1"
+version = "0.68.0"
 author = "DrDraxon"
 description = "Force feedback for sim wheels, a manual gearbox and a gauge. F5 opens the menu in the game."
 library = "wheel_gearbox.dll"

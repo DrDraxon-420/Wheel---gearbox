@@ -50,8 +50,20 @@ pub const CARS: usize = 6;
 pub const CARS_WITHIN: f32 = 30.0;
 /// The longest step the air takes at once (seconds): down to ten pictures a second the smoke keeps real time.
 pub const LONGEST: f32 = 0.1;
-/// Smoke is kept and drawn this long after the last tyre stopped smoking, then all of it rests (seconds).
-pub const REST_AFTER: f64 = 14.0;
+/// How long tyre smoke takes to thin out to nothing (seconds): light, normal, thick.
+pub const GONE_AFTER: [f32; 3] = [1.5, 3.0, 6.0];
+pub fn gone_after(level: u32) -> f32 {
+    GONE_AFTER[level.clamp(1, 3) as usize - 1]
+}
+/// Tyre smoke is kept and drawn this long after the last of it came off a tyre: longer than
+/// said above (`thinner` in smoke.hlsl), as young smoke takes a moment to grow and the trail can be thicker still.
+fn kept(level: u32) -> f64 {
+    f64::from(gone_after(level)) * 1.4 + 1.5
+}
+/// The same for dust and spray.
+pub const DUST_KEPT: f64 = 14.0;
+/// Whatever is still there at the very end goes in this time, not at once (seconds).
+const LAST_BIT: f64 = 1.5;
 
 /// What one wheel is doing, from the game's own wheel object.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -376,7 +388,9 @@ pub struct Frame {
     pub light: V3,
     pub shade: f32,
     pub slope: [f32; 2],
-    pub spare2: [f32; 2],
+    /// Seconds until tyre smoke is gone.
+    pub fade: f32,
+    pub spare2: f32,
     pub other: [Other; CARS],
     /// Dust from each tyre, how much it spins.
     pub dirt: [[f32; 4]; 4],
@@ -415,12 +429,14 @@ impl Default for Frame {
 pub struct Smoke {
     heat: Heat,
     time: f64,
-    last_smoke: Option<f64>,
+    /// When everything in the air is gone, and how much of it is shown (1 but for the very end).
+    until: Option<f64>,
+    shown: f32,
     org: Option<[[i32; 3]; 2]>,
     slope: [f32; 2],
     before: Option<[V3; 4]>,
-    /// Where the tyres smoked lately, and when: the part of the world worth drawing.
-    trail: std::collections::VecDeque<(f64, V3)>,
+    /// Where the tyres smoked lately, when, and when that is gone: the part of the world worth drawing.
+    trail: std::collections::VecDeque<(f64, f64, V3)>,
     car: Option<Car>,
     frame_no: u32,
     flying: Flying,
@@ -465,7 +481,7 @@ impl Smoke {
             self.heat = Heat::default();
             self.before = None;
         }
-        let rested = self.last_smoke.is_none_or(|t| now - t > REST_AFTER);
+        let rested = self.until.is_none_or(|t| now > t);
         if rested && !smoking {
             self.trail.clear();
             self.org = None;
@@ -480,9 +496,13 @@ impl Smoke {
             self.trail.clear();
             self.org = None;
         }
+        let keep = |smoke: bool, dust: bool| now + (if smoke { kept(level) } else { 0.0 }).max(if dust { DUST_KEPT } else { 0.0 });
         if smoking {
-            self.last_smoke = Some(now);
+            let until = keep(c.smoke.iter().any(|s| *s > 0.01), raising);
+            self.until = Some(self.until.filter(|_| !reset).map_or(until, |u| u.max(until)));
         }
+        let left = ((self.until.unwrap_or(now) - now) / LAST_BIT).clamp(0.0, 1.0) as f32;
+        self.shown = if reset { 1.0 } else { left.min(self.shown + dt / 0.5) };
         // On foot, or stopped: the box stays where it is.
         let org = if has_car { origins(&c) } else { self.org.unwrap_or_else(|| origins(&c)) };
         let org_before = self.org.unwrap_or(org);
@@ -492,12 +512,13 @@ impl Smoke {
             self.slope = [0, 1].map(|i| self.slope[i] + (s[i] - self.slope[i]) * k);
         }
         for (i, at) in c.contact.iter().enumerate() {
-            let due = self.trail.back().is_none_or(|(t, p)| now - t > 0.1 || len(sub(*p, *at)) > 3.0);
+            let due = self.trail.back().is_none_or(|(t, _, p)| now - t > 0.1 || len(sub(*p, *at)) > 3.0);
             if has_car && (c.smoke[i] > 0.01 || raised[i].dust > 0.0) && due {
-                self.trail.push_back((now, *at));
+                self.trail.push_back((now, keep(c.smoke[i] > 0.01, raised[i].dust > 0.0), *at));
             }
         }
-        while self.trail.front().is_some_and(|(t, _)| now - t > REST_AFTER) || self.trail.len() > 700 {
+        self.trail.retain(|(_, until, _)| now <= *until);
+        while self.trail.len() > 700 {
             self.trail.pop_front();
         }
         // Only cars near enough to matter, the nearest first.
@@ -506,7 +527,7 @@ impl Smoke {
         others.sort_by(|a, b| away(a).total_cmp(&away(b)));
         others.truncate(CARS);
         let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-        for (t, p) in &self.trail {
+        for (t, _, p) in &self.trail {
             // it spreads; a car driving through takes some of it along
             let r = 2.0 + ((now - t) as f32 * 1.2).min(5.0) + if others.is_empty() { 0.0 } else { ((now - t) as f32 * 6.0).min(6.0) };
             for k in 0..3 {
@@ -529,7 +550,7 @@ impl Smoke {
         if raising {
             self.last_dust = Some(now);
         }
-        let dust = self.last_dust.is_some_and(|t| now - t < REST_AFTER);
+        let dust = self.last_dust.is_some_and(|t| now - t < DUST_KEPT);
         let went_on = std::mem::replace(&mut self.dusty, dust) && !reset;
         let seen = self.flying.seen_by(view);
         let four = |v: V3, w: f32| [v[0], v[1], v[2], w];
@@ -567,7 +588,7 @@ impl Smoke {
             render,
             low: low_size(render),
             box_lo: lo,
-            thick,
+            thick: thick * self.shown,
             box_hi: hi,
             bright,
             frame_no: self.frame_no,
@@ -575,9 +596,10 @@ impl Smoke {
             ambient_keep: (-dt * 2.5).exp(),
             has_car: if has_car { 1.0 } else { 0.0 },
             light: light(around.light),
-            shade: 0.45,
+            shade: 0.45 * self.shown,
             slope: self.slope,
-            spare2: [0.0; 2],
+            fade: gone_after(level),
+            spare2: 0.0,
             other: std::array::from_fn(|i| others.get(i).copied().unwrap_or_default()),
             dirt: std::array::from_fn(|i| [raised[i].dust, raised[i].spin, 0.0, 0.0]),
             dust_tint: self.flying.tint,
@@ -735,6 +757,46 @@ pub mod tests {
         assert_eq!(std::mem::offset_of!(Frame, render), 25 * 16);
         assert_eq!(std::mem::offset_of!(Frame, light), 29 * 16);
         assert_eq!(std::mem::offset_of!(Frame, other), 31 * 16);
+    }
+
+    #[test]
+    fn smoke_did_not_fade_but_went_all_at_once_after_a_time() {
+        // until 0.66.1 everything was cut 14 s after the last smoke, whatever was still in the air
+        let mut lasted = Vec::new();
+        for level in 1..=3 {
+            let mut s = Smoke::default();
+            let burning = spinning(car_at([0.0; 3], [0.0; 3]));
+            let go = |s: &mut Smoke, c: Car| s.frame(Some(c), &camera(), 0.02, level, 1.0, [64, 64], &Around::default());
+            let full = (0..100).filter_map(|_| go(&mut s, burning)).last().unwrap();
+            assert_eq!((full.thick, full.fade), (amount(level).0, gone_after(level)));
+            let after: Vec<f32> = (0..1000).map_while(|_| go(&mut s, car_at([0.0; 3], [0.0; 3]))).map(|f| f.thick / full.thick).collect();
+            assert!(after.windows(2).all(|w| w[1] <= w[0] && w[0] - w[1] < 0.03), "never a jump");
+            assert!(*after.last().unwrap() < 0.03, "nothing is left when it ends: {:?}", after.last());
+            let whole = after.iter().filter(|v| **v == 1.0).count() as f32 * 0.02;
+            assert!(whole >= gone_after(level) * 1.4, "the smoke itself is through before the end: {whole}");
+            lasted.push(after.len());
+        }
+        assert!(lasted[0] < lasted[1] && lasted[1] < lasted[2] && lasted[2] < 14 * 50, "{lasted:?}");
+    }
+
+    #[test]
+    fn smoke_that_starts_again_at_the_very_end_does_not_flash() {
+        let mut s = Smoke::default();
+        let mut go = |c: Car| s.frame(Some(c), &camera(), 0.02, 2, 1.0, [64, 64], &Around::default());
+        let (calm, burning) = (car_at([0.0; 3], [0.0; 3]), spinning(car_at([0.0; 3], [0.0; 3])));
+        for _ in 0..100 {
+            go(burning);
+        }
+        let mut was = 1.0;
+        while was > 0.3 {
+            was = go(calm).unwrap().thick;
+        }
+        for _ in 0..100 {
+            let now = go(burning).unwrap().thick;
+            assert!(now - was < 0.05, "{was} to {now}");
+            was = now;
+        }
+        assert_eq!(was, 1.0);
     }
 
     fn camera() -> View {

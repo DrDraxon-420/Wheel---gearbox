@@ -1,3 +1,61 @@
+Wheel + Gearbox 0.71.1 - verification (2026-12-31)
+
+New since 0.71.0: holes in the tyre readings are bridged, two log lines that count them (src/holes.rs, src/native/carmap.rs, src/native/input.rs).
+
+PASS: the compiler check for normal Windows, tests included, without a warning.
+PASS: 443 tests on Linux, 563 as Windows code under Wine (5 are new).
+PASS: DrDraxon's own recording of 0.71.0 run through the new code: the force sent falls away and comes back 1 time instead of 39.
+NOT DONE: the place where the readings are bridged (Probe::bridge) has no test of its own. Not run: any loader, the game, a real wheel. No DLL was built.
+
+----- 0.71.0 -----
+Wheel + Gearbox 0.71.0 - verification (2026-12-30)
+
+New since 0.70.0: parked weight that stays (src/ffb3.rs), the force recording (src/force_rec.rs), the blip's gas through the pedal's way and upshifts that open the game's clutch at once (src/shift.rs, src/native/gearbox.rs, src/native/tick.rs), the rears-locked light and the handbrake lines in the log (src/locked.rs).
+
+PASS: the compiler check for normal Windows, tests included, without a warning.
+PASS: 438 tests on Linux, 558 as Windows code under Wine, with all three parts together (12 are new).
+PASS: pictures of all ten gauges with the light on, looked at.
+NOT DONE: the reading of the wheels during a handbrake pull (Probe::handbrake) and the blip's place in the game's input have no test of their own. Not run: any loader, the game, a real wheel. No DLL was built.
+
+----- 0.70.0 -----
+Wheel + Gearbox 0.70.0 - verification (2026-12-30)
+
+New since 0.69.0: the blip on downshifts (src/shift.rs, src/native/gearbox.rs), the gearbox kept through a pause, a log line for every shift.
+
+PASS: the compiler check for normal Windows, tests included, without a warning.
+PASS: 426 tests on Linux, 546 as Windows code under Wine (5 are new). Two failed in the first full run (a gear without a ratio could start a blip, and a wrong expectation in a test); fixed, and those run again on Linux only.
+NOT DONE: the blip's place in the game's gearbox hook has no test of its own. Not run: any loader, the game. No DLL was built.
+
+----- 0.69.0 -----
+Wheel + Gearbox 0.69.0 - verification (2026-12-30)
+
+New since 0.68.0: quick shifts and rev-matched shifts (src/shift.rs, src/native/gearbox.rs, src/native/input.rs, two switches in src/tune.rs).
+
+PASS: the compiler check for normal Windows, tests included, without a warning.
+PASS: 422 tests on Linux, 541 as Windows code under Wine (7 are new).
+NOT DONE: a real wheel or shifter, any loader, the game. The game's shift timer and clutch are where wheel-bridge says; that was not checked in the game. No DLL was built.
+
+----- 0.68.0 -----
+Wheel + Gearbox 0.68.0 - verification (2026-12-30)
+
+New since 0.67.0: the beat (src/beat.rs), what is sent to the wheel and when (src/ffb.rs), the tyres read every beat, the window check, the dashboards' picture.
+
+PASS: the compiler check for normal Windows, tests included, without a warning.
+PASS: 416 tests on Linux, 534 as Windows code under Wine (7 are new).
+PASS: the dashboard's and the gauge's real windows under Wine with a display.
+NOT DONE: a real wheel, Windows' own timer and thread priority, any loader, the game, memory use over a long session. No DLL was built.
+
+----- 0.67.0 -----
+Wheel + Gearbox 0.67.0 - verification (2026-12-30)
+
+New since 0.66.1: road and ground (src/surface.rs), the left/right tug (src/tug.rs), the filled-in force, smoke that thins out, a Drift camera that lets go of the view.
+
+PASS: the compiler check for normal Windows, tests included, without a warning.
+PASS: 410 tests on Linux, 527 as Windows code under Wine, with all three parts together.
+PASS: burnouts drawn with Vulkan on a software card: 5% of the smoke left after 1.75 to 2 s (Light), 3.25 to 3.5 s (Normal), 6 to 6.25 s (Thick).
+NOT DONE: a real wheel, a real graphics card, the Direct3D shaders beyond compiling, any loader, the game. That wheel +0xb44 is the tyre's lengthwise force is not proven; the mod checks it as you drive. No DLL was built.
+
+----- 0.66.1 -----
 Wheel + Gearbox 0.66.1 - verification (2026-12-30)
 
 New since 0.66.0: the mod no longer turns the outside camera back behind the car (src/native/camera.rs, log lines in src/native/mod.rs and src/native/input.rs).

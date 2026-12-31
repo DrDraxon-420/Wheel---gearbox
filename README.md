@@ -1,10 +1,46 @@
-# Wheel + Gearbox 0.66.1
+# Wheel + Gearbox 0.71.1
 
 Sim wheel support: force feedback from the car's own tyres, a manual
 gearbox (jackonick's Manual 6, built in) with paddles and a clutch pedal, 1:1 steering, and a gear / rpm / speed gauge.
 Works with a wheel and pedals, or with a controller alone.
 
 One DLL in the `mods` folder, no script extender. What it runs on and where it goes: [INSTALL.md](INSTALL.md).
+
+## New in 0.71.1
+
+- **Fixed: the steering force dropped to nothing for a split second, several times a second.** The mod sometimes read the tyres while the game was still working them out, found no force and passed that on to your wheel. It felt notchy, most of all on a straight. The last force is kept over such a gap now.
+- The log counts these gaps, and says whether the force sent to your wheel had any.
+
+## New in 0.71.0
+
+- **Parked weight no longer lets go when your hand slows.** It builds up as you start to turn and then stays the same, however fast you turn. It is lighter than before while you turn quickly; raise **Parked weight** if you miss that.
+- **Record the force** (Force details): 20 seconds of the wheel, the game's tyre force and what your wheel was sent, in `force-data.csv` beside the log. For finding out why a wheel feels notchy or shakes. The force itself does not change.
+- **Blip on downshifts works with your foot off the gas.** The gas goes in where your pedal's does now, only while the wheels are let go.
+- **Quick shifts: upshifts are quicker.** The game's clutch is opened at once instead of waited for.
+- **REARS LOCKED on the gauge.** While the handbrake is on and both rear wheels stand still, every gauge style says so in red (ALL LOCKED when the fronts stand still too). The log has two lines for every handbrake pull: which wheels locked, how slow each tyre got, and for how long.
+
+## New in 0.70.0
+
+- **Blip on downshifts** (Gearbox, off by default): shift down with a paddle or a controller and the engine gets a short burst of gas by itself, so its revs fit the lower gear. The wheels are let go for that moment, so it does not push the car. With your own clutch pressed, the gas is yours.
+- **Fixed: after a pause the mod could stop trusting the gearbox it had found**, and look for your car by its throttle until you got out.
+
+## New in 0.69.0
+
+- **Quick shifts** (Gearbox, off by default): a gear you pick yourself goes in without the time the game waits inside every gear change, up to a third of a second in slow cars. Paddles, H-shifter and controller; the automatic is as before.
+- **Rev-matched shifts** (Gearbox, off by default): with the H-shifter on **Clutch needed**, a gear also goes in without the clutch when the revs fit it. Going up, lift, pull into neutral and let the revs fall. Going down, give some gas in neutral. Paddles never need it.
+
+## New in 0.68.0
+
+- **The force reaches the wheel at a steady beat**, 125 times a second. Some updates used to be skipped, which made it uneven. With **Fill in the force** on you should not need **Force smoothing** any more: try it at 0.
+- **Less work for nothing**: the wheel's driver, Windows and the drawn gauges are only asked when something has changed.
+
+## New in 0.67.0
+
+- **Road and ground** (Road & car effects; it was Rough ground): you feel an uneven road now, from what the front wheels really do on it, and grass, dirt and gravel come through about three times as strong. A flat road stays quiet.
+- **Left/right tug** (Road & car effects, off by default): the wheel pulls to one side when one front tyre grips or brakes harder than the other, for example with one wheel on the grass. Start at 100%.
+- **Fill in the force** (Force details, off by default): the force glides between the game's readings instead of jumping. Try it if the wheel feels notchy.
+- **Tyre smoke thins out until it is gone**: about 2 seconds for Light, 3 for Normal, 6 for Thick.
+- **Drift camera lets go of the view as soon as you move it**, with the mouse or a stick. It stays where you leave it and eases back after 1.5 seconds of rest.
 
 ## New in 0.66.1
 

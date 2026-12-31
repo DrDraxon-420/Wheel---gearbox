@@ -85,6 +85,10 @@ const DRIVE_SLIP: i32 = 4;
 const DRIVE_SHARE: u64 = 0x58;
 /// In states 1 and 2, no torque while this byte is set.
 const DRIVE_HELD: u64 = 0x6c;
+/// The game's own clutch is [`DRIVE_SHARE`] (0 open, 1 closed); this is where it is going (f32, 0 or 1).
+const CLUTCH_TO: u64 = 0x60;
+/// Seconds the game has waited in the shift under way (f32).
+const SHIFT_TIMER: u64 = 0x70;
 
 /// A press shorter than this is a shift; longer, the game gets the button.
 const TAP: Duration = Duration::from_millis(250);
@@ -625,9 +629,12 @@ unsafe fn update_entered_body(regs: *mut Regs) {
     if !pointer_ok(gb) {
         return;
     }
+    note_update(gb, ms());
     // The drive state the clutch replaced after the last update: the game's own back first.
+    let mut ours = None;
     for saved in &DRIVE_SAVED {
         if let Some(d) = saved.lock().ok().and_then(|mut s| s.take_if(|s| s.gb == gb)) {
+            ours = Some(d);
             // SAFETY: the gearbox the title is about to update.
             unsafe { give_back(&d) };
         }
@@ -695,9 +702,6 @@ unsafe fn update_entered_body(regs: *mut Regs) {
     }
     let locked = LOCK_GB.load(Relaxed);
     let mapped = MAPPED.load(Relaxed);
-    if mapped != 0 && gb == mapped {
-        MAPPED_SEEN.store(now, Relaxed);
-    }
     let player = if mapped != 0 {
         // the car map says which gearbox is the player's (the transmission part of the car the player sits
         // in, +0x10): nothing to guess
@@ -791,6 +795,22 @@ unsafe fn update_entered_body(regs: *mut Regs) {
         let share = revs_now * r / now_ratio / redline;
         (share.is_finite() && r > 0.0).then_some(share)
     };
+    // The wheels got nothing until now: the clutch was in, or neutral.
+    let was_open = ours.is_some_and(|d| d.share.is_none());
+    if h_manual && REV_MATCH.load(Relaxed) && H_MODE.load(Relaxed) == crate::hshifter::WITH_CLUTCH {
+        let coupled = ours.is_none() && b.engaged == b.wanted && b.engaged >= b.first && !clutch_in() && slip().is_none();
+        let speed = super::tick::forward_speed();
+        let seen = crate::shift::Drive { ratio: coupled.then_some(now_ratio), speed, revs: revs_now, top: redline, grip: super::carmap::driven_grip() };
+        if let Ok(mut f) = FINAL.lock() {
+            f.see((gb, veh), now, seen);
+            for (g, need) in NEED.iter().enumerate().skip(1) {
+                let ratio = h_limits(&b, g as i32).and_then(|l| ratios.get(l.0 as usize).copied()).unwrap_or(0.0);
+                need.store((f.need(ratio, speed) * 9.549_297).to_bits(), Relaxed);
+            }
+        }
+        NEED_TOP.store((redline * 9.549_297).to_bits(), Relaxed);
+        NEED_AT.store(now.max(1), Relaxed);
+    }
     if h_manual {
         // The committed H gear holds both limits (reverse included). While a clutch cycle is held,
         // the previous committed gear stays selected. N or an unavailable gear keeps the old ratio
@@ -817,6 +837,7 @@ unsafe fn update_entered_body(regs: *mut Regs) {
         UNDER_WAY.with(|u| u.borrow_mut().push((regs.ret, gb, b.highest, b.lowest, keep_open)));
         // SAFETY: the player's gearbox during its update; restored on return.
         unsafe {
+            quicken(gb, &b, highest, now, keep_open);
             wr(gb, HIGHEST, highest);
             wr(gb, LOWEST, lowest);
         }
@@ -877,13 +898,81 @@ unsafe fn update_entered_body(regs: *mut Regs) {
             capped - b.first + 1
         ));
     }
-    UNDER_WAY.with(|u| u.borrow_mut().push((regs.ret, gb, b.highest, b.lowest, false)));
+    // A blip on a downshift you pulled, unless your own clutch is in: then the gas is yours too.
+    let pressed = clutch_in();
+    let mut blipping = crate::shift::Wants::default();
+    if let Ok(mut blip) = BLIP.lock() {
+        let was = if before >= 0 { before } else { b.engaged };
+        if pressed || pending > 0 || !AUTO_BLIP.load(Relaxed) {
+            blip.stop();
+        } else if pending < 0 && gear < was && was >= b.first && trusted && highest == gear && (!was_open || blip.going()) {
+            let to = ratios.get(gear as usize).copied().unwrap_or(0.0);
+            blip.pull(gb, now, crate::shift::Pull { revs: revs_now, idle, top: redline, from: now_ratio, to });
+        }
+        // the engine's own throttle; where that is not known, the gas that came to this update
+        let read = super::turbo::engine_gas();
+        let engine = crate::shift::Engine { revs: revs_now, top: redline, gas: read.unwrap_or(throttle.abs()), pedal: pedals().0, gear_in: b.engaged == highest };
+        let (wants, done) = blip.step(gb, now, engine);
+        blipping = wants;
+        if let Some(d) = done {
+            let rpm = |v: f32| v * 9.549_297;
+            log::line(format!(
+                "gearbox: blip on the downshift: {:.0} to {:.0} rpm in {} ms, the gear needs {:.0}; the engine's gas {}{:.0}% at most, {}; your pedal {:.0}%",
+                rpm(d.from),
+                rpm(d.to),
+                d.ms,
+                rpm(d.need),
+                if read.is_some() { "" } else { "(not read, the gearbox's) " },
+                100.0 * d.most_gas,
+                d.answered.map_or("never half".into(), |t| format!("half after {t} ms")),
+                100.0 * d.pedal
+            ));
+        }
+    }
+    BLIP_GAS_AT.store(if blipping.gas { now.max(1) } else { 0 }, Relaxed);
+    UNDER_WAY.with(|u| u.borrow_mut().push((regs.ret, gb, b.highest, b.lowest, blipping.open)));
     // SAFETY: the player's gearbox during its update; restored on return.
     unsafe {
+        quicken(gb, &b, highest, now, pressed);
         wr(gb, HIGHEST, highest);
         wr(gb, LOWEST, lowest);
     }
     regs.ret = AFTER.load(Relaxed) as u64;
+}
+
+/// Quick shifts: before the update of your gearbox, cuts the game's wait out of a shift to `held`, and tells how long the
+/// shift took (off, too: that is what it is compared with).
+///
+/// # Safety
+/// `gb` is the gearbox the title is about to update.
+unsafe fn quicken(gb: u64, b: &Box_, held: i32, now: u64, pressed: bool) {
+    let on = QUICK_SHIFTS.load(Relaxed);
+    // SAFETY: the caller's promise.
+    let f = unsafe {
+        crate::shift::Fields { engaged: b.engaged, wanted: b.wanted, timer: rd(gb, SHIFT_TIMER), clutch: rd(gb, DRIVE_SHARE), clutch_to: rd(gb, CLUTCH_TO) }
+    };
+    let Ok(mut q) = QUICK.lock() else { return };
+    let (write, done) = q.step(on, gb, now, f, held, pressed);
+    drop(q);
+    // SAFETY: as above.
+    unsafe {
+        if let Some(t) = write.timer {
+            wr(gb, SHIFT_TIMER, t);
+        }
+        if let Some(c) = write.clutch {
+            wr(gb, DRIVE_SHARE, c);
+        }
+    }
+    if let Some(d) = done {
+        let how = match (on, d.strange, d.skipped) {
+            (false, ..) => "the game's own timing".to_string(),
+            (true, true, _) => "quick shifts left it alone: the game's shift timer does not look as expected".into(),
+            (true, false, 0) => "quick shifts found no wait to skip".into(),
+            (true, false, n) => format!("quick shifts, the wait skipped {n} times"),
+        };
+        let clutch = d.opened.map_or("open only as it went in".into(), |t| format!("open after {t} ms"));
+        log::line(format!("gearbox: the gear was in after {} ms ({how}; the game's clutch {clutch}, its timer after it {:.2})", d.ms, d.timer));
+    }
 }
 
 /// # Safety
@@ -955,20 +1044,32 @@ unsafe extern "C" fn update_returned(_rax: u64, slot: *mut u64) {
 /// The gearbox the player's car is locked to (0 = none), the vehicle it belongs to, its fingerprint, and the
 /// candidate waiting to be locked with when it was first seen (ms).
 static LOCK_GB: AtomicU64 = AtomicU64::new(0);
-/// The player's gearbox from the car map (0 = not known: the finder decides), and when its update last ran (ms).
+/// The player's gearbox from the car map (0 = not known: the finder decides), for how long the game has updated only others
+/// (ms), and when it last updated any.
 static MAPPED: AtomicU64 = AtomicU64::new(0);
-static MAPPED_SEEN: AtomicU64 = AtomicU64::new(0);
+static MAPPED_QUIET: AtomicU64 = AtomicU64::new(0);
+static ANY_SEEN: AtomicU64 = AtomicU64::new(0);
+
+/// The game updates gearbox `gb`. Only time in which it updates others counts against the car map's: in a pause it updates none.
+fn note_update(gb: u64, now: u64) {
+    let gap = now.saturating_sub(ANY_SEEN.swap(now, Relaxed));
+    MAPPED_QUIET.store(quiet_after(MAPPED_QUIET.load(Relaxed), gap, gb == MAPPED.load(Relaxed)), Relaxed);
+}
+
+fn quiet_after(quiet: u64, gap: u64, is_mapped: bool) -> u64 {
+    if is_mapped { 0 } else { quiet + gap.min(100) }
+}
 
 /// From the car map: the player's car's gearbox (0 when not driving or not known).
 pub fn set_mapped(gb: u64) {
     if MAPPED.swap(gb, Relaxed) != gb {
-        MAPPED_SEEN.store(ms(), Relaxed);
+        MAPPED_QUIET.store(0, Relaxed);
     }
 }
 
-/// How long ago the car map's gearbox was last updated by the game (ms), to tell whether it is the one that runs.
+/// How long the game has updated other gearboxes and not the car map's (ms), to tell whether it is the one that runs.
 pub fn mapped_quiet_ms() -> u64 {
-    ms().saturating_sub(MAPPED_SEEN.load(Relaxed))
+    MAPPED_QUIET.load(Relaxed)
 }
 static LOCK_VEH: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 static LOCK_PRINT: AtomicU64 = AtomicU64::new(0);
@@ -1184,6 +1285,64 @@ static H_COMMAND: AtomicU32 = AtomicU32::new(0);
 const H_NEUTRAL: i32 = 0;
 /// The shifter is in a gear this car does not have (7th in a 6-speed, R without one): neutral.
 static H_BEYOND: AtomicBool = AtomicBool::new(false);
+
+/// Quick shifts and rev-matched shifts, as set in the menu.
+static QUICK_SHIFTS: AtomicBool = AtomicBool::new(false);
+static REV_MATCH: AtomicBool = AtomicBool::new(false);
+static AUTO_BLIP: AtomicBool = AtomicBool::new(false);
+static BLIP: LazyLock<Mutex<crate::shift::Blip>> = LazyLock::new(Mutex::default);
+static QUICK: LazyLock<Mutex<crate::shift::Quick>> = LazyLock::new(Mutex::default);
+static FINAL: LazyLock<Mutex<crate::shift::Final>> = LazyLock::new(Mutex::default);
+/// The rpm each forward gear needs at this road speed (f32 bits, by gear 1..=7, 0 not known), the top rpm, and when (ms).
+static NEED: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
+static NEED_TOP: AtomicU32 = AtomicU32::new(0);
+static NEED_AT: AtomicU64 = AtomicU64::new(0);
+
+pub fn set_quick_shifts(on: bool) {
+    if QUICK_SHIFTS.swap(on, Relaxed) != on {
+        log::line(format!("gearbox: quick shifts {}", if on { "on" } else { "off" }));
+    }
+}
+
+pub fn set_rev_match(on: bool) {
+    if REV_MATCH.swap(on, Relaxed) != on {
+        log::line(format!("gearbox: rev-matched shifts {}", if on { "on" } else { "off" }));
+    }
+}
+
+/// When the blip last wanted gas (ms), 0 while it wants none.
+static BLIP_GAS_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the engine is to get the blip's gas now. It goes in where the pedal's does ([`super::tick`]): gas put in at the
+/// gearbox's own update did not reach the engine (0.70.0). Falls away by itself when the gearbox is no longer updated.
+pub fn blip_gas() -> bool {
+    let at = BLIP_GAS_AT.load(Relaxed);
+    at != 0 && ms().saturating_sub(at) <= 60 && MANUAL.load(Relaxed) && driving()
+}
+
+pub fn set_auto_blip(on: bool) {
+    if AUTO_BLIP.swap(on, Relaxed) != on {
+        log::line(format!("gearbox: blip on downshifts {}", if on { "on" } else { "off" }));
+    }
+}
+
+/// The engine's rpm now, what a gear needs, and the top.
+#[derive(Clone, Copy, Debug)]
+pub struct RevsFor {
+    pub now: f32,
+    pub need: f32,
+    pub top: f32,
+}
+
+/// For an H-shifter gear (1..) without the clutch; `None` with rev-matched shifts off or nothing fresh known.
+pub fn revs_for(gear: i8) -> Option<RevsFor> {
+    let at = NEED_AT.load(Relaxed);
+    if !REV_MATCH.load(Relaxed) || at == 0 || ms().saturating_sub(at) > 200 {
+        return None;
+    }
+    let need = f32::from_bits(NEED.get(usize::try_from(gear).ok()?)?.load(Relaxed));
+    (need > 0.0).then(|| RevsFor { now: SHOWN_RPM.load(Relaxed) as f32, need, top: f32::from_bits(NEED_TOP.load(Relaxed)) })
+}
 
 pub fn set_h_mode(mode: u32) {
     if H_MODE.swap(mode, Relaxed) != mode {
@@ -1482,6 +1641,48 @@ mod tests {
     fn gearbox() -> Box_ {
         // Reverse at 0, first at 1, six forward gears (0..=6).
         Box_ { engaged: 2, wanted: 2, gears: 7, highest: 6, lowest: 0, reverse: 0, first: 1 }
+    }
+
+    /// WingVIn, 2026-12-30: paused at 161 s, at 164 s the right gearbox was given up for the rest of the drive.
+    #[test]
+    fn a_pause_does_not_make_the_mod_give_up_your_gearbox() {
+        // driving: yours and a neighbour's in turn
+        let mut quiet = 0;
+        for _ in 0..100 {
+            quiet = quiet_after(quiet_after(quiet, 8, false), 8, true);
+        }
+        assert_eq!(quiet, 0);
+        // ten seconds of pause, then the neighbour's comes first
+        assert!(quiet_after(quiet, 10_000, false) <= 100);
+        // really the wrong one: only others are updated
+        assert!((0..400).fold(0, |q, _| quiet_after(q, 8, false)) > 3000);
+    }
+
+    #[test]
+    fn a_quick_shift_writes_the_timer_and_the_games_clutch_and_nothing_else() {
+        let mut mem = [0u64; 32];
+        let gb = mem.as_mut_ptr() as u64;
+        let still = gearbox();
+        let shifting = Box_ { wanted: 3, ..still };
+        unsafe {
+            wr(gb, DRIVE_SHARE, 0.5f32);
+            wr(gb, SHIFT_TIMER, 0.02f32);
+        }
+        let before = mem;
+        unsafe { quicken(gb, &still, 2, 1, false) };
+        assert_eq!(mem, before, "no shift, no write");
+        unsafe { quicken(gb, &shifting, 3, 2, false) };
+        assert_eq!(mem, before, "off: only looked at");
+        QUICK_SHIFTS.store(true, Relaxed);
+        unsafe { quicken(gb, &shifting, 3, 3, false) };
+        QUICK_SHIFTS.store(false, Relaxed);
+        unsafe {
+            assert_eq!(rd::<f32>(gb, SHIFT_TIMER), crate::shift::WAITED);
+            assert_eq!(rd::<f32>(gb, DRIVE_SHARE), 0.0);
+            wr(gb, SHIFT_TIMER, 0.02f32);
+            wr(gb, DRIVE_SHARE, 0.5f32);
+        }
+        assert_eq!(mem, before);
     }
 
     #[test]

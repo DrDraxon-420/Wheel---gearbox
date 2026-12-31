@@ -64,6 +64,8 @@ pub enum Action {
     WheelOnOff,
     /// Closes the wheel's force and opens it again.
     RestartForce,
+    /// 20 seconds of the force into a file.
+    RecordForce,
 }
 
 /// What the mod's own buttons stand at.
@@ -209,7 +211,9 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
             "Force details",
             vec![
                 header("Smoothness"),
+                switch!("Fill in the force", "The game gives a new force 25 to 60 times a second. On: the wheel glides from one to the next. Off: it jumps, which can feel notchy at a low frame rate. The force comes a few hundredths of a second later.", v3_glide),
                 num!("Force smoothing", "Rounds off the small steps in the force, which some wheels turn into a notchy, gear-like feel. 20 to 40 ms helps; higher feels softer and a little later.", v3_smooth_ms, 0, 60, 5, " ms", "off"),
+                button("Record the force", "Records 20 seconds of the wheel, the game's tyre force and what the wheel was sent, into force-data.csv beside the log. It starts 5 seconds after you press it, so close the menu and drive. The force itself does not change.", Action::RecordForce),
                 header("Damping and Steering friction"),
                 num!("Damping at most", "The most that Damping may push against you, however fast you turn.", v3_viscous_max, 0, 300, 5, "~2 Nm", "off"),
                 num!("Friction starts at", "How fast the wheel has to turn before Steering friction begins.", v3_resist_from, 0, 200, 1, "°/s"),
@@ -228,8 +232,9 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
             vec![
                 header("Feel the road"),
                 num!("Kerbs and bumps", "A knock in the wheel when a front tyre hits a kerb or a bump, to the side that hits. Both at once, as over a speed bump, gives a jolt. 100% is a good start.", ffb_kerbs, 0, 200, 10, "%", "off"),
-                num!("Rough ground", "Uneven rumble on dirt, grass and gravel, quicker the faster you go. Nothing on smooth road. 100% is firm.", ffb_road, 0, 200, 10, "%", "off"),
+                num!("Road and ground", "The ground under the front wheels: small movements on an uneven road, clear bumps on grass and dirt, more on gravel. A flat road stays quiet. 100% is firm.", ffb_road, 0, 200, 10, "%", "off"),
                 num!("Puddles", "The wheel tugs to the side when a front tyre runs into a puddle, then goes light in it. 100% is a good start. To make the ground wet, see Ground wetness on the Weather & smoke page.", ffb_water, 0, 200, 10, "%", "off"),
+                num!("Left/right tug", "The wheel pulls to one side when one front tyre grips or brakes harder than the other, for example with one wheel on the grass. Only a little in a slide. 100% is a good start.", ffb_tug, 0, 200, 10, "%", "off"),
                 header("Feel the car"),
                 num!("Rear slide", "A tug toward the countersteer when the rear steps out, and one back when it grips again.", ffb_rear, 0, 200, 10, "%", "off"),
                 num!("Engine", "A soft beat in the wheel while the engine idles, and a finer one when you give gas at high revs. Almost nothing at a steady speed, nothing in electric cars. 100% is meant to be light.", ffb_engine, 0, 200, 10, "%", "off"),
@@ -288,6 +293,9 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
                     help: "Whether you need the clutch to change gear with an H-shifter. With the clutch pressed, the gear changes when you let the pedal up. Clutch needed: a gear without it leaves you in neutral. The paddles work too, until you move the lever again.",
                     kind: Kind::Choice { get: |s| s.h_shifter.min(2), set: |s, v| s.h_shifter = v, options: &["Off (paddles)", "No clutch needed", "Clutch needed"] },
                 },
+                switch!("Quick shifts", "Cuts out the time the game waits inside every gear change, up to a third of a second in slow cars. For paddles, the H-shifter and a controller, in manual only.", quick_shifts),
+                switch!("Blip on downshifts", "The engine gets a short burst of gas by itself when you shift down, so its revs fit the lower gear. The wheels are let go for that moment. For paddles and a controller, in manual only.", auto_blip),
+                switch!("Rev-matched shifts", "Only with the H-shifter on Clutch needed. A gear also goes in without the clutch when the revs fit it. Going up: lift, pull into neutral, let the revs fall. Going down: give some gas in neutral. Paddles never need this.", rev_match),
                 header("Clutch pedal"),
                 Item {
                     label: "Clutch bite point",
@@ -350,7 +358,7 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
             "Drifting",
             vec![
                 switch!("Drift tyres", "Less grip, so the car slides easily. The grip is back when you switch it off or get out. Also a wheel button (Controls page), or on a controller: left, right, left, right, LB, RB, LB, RB.", drift_tyres),
-                num!("Gradual handbrake", "A handbrake lever brakes by how far you pull it, instead of all or nothing: a little to set the angle, all the way to lock the rear wheels. The number is the force at a full pull, against the car's own. 100% is a good start. Needs Direct inputs.", handbrake_pull, 0, 300, 10, "%", "off"),
+                num!("Gradual handbrake", "A handbrake lever brakes by how far you pull it, instead of all or nothing: a little to set the angle, all the way to lock the rear wheels. The number is the force at a full pull, against the car's own. 100% is a good start. The gauge says REARS LOCKED while they stand still. Needs Direct inputs.", handbrake_pull, 0, 300, 10, "%", "off"),
                 switch!("Drift score", "Points for angle and speed while the rear slides. Changing direction keeps the run going; a spin or a crash loses it. Front, rear and all-wheel drive are scored fairly against each other.", drift_score),
                 header("Tyre heat"),
                 switch!("Tyre heat", "Sliding and wheelspin heat each tyre, rolling cools it. A hot tyre loses grip, and if you keep pushing, the pressure inside builds until it bursts. The gauge shows it. Drift tyres last longest; road, track, muscle, off-road and vintage tyres go sooner. Bulletproof tyres never burst.", tyre_heat),
@@ -413,7 +421,7 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
             "Camera & slow-mo",
             vec![
                 header("Camera"),
-                switch!("Drift camera", "Behind the car, the camera looks where you are really going instead of where the nose points. Moving the mouse takes over until you let it rest.", drift_camera),
+                switch!("Drift camera", "Behind the car, the camera looks where you are really going instead of where the nose points. Move the mouse or the right stick and the view is yours; it eases back after a short rest.", drift_camera),
                 num!("Drift camera angle", "How far the camera turns into the slide. 100% looks straight along your path, lower stays closer to behind the car.", drift_camera_share, 20, 100, 10, "%"),
                 num!("Head movement", "In first person the driver's head turns into corners and slides, and moves with the braking and the gas. 100% is a good start; lower it if it makes you queasy.", moving_first_person, 0, 150, 10, "%", "off"),
                 header("Slow motion"),
@@ -465,10 +473,10 @@ fn pages() -> [(&'static str, Vec<Item>); 15] {
                 guide("Pushes away from the middle", "Wheel & pedals page: switch Reverse force direction."),
                 guide("Too heavy", "Force feedback page: raise Cornering for full force (15 to 18 or 20), or lower Overall strength. Check that Wheelbase maximum torque is right for your wheelbase."),
                 guide("Too light", "Force feedback page: lower Cornering for full force (15 to 12), or raise Overall strength."),
-                guide("Notchy, like turning a gear", "Force details page: raise Force smoothing (20 to 30 or 40 ms). A low frame rate makes the steps bigger."),
+                guide("Notchy, like turning a gear", "Force details page: switch on Fill in the force. Still there: Force smoothing 10 ms, 20 at most; more makes the force late."),
                 guide("Nervous or shaking at speed", "Force details page: raise Force smoothing (20 to 30 or 40 ms) first. Then Force feedback page: a little more Damping (0.005 to 0.007). Only one car: lower Force in this car on the This car page."),
-                guide("Numb, no feeling for the road", "Road & car effects page: raise Kerbs and bumps and Rough ground. Force feedback page: a little less Damping."),
-                guide("Too much buzzing on rough roads", "Road & car effects page: lower Rough ground, then Kerbs and bumps."),
+                guide("Numb, no feeling for the road", "Road & car effects page: raise Road and ground, and Kerbs and bumps. Force feedback page: a little less Damping."),
+                guide("Too much buzzing on rough roads", "Road & car effects page: lower Road and ground, then Kerbs and bumps."),
                 guide("Kerbs and crashes too hard", "Road & car effects page: lower Kerbs and bumps, and Collisions (50 to 25%)."),
                 guide("Too light or too heavy in a slide", "Force feedback page: Weight left in a slide. Lower (70 to 50%) makes countersteering lighter, higher keeps more weight. Weight transfer also makes a slide lighter. With Sim steering on: Caster instead."),
                 guide("No warning before the front slides", "Force feedback page: lower Goes light after (150 to 125%). With Sim steering on: lower Caster."),
@@ -566,6 +574,7 @@ fn applies(label: &str, s: &Settings) -> bool {
         "Bleed-off time" => s.hold_boost,
         "Caster" => s.sim_steering,
         "Auto start" => !s.manual_ignition,
+        "Rev-matched shifts" => s.h_shifter == crate::hshifter::WITH_CLUTCH,
         "Tyre life" | "A burst tyre" => s.tyre_heat,
         "Gauge across" | "Gauge down" => s.gauge_pos == gauge_place::ANYWHERE,
         "Weight transfer" | "Weight left in a slide" | "Goes light after" => !s.sim_steering,
@@ -901,6 +910,7 @@ impl Menu {
                             Action::Gearbox => if self.now.manual { "manual" } else { "automatic" }.to_string(),
                             Action::WheelOnOff => if self.now.wheel_on { "on" } else { "off" }.to_string(),
                             Action::RestartForce => "restart".to_string(),
+                            Action::RecordForce => "record".to_string(),
                             _ => String::new(),
                         }
                     }
@@ -1449,7 +1459,7 @@ mod tests {
     fn what_changes_the_driving_is_off_until_switched_on() {
         let s = Settings::default();
         assert!(!s.slow_motion && s.handbrake_pull == 0);
-        assert!(!s.ffb_safety && !s.cabin_wheel && s.clutch_bite == 0);
+        assert!(!s.ffb_safety && !s.cabin_wheel && s.clutch_bite == 0 && !s.quick_shifts && !s.rev_match && !s.auto_blip);
         assert!(!s.drift_camera && s.moving_first_person == 0);
         assert_eq!((s.v3_nose, s.ffb_kerbs, s.ffb_water), (0, 0, 0));
         assert!(!s.sim_steering && !s.tyre_heat);
@@ -1518,7 +1528,7 @@ mod tests {
     #[test]
     fn every_setting_the_menu_had_is_still_in_it() {
         // 0.50.0's, before the pages were regrouped and renamed: a setting goes out only on purpose
-        const HAD: &str = "added_psi auto_start bleed_secs blinker_cancel cabin_wheel caster10 clutch_bite clutch_threshold cruise_accel cruise_decel dash_colours direct_brake_pad_only direct_inputs drift_camera drift_camera_share drift_score drift_tyres ffb ffb_engine ffb_flat ffb_flip ffb_kerbs ffb_landing ffb_nitrous ffb_rear ffb_road ffb_safety ffb_shift ffb_strength ffb_water foot_pedals_walk foot_wheel_turns gauge_grid gauge_pos gauge_size gauge_style gauge_x gauge_y h_shifter handbrake_pull hands_slide hold_boost insane_reverse limit_offset manual_ignition moving_first_person nitrous_any overlay pad_clutch pad_shift_down pad_shift_up paddles_direct partner_copy partner_speed rain rain_level raw_steering sim_steering slow_motion slow_percent smoke smoke_bright smoke_ground smoke_kind smoke_only soft_lock speed_kmh speed_limit start_manual steer_one_to_one steer_range_bike steer_range_boat steer_range_car steer_ratio theme tyre_burst tyre_heat tyre_secs v3_collision v3_fade_end v3_fade_min v3_full_lat10 v3_nose v3_resist v3_resist_deadband v3_resist_from v3_resist_full v3_scrub v3_scrub_break v3_scrub_full10 v3_scrub_relax v3_scrub_stiff v3_scrub_zero10 v3_smooth_ms v3_viscous v3_viscous_max v3_wheelbase_nm10 wet_road wheel_rotation";
+        const HAD: &str = "added_psi auto_blip auto_start bleed_secs blinker_cancel cabin_wheel caster10 clutch_bite clutch_threshold cruise_accel cruise_decel dash_colours direct_brake_pad_only direct_inputs drift_camera drift_camera_share drift_score drift_tyres ffb ffb_engine ffb_flat ffb_flip ffb_kerbs ffb_landing ffb_nitrous ffb_rear ffb_road ffb_safety ffb_shift ffb_strength ffb_tug ffb_water foot_pedals_walk foot_wheel_turns gauge_grid gauge_pos gauge_size gauge_style gauge_x gauge_y h_shifter handbrake_pull hands_slide hold_boost insane_reverse limit_offset manual_ignition moving_first_person nitrous_any overlay pad_clutch pad_shift_down pad_shift_up paddles_direct partner_copy partner_speed quick_shifts rain rain_level raw_steering rev_match sim_steering slow_motion slow_percent smoke smoke_bright smoke_ground smoke_kind smoke_only soft_lock speed_kmh speed_limit start_manual steer_one_to_one steer_range_bike steer_range_boat steer_range_car steer_ratio theme tyre_burst tyre_heat tyre_secs v3_collision v3_fade_end v3_fade_min v3_full_lat10 v3_glide v3_nose v3_resist v3_resist_deadband v3_resist_from v3_resist_full v3_scrub v3_scrub_break v3_scrub_full10 v3_scrub_relax v3_scrub_stiff v3_scrub_zero10 v3_smooth_ms v3_viscous v3_viscous_max v3_wheelbase_nm10 wet_road wheel_rotation";
         let mut has: Vec<String> = Vec::new();
         for (_, items) in pages() {
             for item in items {
@@ -1587,6 +1597,14 @@ mod tests {
         assert!(s.auto_start && applies("Auto start", &s));
         s.manual_ignition = true;
         assert!(!applies("Auto start", &s));
+    }
+
+    #[test]
+    fn rev_matched_shifts_are_dimmed_unless_the_h_shifter_needs_the_clutch() {
+        let mut s = Settings { h_shifter: crate::hshifter::PADDLES, ..Settings::default() };
+        assert!(!applies("Rev-matched shifts", &s) && applies("Quick shifts", &s));
+        s.h_shifter = crate::hshifter::WITH_CLUTCH;
+        assert!(applies("Rev-matched shifts", &s));
     }
 
     #[test]

@@ -123,6 +123,8 @@ pub struct Fronts {
     /// How fast each moves up, m/s (`None` in the air or not read).
     pub up: [Option<f32>; 2],
     pub water: [Water; 2],
+    /// How rough the ground under each is: 0 on a road, about 1 on grass, more on gravel.
+    pub rough: [f32; 2],
 }
 
 /// The settings, 1 = 100%.
@@ -373,7 +375,7 @@ mod tests {
         Some(Fronts { up: [Some(l), Some(r)], ..Default::default() })
     }
     fn wet(l: Water, r: Water) -> Option<Fronts> {
-        Some(Fronts { up: [Some(0.0); 2], water: [l, r] })
+        Some(Fronts { up: [Some(0.0); 2], water: [l, r], ..Default::default() })
     }
     /// The forces over `secs` of the same input.
     fn run(f: &mut RoadFeel, x: Option<Fronts>, secs: f32, speed: f32, sliding: f32) -> Vec<f32> {
@@ -545,7 +547,7 @@ mod tests {
     fn switched_off_nothing_is_added() {
         let mut f = RoadFeel::default();
         for _ in 0..100 {
-            let x = Some(Fronts { up: [Some(2.0), Some(0.0)], water: [Water::Puddle, Water::Dry] });
+            let x = Some(Fronts { up: [Some(2.0), Some(0.0)], water: [Water::Puddle, Water::Dry], ..Default::default() });
             assert_eq!(f.step(DT, x, 20.0, 0.0, false, Amounts::default()), 0.0);
         }
         assert_eq!(f.step(DT, None, 20.0, 0.0, false, ON), 0.0);

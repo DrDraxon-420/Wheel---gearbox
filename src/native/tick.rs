@@ -235,6 +235,9 @@ unsafe fn tick(now: u64) {
     // SAFETY: the caller's promise.
     unsafe {
         direct(now, veh);
+        if !DIRECT_ACTIVE.load(Relaxed) {
+            blip_alone(veh);
+        }
         motion(now, veh);
         super::smoke::update(veh, now);
     }
@@ -371,6 +374,10 @@ unsafe fn direct(now: u64, veh: [u64; 2]) {
             wanted.brake = Some(c(2));
         }
     }
+    // The blip of a downshift (the wheels are let go meanwhile). Not over a brake that goes in as a negative throttle.
+    if super::gearbox::blip_gas() && wanted.throttle.is_none_or(|t| t >= 0.0) {
+        wanted.throttle = Some(1.0);
+    }
     if super::cabin::blocks_drive() {
         // With the manual ignition off, never let a wheel or cruise request turn into throttle/reverse.
         // Braking stays available through the actual brake control.
@@ -424,6 +431,17 @@ unsafe fn direct(now: u64, veh: [u64; 2]) {
             APPLIED_MS.store(now, Relaxed);
         }
     }
+}
+
+/// The blip with a controller driving: only its gas, for as long as it lasts.
+unsafe fn blip_alone(veh: [u64; 2]) {
+    if !super::gearbox::blip_gas() || super::cabin::blocks_drive() {
+        return;
+    }
+    // SAFETY: as in [`direct`].
+    super::steer::ours(|| unsafe {
+        natives::call(Native::SET_VEHICLE_CONTROL_INPUT_FLOAT, &[veh[0], veh[1], u64::from(INPUT_THROTTLE), u64::from(1.0f32.to_bits()), 0])
+    });
 }
 
 /// The car's motion (speed in its own frame, spin, in the air), for the force feedback and the overlay.

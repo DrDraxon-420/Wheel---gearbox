@@ -6,8 +6,10 @@
 //! bytes, for the same build). Until 0.66.0 the mod sent every call past the loader's own hook with the flag at 0 while
 //! the wheel drove, so a loader that was told to hold the view (F8 on jaxe) could not. Now every call goes on as it came.
 //!
-//! The drift camera (off until it is picked) is the one exception: while the wheel drives and the mouse has not looked
-//! around for 1.5 s, it lets that update run with the flag 0 and then puts in its own heading ([`crate::drive_cam`]).
+//! The drift camera (off until it is picked) puts its own heading in after that ([`crate::drive_cam`]), while the wheel
+//! drives. It lets go as soon as somebody turns the view and eases back after a rest. A mouse does not always go through
+//! the game's look actions (WingVIn adds it to the view itself), so it also goes by the heading: next frame it is where
+//! it was left, unless a hand moved it.
 //! Where the update keeps the heading: jaxe (`mousehook.rs`, which holds the camera still the same way) and WheelFFB
 //! (gorys4121). The height of the view stays the game's.
 
@@ -35,7 +37,7 @@ const SPRING_GOAL: usize = 0x90;
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 /// Where the call went before ours: the game's function, or another mod's hook on it (jaxe has one), which gets every
-/// call the drift camera does not take.
+/// call as it came.
 static CHAIN: AtomicUsize = AtomicUsize::new(0);
 pub static INSTALLED: AtomicBool = AtomicBool::new(false);
 /// The device thread: the wheel drives a car now.
@@ -49,6 +51,8 @@ static DRIFT: Mutex<(Outside, u64)> = Mutex::new((Outside::NEW, 0));
 static USED: AtomicU32 = AtomicU32::new(0);
 static FURTHEST: AtomicU32 = AtomicU32::new(0);
 static STOOD_ASIDE: AtomicU32 = AtomicU32::new(0);
+static BY_HAND: AtomicU32 = AtomicU32::new(0);
+static TOLD_HAND: AtomicBool = AtomicBool::new(false);
 // For the log: calls passed on while the wheel drove, and how many of them came with the game's own flag at "hold".
 static PASSED: AtomicU32 = AtomicU32::new(0);
 static HELD: AtomicU32 = AtomicU32::new(0);
@@ -101,14 +105,14 @@ unsafe fn drift(ac: usize, share: u32, now: u64) {
     };
     let look = drive_cam::look(m, &drive_cam::outside_look(share.min(100) as f32 / 100.0));
     // SAFETY: the caller's promise.
-    unsafe { turn(&mut state, ac, heading(axes[1]), look, now) };
+    unsafe { turn(&mut state, ac, heading(axes[1]), look, !looks_ahead(now), now) };
 }
 
-/// Turns the update's answer toward `look` from the car's heading `car`.
+/// Turns the update's answer toward `look` from the car's heading `car`; `hand`: the game says somebody looks around.
 ///
 /// # Safety
 /// As [`drift`].
-unsafe fn turn(state: &mut (Outside, u64), ac: usize, car: f32, look: f32, now: u64) {
+unsafe fn turn(state: &mut (Outside, u64), ac: usize, car: f32, look: f32, hand: bool, now: u64) {
     // SAFETY: the object's own fields; each pointer is looked at before it is used (jaxe reads and writes the same).
     unsafe {
         let ptr = |off: usize| ((ac + off) as *const usize).read_unaligned();
@@ -132,13 +136,20 @@ unsafe fn turn(state: &mut (Outside, u64), ac: usize, car: f32, look: f32, now: 
             state.0.let_go();
         }
         state.1 = now;
-        let Some(new) = state.0.step(camera, car, look, dt) else {
+        let Some(new) = state.0.step(camera, car, look, dt, hand) else {
             STOOD_ASIDE.fetch_add(1, Relaxed);
             return;
         };
         from.write_unaligned(new);
         for c in cells {
             c.write_unaligned(new);
+        }
+        if state.0.free() {
+            BY_HAND.fetch_add(1, Relaxed);
+            if !TOLD_HAND.swap(true, Relaxed) {
+                super::log::line(format!("drift camera: let go, the view was moved by hand (noticed by {}); it eases back after {} s of rest", if hand { "the game's look controls" } else { "the view itself" }, Outside::REST));
+            }
+            return;
         }
         USED.fetch_add(1, Relaxed);
         FURTHEST.fetch_max((look.abs().to_degrees() * 10.0) as u32, Relaxed);
@@ -149,8 +160,6 @@ unsafe fn turn(state: &mut (Outside, u64), ac: usize, car: f32, look: f32, now: 
 }
 
 unsafe extern "system" fn auto_center(ac: usize, flag: u32) -> u64 {
-    // SAFETY: the stock function the redirected call was going to.
-    let orig: unsafe extern "system" fn(usize, u32) -> u64 = unsafe { std::mem::transmute(BASE.load(Relaxed) + AUTO_CENTER) };
     let now = tick::now_ms();
     {
         let _inside = super::watchdog::Inside::new(super::watchdog::IN_CAMERA);
@@ -159,21 +168,19 @@ unsafe extern "system" fn auto_center(ac: usize, flag: u32) -> u64 {
     }
     let driving = WHEEL_DRIVING.load(Relaxed);
     let share = DRIFT_SHARE.load(Relaxed);
-    if driving && share > 0 && looks_ahead(now) {
-        // SAFETY: the game's own function with its flag cleared (the follow), past any other mod's hook.
-        let r = unsafe { orig(ac, flag & !0xFF) };
-        let _inside = super::watchdog::Inside::new(super::watchdog::IN_CAMERA);
-        // SAFETY: the object the update just ran on.
-        unsafe { drift(ac, share, now) };
-        return r;
-    }
-    if driving {
+    if driving && share == 0 {
         PASSED.fetch_add(1, Relaxed);
         HELD.fetch_add(u32::from(flag & 0xFF != 0), Relaxed);
     }
     // SAFETY: the call as it was before ours (the game's, or the other mod's hook, same convention).
     let chain: unsafe extern "system" fn(usize, u32) -> u64 = unsafe { std::mem::transmute(CHAIN.load(Relaxed)) };
-    unsafe { chain(ac, flag) }
+    let r = unsafe { chain(ac, flag) };
+    if driving && share > 0 {
+        let _inside = super::watchdog::Inside::new(super::watchdog::IN_CAMERA);
+        // SAFETY: the object the update just ran on.
+        unsafe { drift(ac, share, now) };
+    }
+    r
 }
 
 /// The calls passed on since the last report, for the log.
@@ -185,10 +192,10 @@ pub fn report_passed() -> Option<String> {
 /// The drift camera's counts since the last call, for the log.
 pub fn report(secs: f64) -> Option<String> {
     let used = USED.swap(0, Relaxed);
-    let (far, aside) = (FURTHEST.swap(0, Relaxed), STOOD_ASIDE.swap(0, Relaxed));
-    (used + aside > 0).then(|| {
+    let (far, aside, hand) = (FURTHEST.swap(0, Relaxed), STOOD_ASIDE.swap(0, Relaxed), BY_HAND.swap(0, Relaxed));
+    (used + aside + hand > 0).then(|| {
         format!(
-            "drift camera: turned the view {used} times ({:.0} a second), at the furthest {:.0} degrees from the nose; left to the game (look behind) {aside} times",
+            "drift camera: turned the view {used} times ({:.0} a second), at the furthest {:.0} degrees from the nose; left to the game (look behind) {aside} times, to your hand {hand} times",
             f64::from(used) / secs.max(0.001),
             f64::from(far) / 10.0,
         )
@@ -206,7 +213,7 @@ pub unsafe fn prepare(base: usize) -> Result<Prepared, String> {
     if have != AUTO_CENTER_HEAD {
         return Err(format!("the auto-center update is not as expected: {}", hook::culprit(have, base + AUTO_CENTER)));
     }
-    // another mod's hook on the call (jaxe's): it is kept for every call the drift camera does not take
+    // another mod's hook on the call (jaxe's): it is kept for every call
     // SAFETY: the game's code; a call rel32 is checked for first.
     let Some(target) = (unsafe { hook::call_target(base + AUTO_CENTER_CALL) }) else {
         return Err("the auto-center call is not a call".into());
@@ -217,7 +224,7 @@ pub unsafe fn prepare(base: usize) -> Result<Prepared, String> {
             // WingVIn turns the view with the mouse there (its crates/rico/src/turn.rs, the same call).
             if super::wingvin::hosted() { "a page outside any module; WingVIn itself hooks this call, so most likely its own" } else { "a page outside any module; not sure which mod" }.into()
         });
-        super::log::line(format!("car camera: another mod hooks the auto-center call ({who}, at {target:#x}); it keeps it, except while the drift camera turns the view"));
+        super::log::line(format!("car camera: another mod hooks the auto-center call ({who}, at {target:#x}); it gets every call as it came, and the drift camera comes after it"));
     }
     // SAFETY: the call site, checked as a call to `target` just now.
     unsafe { hook::prepare_redirect(base + AUTO_CENTER_CALL, 0xE8, target, &[], auto_center as *const () as usize) }.map_err(|e| e.to_string())
@@ -253,7 +260,7 @@ mod tests {
         }
         fn turn(&mut self, s: &mut (Outside, u64), look: f32, now: u64) {
             // SAFETY: the object above has every field the routine uses.
-            unsafe { turn(s, self.ac.as_mut_ptr() as usize, 0.0, look, now) }
+            unsafe { turn(s, self.ac.as_mut_ptr() as usize, 0.0, look, false, now) }
         }
         fn headings(&self) -> [f32; 5] {
             let v = |b: &[f32; 4]| unsafe { std::ptr::read_volatile(b.as_ptr()) };
@@ -281,6 +288,29 @@ mod tests {
         g.ac[ANSWER_PTR / 8] = 0;
         g.turn(&mut (Outside::NEW, 0), -0.5, 1_000);
         assert_eq!(g.at(SPRING), 1.0, "no answer to write: nothing is");
+    }
+
+    #[test]
+    fn the_drift_camera_leaves_a_view_the_mouse_moved() {
+        let mut g = Game::new(0.0);
+        let mut s = (Outside::NEW, 0);
+        for i in 0..60 {
+            g.turn(&mut s, -0.5, 1_000 + i * 33);
+        }
+        // the loader adds the mouse to the heading; the game's update answers with a view closer to the car
+        g.heading[0] = 0.4;
+        g.answer[0] = 0.3;
+        g.turn(&mut s, -0.5, 3_000);
+        assert_eq!(g.headings(), [0.4; 5], "the view is the hand's");
+        for i in 0..40 {
+            g.answer[0] = 0.3;
+            g.turn(&mut s, -0.5, 3_033 + i * 33);
+        }
+        assert_eq!(g.headings(), [0.4; 5], "and stays there");
+        for i in 0..150 {
+            g.turn(&mut s, -0.5, 4_353 + i * 33);
+        }
+        assert!((g.headings()[0] + 0.5).abs() < 0.01, "then back: {:?}", g.headings());
     }
 
     static LOADER: AtomicU32 = AtomicU32::new(0);

@@ -69,10 +69,13 @@ pub fn look(m: Motion, l: &Look) -> f32 {
 pub struct Outside {
     last: Option<f32>,
     aside: bool,
+    /// What a hand turned the view by lately (rad), and for how long the view has rested since (s); `None`: no hand yet.
+    pull: f32,
+    rested: Option<f32>,
 }
 
 impl Outside {
-    pub const NEW: Outside = Outside { last: None, aside: false };
+    pub const NEW: Outside = Outside { last: None, aside: false, pull: 0.0, rested: None };
     /// How quickly it swings (s), and at most (rad/s).
     const TAU: f32 = 0.28;
     const FASTEST: f32 = 2.8;
@@ -80,6 +83,13 @@ impl Outside {
     /// from the nose.
     const JUMP: f32 = 45.0 * DEG;
     const BEHIND: f32 = 100.0 * DEG;
+    /// A hand is on the view: it is this far from where it was left, small moves of the last moments counted together.
+    /// Without one it is found where it was left, to a hundredth of a degree.
+    const HAND: f32 = 0.4 * DEG;
+    const HAND_TAU: f32 = 0.3;
+    /// The view stays where the hand left it this long (s), and then takes this long to come back at full speed.
+    pub const REST: f32 = 1.5;
+    const RETURN: f32 = 1.5;
 
     /// The mouse or the game has the camera: the next step starts from where it is then.
     pub fn let_go(&mut self) {
@@ -87,8 +97,9 @@ impl Outside {
     }
 
     /// The new heading, from the camera's (`now`), the car's, and the angle to look at from its nose. `None` leaves the
-    /// camera to the game.
-    pub fn step(&mut self, now: f32, car: f32, look: f32, dt: f32) -> Option<f32> {
+    /// camera to the game. `hand`: the game itself says that somebody looks around; a loader that turns the view past
+    /// the game's controls is noticed by the view not being where it was left.
+    pub fn step(&mut self, now: f32, car: f32, look: f32, dt: f32, hand: bool) -> Option<f32> {
         if ![now, car, look, dt].iter().all(|v| v.is_finite()) {
             self.let_go();
             return None;
@@ -101,10 +112,35 @@ impl Outside {
         }
         let from = self.last.unwrap_or(now);
         let dt = dt.clamp(0.0, 0.1);
-        let most = Self::FASTEST * dt;
-        let new = wrap(from + (wrap(car + look - from) * ease(dt, Self::TAU)).clamp(-most, most));
+        let moved = wrap(now - from);
+        self.pull = self.pull * (1.0 - ease(dt, Self::HAND_TAU)) + moved;
+        if hand || self.pull.abs() > Self::HAND {
+            self.pull = 0.0;
+            self.rested = Some(0.0);
+        } else if let Some(r) = self.rested.as_mut() {
+            *r += dt;
+        }
+        if self.free() {
+            // where the hand has it, to the last count
+            self.last = Some(now);
+            return Some(now);
+        }
+        let back = match self.rested {
+            Some(r) if r < Self::REST + Self::RETURN => smooth(Self::REST, Self::REST + Self::RETURN, r),
+            _ => {
+                self.rested = None;
+                1.0
+            }
+        };
+        let most = Self::FASTEST * dt * back;
+        let new = wrap(from + (wrap(car + look - from) * ease(dt, Self::TAU) * back).clamp(-most, most));
         self.last = Some(new);
         Some(new)
+    }
+
+    /// The view is the hand's: moved lately, and not rested long enough.
+    pub fn free(&self) -> bool {
+        self.rested.is_some_and(|r| r < Self::REST)
     }
 }
 
@@ -293,7 +329,7 @@ mod tests {
 
     fn settle(o: &mut Outside, mut h: f32, car: f32, look: f32, dt: f32, secs: f32) -> f32 {
         for _ in 0..(secs / dt) as u32 {
-            h = o.step(h, car, look, dt).unwrap();
+            h = o.step(h, car, look, dt, false).unwrap();
         }
         h
     }
@@ -311,12 +347,12 @@ mod tests {
     fn it_goes_the_short_way_round_and_starts_where_the_camera_is() {
         let mut o = Outside::NEW;
         // the car heads just past south one way, the camera just past it the other
-        let first = o.step(175.0 * DEG, -175.0 * DEG, 0.0, 0.03).unwrap();
+        let first = o.step(175.0 * DEG, -175.0 * DEG, 0.0, 0.03, false).unwrap();
         assert!(wrap(first - 175.0 * DEG) > 0.0 && wrap(first - 175.0 * DEG) < 5.0 * DEG, "a small step, across the seam");
         assert!((wrap(settle(&mut o, first, -175.0 * DEG, 0.0, 0.03, 4.0) + 175.0 * DEG)).abs() < 0.5 * DEG);
         // left pointing backwards by the mouse: it comes round, it does not jump
         let mut o = Outside::NEW;
-        let first = o.step(PI - 0.1, 0.0, 0.0, 0.03).unwrap();
+        let first = o.step(PI - 0.1, 0.0, 0.0, 0.03, false).unwrap();
         assert!((first - (PI - 0.1)).abs() < 5.5 * DEG);
         assert!(settle(&mut o, first, 0.0, 0.0, 0.03, 4.0).abs() < 1.0 * DEG);
     }
@@ -325,14 +361,74 @@ mod tests {
     fn looking_behind_is_left_to_the_game() {
         let mut o = Outside::NEW;
         settle(&mut o, 0.0, 0.0, 0.0, 0.03, 0.5);
-        assert_eq!(o.step(PI, 0.0, 0.0, 0.03), None, "the game turned it round");
-        assert_eq!(o.step(PI - 0.1, 0.0, 0.0, 0.03), None, "and holds it there");
-        assert!(o.step(0.05, 0.0, 0.0, 0.03).is_some(), "let go again");
+        assert_eq!(o.step(PI, 0.0, 0.0, 0.03, false), None, "the game turned it round");
+        assert_eq!(o.step(PI - 0.1, 0.0, 0.0, 0.03, false), None, "and holds it there");
+        assert!(o.step(0.05, 0.0, 0.0, 0.03, false).is_some(), "let go again");
+        assert!(!o.free(), "and that was no hand: the drift camera goes on at once");
         // a spin turns the car, not the camera: that is no look behind
         let mut o = Outside::NEW;
         let mut h = settle(&mut o, 0.0, 0.0, 0.0, 0.03, 0.5);
         for i in 0..60 {
-            h = o.step(h, i as f32 * 0.15, 0.0, 0.03).expect("follows through a spin");
+            h = o.step(h, i as f32 * 0.15, 0.0, 0.03, false).expect("follows through a spin");
+        }
+    }
+
+    /// 0.66.1 with a loader that turns the view itself: the drift camera never let the mouse have it.
+    #[test]
+    fn the_mouse_gets_the_view_at_once_and_it_eases_back_after_a_rest() {
+        for (fps, count) in [(30.0f32, 1.0f32), (60.0, 0.1), (120.0, 0.05)] {
+            let dt = 1.0 / fps;
+            let mut o = Outside::NEW;
+            let mut h = settle(&mut o, 0.0, 0.0, -0.3, dt, 3.0);
+            // the car slides on, the hand turns the view a little every frame
+            let mut lost = 0.0;
+            for _ in 0..(2.0 * fps) as u32 {
+                let hand = h + count * DEG;
+                h = o.step(hand, 0.0, -0.3, dt, false).unwrap();
+                lost += (hand - h).abs();
+            }
+            assert!(o.free() && deg(lost) < 1.5, "{fps}: {} degrees of the hand lost", deg(lost));
+            let left = h;
+            for _ in 0..(1.4 * fps) as u32 {
+                h = o.step(h, 0.0, -0.3, dt, false).unwrap();
+            }
+            assert_eq!(h, left, "it stays where the hand left it");
+            // then back: gently, without a jump, and all the way
+            let mut fastest = 0.0f32;
+            for i in 0..(6.0 * fps) as u32 {
+                let new = o.step(h, 0.0, -0.3, dt, false).unwrap();
+                if (i as f32) < 0.3 * fps {
+                    assert!(wrap(new - h).abs() / dt < 10.0 * DEG, "a gentle start");
+                }
+                fastest = fastest.max(wrap(new - h).abs() / dt);
+                h = new;
+            }
+            assert!((h + 0.3).abs() < 0.01 && !o.free() && fastest < 2.9, "{h} {fastest}");
+        }
+    }
+
+    #[test]
+    fn a_hand_on_the_way_back_and_the_games_own_word_let_it_go_again() {
+        let mut o = Outside::NEW;
+        let mut h = settle(&mut o, 0.0, 0.0, 0.0, 0.03, 0.5);
+        assert_eq!(o.step(1.0e-3, 0.0, 0.0, 0.03, true), Some(1.0e-3), "a stick the game knows of");
+        h = o.step(h + 0.6, 0.0, 0.0, 0.03, false).unwrap();
+        for _ in 0..70 {
+            h = o.step(h, 0.0, 0.0, 0.03, false).unwrap();
+        }
+        assert!(!o.free() && h < 0.6, "on its way: {h}");
+        let hand = h + 0.02;
+        assert_eq!(o.step(hand, 0.0, 0.0, 0.03, false), Some(hand));
+        assert!(o.free());
+    }
+
+    #[test]
+    fn a_view_that_only_trembles_is_no_hand() {
+        let mut o = Outside::NEW;
+        let mut h = 0.0;
+        for i in 0..2000 {
+            h = o.step(h + if i % 2 == 0 { 0.05 * DEG } else { -0.05 * DEG }, i as f32 * 0.02, 0.0, 0.03, false).unwrap();
+            assert!(!o.free(), "frame {i}");
         }
     }
 

@@ -815,6 +815,67 @@ pub(crate) mod tests {
         films(&mut |name, seconds, size, around, drive, camera| film(&rig, name, FOUR, size, seconds, size, around, drive, camera));
     }
 
+    /// How much of the smoke is seen, four times a second, after a burnout ends. SMOKE_LEVEL: 1 light, 2 normal, 3 thick.
+    #[test]
+    #[ignore = "needs a graphics card (or a software one)"]
+    fn the_smoke_of_a_burnout_thins_out_until_nothing_is_left() {
+        let level: u32 = std::env::var("SMOKE_LEVEL").map_or(2, |v| v.parse().unwrap());
+        let rig = Rig::new();
+        let (size, dt, stop) = ([320, 180], 1.0 / 16.0, 2.5);
+        let at = [3000.0, -1200.0, 30.6];
+        let drive = |t: f32| crate::smoke_scenes::car(at, 0.0, [0.0; 3], 0.0, if t < stop { 14.0 } else { 0.0 });
+        let view = crate::smoke_scenes::look([3005.0, -1208.0, 33.0], [3000.0, -1200.5, 30.9]);
+        let mut gpu = unsafe { SmokeVk::new(rig.dev.clone(), rig.card) }.expect("the smoke's shaders and textures");
+        let (sky, ground) = scene(&view, &drive(0.0), size);
+        let depth_format = vk::Format::D32_SFLOAT_S8_UINT;
+        let given = Given { color: rig.image(FOUR, size, false), color_format: FOUR, size, depth: rig.image(depth_format, size, true), depth_format };
+        let texels = u64::from(size[0] * size[1]);
+        let (pixels, depths, back) = (host(&rig, texels * 8), host(&rig, texels * 4), host(&rig, texels * 8));
+        let general = vk::ImageLayout::GENERAL;
+        let mut state = Smoke::default();
+        let mut seen: Vec<(f32, f32)> = Vec::new();
+        unsafe {
+            let raw = packed(&sky, FOUR);
+            std::ptr::copy_nonoverlapping(raw.as_ptr(), pixels.1, raw.len());
+            std::ptr::copy_nonoverlapping(ground.as_ptr().cast::<u8>(), depths.1, ground.len() * 4);
+            rig.dev.cmd_copy_buffer_to_image(rig.cmd, depths.0, given.depth, general, &part(size, vk::ImageAspectFlags::DEPTH));
+            for i in 0.. {
+                let t = i as f32 * dt;
+                rig.whole();
+                rig.dev.cmd_copy_buffer_to_image(rig.cmd, pixels.0, given.color, general, &part(size, vk::ImageAspectFlags::COLOR));
+                rig.whole();
+                let frame = state.frame(Some(drive(t)), &view, dt, level, 1.0, size, &Around::default());
+                if let Some(f) = &frame {
+                    gpu.record(rig.cmd, &given, f).unwrap();
+                }
+                rig.dev.cmd_copy_image_to_buffer(rig.cmd, given.color, general, back.0, &part(size, vk::ImageAspectFlags::COLOR));
+                rig.whole();
+                rig.go();
+                if t >= stop && i % 4 == 0 {
+                    let with = halves(std::slice::from_raw_parts(back.1, texels as usize * 8));
+                    seen.push((t - stop, with.iter().zip(&sky).map(|(a, b)| (a - b).abs()).sum::<f32>() / sky.len() as f32));
+                    if let Some(dir) = std::env::var_os("SMOKE_PICTURES") {
+                        let mut ppm = format!("P6 {} {} 255\n", size[0], size[1]).into_bytes();
+                        ppm.extend(with.chunks(4).flat_map(|c| [c[0], c[1], c[2]]).map(|v| ((v / (1.0 + v * 0.35)).clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8));
+                        std::fs::write(std::path::Path::new(&dir).join(format!("fade-{level}-{:05.2}.ppm", t - stop)), ppm).unwrap();
+                    }
+                }
+                if t > stop && frame.is_none() || t > stop + 20.0 {
+                    break;
+                }
+            }
+        }
+        let full = seen[0].1;
+        let share: Vec<(f32, f32)> = seen.iter().map(|s| (s.0, s.1 / full)).collect();
+        println!("level {level}, seconds after the burnout and share still seen: {}", share.iter().map(|s| format!("{:.2}:{:.3}", s.0, s.1)).collect::<Vec<_>>().join(" "));
+        let wrong = SAID.lock().unwrap().clone();
+        assert!(wrong.is_empty(), "Vulkan's checker: {:#?}", wrong.first());
+        let first = |below: f32| share.iter().find(|s| s.1 < below).map_or(99.0, |s| s.0);
+        let gone = crate::smoke::gone_after(level);
+        assert!((0.6 * gone..1.5 * gone + 0.5).contains(&first(0.05)), "nearly gone after {} s, wanted about {gone}", first(0.05));
+        assert!(share.windows(2).all(|w| w[0].1 - w[1].1 < 0.45), "it goes bit by bit");
+    }
+
     /// WingVIn may keep the picture in 32 bits a pixel, and draw only a part of it: the smoke has to look the same.
     #[test]
     #[ignore = "needs a graphics card (or a software one)"]

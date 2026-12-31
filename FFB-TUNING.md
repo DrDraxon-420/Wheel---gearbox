@@ -60,7 +60,7 @@ then the road stuff, Road & car effects page:
 | --- | --- | --- |
 | Kerbs and bumps | 100% | off |
 | Puddles | 100% | off |
-| Rough ground | 100% | 50% |
+| Road and ground | 100% | 50% |
 | Collisions | 50% | 50% |
 | Gear shifts | 70% | 50% |
 | Landings | 50% | off |

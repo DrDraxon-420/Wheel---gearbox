@@ -26,6 +26,7 @@
   research from his Manual Transmission mod for GTA V, based on his published notes, his settings' descriptions and
   defaults, and telemetry from his mod. None of his code is used; the model's design is his work. If you drive GTA V
   with a wheel, use his mod.
+- **ikt**, once more: the idea of a gear going in without the clutch at matched revs, from his Manual Transmission, by way of wheel-bridge. None of his code is used.
 - **kipavy** (gta6-wheel, GPL-3.0): where the game turns the steering into front wheel angles, where it turns the steering wheel
   inside the car, how to tell that the game drives the car itself, and where a wheel says it is in a puddle or in water. Their findings; our own code.
 - **VISE** (MIT licence), **gta6-vr** (vilaherba-design, GPL-3.0) and **VIper** (GPL-3.0-or-later): how the game poses a person and how
@@ -37,7 +38,9 @@
   person: **jaxe** and WheelFFB. Our own code.
 - **maruyamajin** (wheel-bridge, GPL-3.0-or-later): where the game keeps a car's turbo pressure, torque and extra power, how to tell
   a turbo from them, and the ideas of a thump on landing and a kick from the nitrous; how fast front wheels move up on a road and at a
-  kerb, from their recorded drives. Their findings; our own code.
+  kerb, from their recorded drives; the left/right tug, where to
+  look for a tyre's lengthwise force, and a force that goes on between the game's readings; the steps of the game's
+  gear change, its times and its timer (quick shifts), and a gear without the clutch when the revs fit. Their findings; our own code.
 - **MirachWhale**: the H-shifter setup (teach each gear, no gear = neutral, a shift mode button), from how their own
   mod does it, and testing on a Logitech RS50.
 - **DriveLab** (MIT licence, codefloe.com/eswrg1243124srg/DriveLab): the speed limiter and cruise control (0.6.3's

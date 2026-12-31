@@ -61,11 +61,15 @@ pub fn front_tyres() -> Option<crate::ffb::Tyres> {
             let (l, r) = (f32::from_bits(FRONT_FY[0].load(Relaxed)), f32::from_bits(FRONT_FY[1].load(Relaxed)));
             (l.is_finite() && r.is_finite()).then_some([l, r])
         },
+        front_fx: {
+            let f: [f32; 2] = std::array::from_fn(|i| f32::from_bits(FRONT_FX[i].load(Relaxed)));
+            f.iter().all(|v| v.is_finite()).then_some(f)
+        },
         rough: Some(f32::from_bits(FRONT_ROUGH.load(Relaxed))).filter(|v| v.is_finite()),
         fronts: {
-            let [ul, ur, wl, wr] = std::array::from_fn(|i| f32::from_bits(FRONT_ROAD[i].load(Relaxed)));
+            let [ul, ur, wl, wr, rl, rr] = std::array::from_fn(|i| f32::from_bits(FRONT_ROAD[i].load(Relaxed)));
             let up = [ul, ur].map(|v| Some(v).filter(|v| v.is_finite()));
-            (wl.is_finite() && wr.is_finite()).then(|| crate::road_feel::Fronts { up, water: [wl, wr].map(Water::unpack) })
+            (wl.is_finite() && wr.is_finite()).then(|| crate::road_feel::Fronts { up, water: [wl, wr].map(Water::unpack), rough: [rl, rr] })
         },
     })
 }
@@ -97,6 +101,15 @@ pub fn smoke_tyres() -> [crate::smoke::Tyre; 4] {
     })
 }
 
+/// The handbrake lever as the hand has it (0..1, f32 bits), from the device thread; and the light for wheels that stand
+/// still under the handbrake (`locked::Light`).
+pub static LEVER: AtomicU32 = AtomicU32::new(0);
+static LOCKED: AtomicU32 = AtomicU32::new(0);
+
+pub fn locked() -> crate::locked::Light {
+    crate::locked::Light::from_u32(LOCKED.load(Relaxed))
+}
+
 /// Where a wheel stands among front left, front right, rear left, rear right: a bike's two are the left ones.
 fn corner(i: usize, count: usize) -> usize {
     if count == 2 { i * 2 } else { i }
@@ -104,6 +117,51 @@ fn corner(i: usize, count: usize) -> usize {
 
 /// The front tyres' sideways forces (left, right), newtons, right-positive; NaN when not read.
 static FRONT_FY: [AtomicU32; 2] = [AtomicU32::new(0x7fc0_0000), AtomicU32::new(0x7fc0_0000)];
+/// Their lengthwise forces, forward-positive; NaN when not read, and until [`TugCheck`] has seen that they are that.
+static FRONT_FX: [AtomicU32; 2] = [const { AtomicU32::new(0x7fc0_0000) }; 2];
+
+/// Is the number beside the sideways force the lengthwise one? Held against the car once each start of the game; the place
+/// is the same in every car.
+#[derive(Default)]
+struct TugCheck {
+    check: crate::tug::Check,
+    sign: Option<f32>,
+    said: u32,
+}
+
+impl TugCheck {
+    fn step(&mut self, w: &[WheelObj]) {
+        if self.sign.is_none() && self.said < 3 {
+            self.look(w);
+        }
+        for (i, cell) in FRONT_FX.iter().enumerate() {
+            cell.store(self.sign.and_then(|s| w.get(i).map(|x| s * lengthwise(x))).filter(|_| w.len() >= 4).unwrap_or(f32::NAN).to_bits(), Relaxed);
+        }
+    }
+
+    fn look(&mut self, w: &[WheelObj]) {
+        let (Some((t, _)), Some(mass)) = (tick::telemetry(), current_mass()) else { return };
+        // the fronts nearly straight: whether theirs counts along the wheel or along the car is not known
+        let plain = w.len() == 4 && w.iter().all(|x| x.contact > 0) && w[..2].iter().all(|x| x.steer.abs() < 0.15);
+        let sums = plain.then(|| std::array::from_fn(|p| w.iter().map(|x| x.beside[p]).sum::<f32>() / mass));
+        let Some(found) = self.check.add(now_ms() as f32 / 1000.0, [t.speed_fwd, t.speed_side, t.yaw_rate], sums) else { return };
+        self.sign = found.sign;
+        self.said += 1;
+        log::line(found.tell());
+    }
+}
+
+/// A tyre's lengthwise force: none in the air, and more than three times its load is not one.
+fn lengthwise(x: &WheelObj) -> f32 {
+    let f = x.beside[0];
+    if x.contact == 0 {
+        0.0
+    } else if x.load.is_finite() && f.abs() > 3.0 * x.load.max(500.0) {
+        f32::NAN
+    } else {
+        f
+    }
+}
 /// The front tyres' loads (left, right) and all four's together, newtons, when they check out; NaN otherwise.
 static FRONT_LOADS: [AtomicU32; 3] = [AtomicU32::new(0x7fc0_0000), AtomicU32::new(0x7fc0_0000), AtomicU32::new(0x7fc0_0000)];
 
@@ -131,8 +189,8 @@ static REAR_SLIP: AtomicU32 = AtomicU32::new(0);
 static FRONT_ROUGH: AtomicU32 = AtomicU32::new(0x7fc0_0000);
 
 /// How fast the fronts move up (left, right, m/s; NaN when not known) and the water they are in (`Water::pack`; NaN: not
-/// read).
-static FRONT_ROAD: [AtomicU32; 4] = [const { AtomicU32::new(0x7fc0_0000) }; 4];
+/// read), and how rough the ground under each is (0 in the air or not read).
+static FRONT_ROAD: [AtomicU32; 6] = [const { AtomicU32::new(0x7fc0_0000) }; 6];
 
 /// Roughness 0..1 from the ground's bump size: 0.2 (the roughest seen, 0.24.1's log) is 1.
 pub fn roughness(bumps: f32) -> f32 {
@@ -628,6 +686,9 @@ pub struct WheelObj {
     /// off it).
     pub rough: bool,
     pub ground_bumps: f32,
+    /// The numbers beside the sideways force (`tug::PLACES`), newtons; NaN when unreadable. The first should be the lengthwise
+    /// force, by wheel-bridge's notes; [`TugCheck`] says whether it is.
+    pub beside: [f32; 3],
     /// What the tyre stands in, by the game's own name for it (+0x139c, a hash; "Puddle" is a rain puddle), and the depth of
     /// open water there (+0x13d8, metres). Both found by kipavy (gta6-wheel), who saw the name in rain puddles and the depth
     /// in the sea. Read for the two fronts only; 0 when dry or not read.
@@ -657,6 +718,7 @@ fn decode_wheel(b: &[u8]) -> Result<WheelObj, String> {
         compress: some(0x2C4, &|c| (-0.05..=1.5).contains(&c)),
         load: some(0xBBC, &|n| (0.0..=200_000.0).contains(&n)),
         fy: some(0xB40, &|v| v.abs() < 200_000.0),
+        beside: crate::tug::PLACES.map(|at| some(at, &|v| v.abs() < 200_000.0)),
         rough: ground && flag == 1,
         ground_bumps: if ground { bumps } else { f32::NAN },
         // (past the end of a rear wheel's bytes: 0, dry)
@@ -949,6 +1011,15 @@ pub struct Probe {
     grip: GripMeter,
     /// How fast the fronts move on their suspension.
     travel: [Travel; 2],
+    tug: TugCheck,
+    /// What the handbrake stops.
+    hand: crate::locked::Watch,
+    /// The four tyres over readings that fell into the game's own work on them, readings that gave nothing at all in a row,
+    /// and the count for the log.
+    keep: [crate::holes::Keeper; 4],
+    unread: u8,
+    holes: crate::holes::Tally,
+    holes_said: Option<Instant>,
     /// When the gearbox and the engine (for the turbo) were last looked up, and whether a missing engine has been logged for
     /// this car.
     parts_at: Option<Instant>,
@@ -979,7 +1050,8 @@ impl Probe {
             self.lock_meter = LockMeter::default();
         }
         if ent != self.car {
-            *self = Probe { car: ent, ..Default::default() };
+            let tug = TugCheck { check: Default::default(), ..std::mem::take(&mut self.tug) };
+            *self = Probe { car: ent, tug, ..Default::default() };
             ENTERED.fetch_add(1, Relaxed);
             MASS.store(super::handling::mass_of(ent).unwrap_or(0.0).to_bits(), Relaxed);
             match super::handling::drive_of(ent).map(|m| (m, super::handling::read_drive(m))) {
@@ -1058,13 +1130,20 @@ impl Probe {
             }
             self.gearbox(gearbox, speed);
         }
-        // every 8 ms: the force feedback takes the front tyres from here, so a reading is at most
+        // every beat (8 ms): the force feedback takes the front tyres from here, so a reading is at most
         // about a frame old
-        if self.last_read.is_some_and(|t| t.elapsed() < Duration::from_millis(8)) {
+        if self.last_read.is_some_and(|t| t.elapsed() < crate::beat::AT_MOST) {
             return;
         }
-        self.last_read = Some(Instant::now());
-        match wheels(ent) {
+        let dt = self.last_read.replace(Instant::now()).map_or(0.0, |t| t.elapsed().as_secs_f32()).min(0.1);
+        let mut read = wheels(ent);
+        // (the suspension has its own way with a torn reading: `road_feel::Travel`)
+        let on_ground: [bool; 4] = std::array::from_fn(|i| read.as_ref().is_ok_and(|w| w.get(i).is_some_and(|x| x.contact > 0)));
+        if let Ok(w) = read.as_mut() {
+            self.bridge(dt, w, speed);
+        }
+        self.handbrake(dt, read.as_deref().unwrap_or_default());
+        match read {
             Ok(w) => {
                 // against the steering the game applied, never merely what was sent; none read: no reading
                 let applied = tick::applied_steering();
@@ -1103,10 +1182,11 @@ impl Probe {
                 // how fast each front moves up on its suspension; a wheel off the ground gives none
                 let t_now = now_ms() as f32 / 1000.0;
                 let up: [Option<f32>; 2] = std::array::from_fn(|i| {
-                    let depth = w.get(i).filter(|x| w.len() >= 4 && x.contact > 0).map(|x| x.compress);
+                    let depth = w.get(i).filter(|_| w.len() >= 4 && on_ground[i]).map(|x| x.compress);
                     self.travel[i].step(t_now, depth)
                 });
                 store_road(&w, up);
+                self.tug.step(&w);
                 for (cell, v) in FRONT_LOADS.iter().zip(front_loads(&w, current_mass()).unwrap_or([f32::NAN; 3])) {
                     cell.store(v.to_bits(), Relaxed);
                 }
@@ -1150,8 +1230,56 @@ impl Probe {
                     FRONT[2].store(now_ms().max(1), Relaxed);
                 }
             }
-            Err(_) => clear_feel(),
+            // one that fails between two good ones is no reason to let the wheel go
+            Err(_) => {
+                self.unread = self.unread.saturating_add(1);
+                if self.unread > 2 {
+                    clear_feel();
+                }
+            }
         }
+    }
+
+    /// Keeps each tyre's last whole reading over a hole; the count goes to the log every 30 s of driving.
+    fn bridge(&mut self, dt: f32, w: &mut [WheelObj], speed: f32) {
+        self.unread = 0;
+        let was: [_; 4] = std::array::from_fn(|i| {
+            let Some(x) = w.get_mut(i) else { return crate::holes::Was::Whole };
+            let mut r = crate::holes::Reading { contact: x.contact, load: x.load, fy: x.fy, beside: x.beside, side_slip: x.side_slip, fwd_slip: x.fwd_slip };
+            let was = self.keep[i].step(dt, &mut r);
+            (x.contact, x.load, x.fy, x.beside, x.side_slip, x.fwd_slip) = (r.contact, r.load, r.fy, r.beside, r.side_slip, r.fwd_slip);
+            was
+        });
+        if speed.abs() < 1.0 {
+            return;
+        }
+        self.holes.add([was[0], was[1]], w.iter().take(2).map(|x| x.fy).sum());
+        if self.holes_said.get_or_insert_with(Instant::now).elapsed().as_secs() >= 30 {
+            log::line(std::mem::take(&mut self.holes).tell());
+            self.holes_said = None;
+        }
+    }
+
+    /// The four wheels while the handbrake is on: the light, and after every pull its lines in the log. Only looks.
+    fn handbrake(&mut self, dt: f32, w: &[WheelObj]) {
+        let of = |a: &AtomicU32| f32::from_bits(a.load(Relaxed));
+        let direct = tick::DIRECT_ACTIVE.load(Relaxed);
+        let i = crate::locked::Inputs {
+            lever: if direct { of(&LEVER) } else { 0.0 },
+            on: super::carfx::STATE.load(Relaxed) & super::carfx::state::HANDBRAKE != 0,
+            pedals: direct.then(|| [of(&tick::CTRL[1]), of(&tick::CTRL[2])]),
+            clutch: super::gearbox::reading().clutch,
+        };
+        // the game stands still: the wheels' numbers are old ones
+        if (i.on || i.lever > 0.0) && paused() {
+            return;
+        }
+        let four = (w.len() >= 4).then(|| {
+            std::array::from_fn(|k| crate::locked::Wheel { road: w[k].fwd_speed, side: w[k].side_speed, roll: w[k].spin * w[k].radius, on_ground: w[k].contact > 0 })
+        });
+        let (light, lines) = self.hand.step(dt, &i, four.as_ref(), of(&tick::TELEM[0]).hypot(of(&tick::TELEM[1])));
+        LOCKED.store(light as u32, Relaxed);
+        lines.into_iter().for_each(log::line);
     }
 
     /// The player's gearbox from the car map; if the game never updates it, the old finder takes over.
@@ -1193,13 +1321,16 @@ fn store_road(w: &[WheelObj], up: [Option<f32>; 2]) {
         let water = Water::read(w[i].stands_in, w[i].water_m, w[i].contact > 0);
         FRONT_ROAD[i].store(up[i].unwrap_or(f32::NAN).to_bits(), Relaxed);
         FRONT_ROAD[2 + i].store(water.pack().to_bits(), Relaxed);
+        let rough = if w[i].contact > 0 && w[i].ground_bumps.is_finite() { roughness(w[i].ground_bumps) } else { 0.0 };
+        FRONT_ROAD[4 + i].store(rough.to_bits(), Relaxed);
     }
 }
 
 fn clear_feel() {
     FRONT_LOCK.store(0, Relaxed);
+    LOCKED.store(0, Relaxed);
     REAR_SLIP.store(0, Relaxed);
-    for a in FRONT_LOADS.iter().chain(&FRONT_FY).chain([&FRONT_ROUGH]).chain(&FRONT_ROAD) {
+    for a in FRONT_LOADS.iter().chain(&FRONT_FY).chain(&FRONT_FX).chain([&FRONT_ROUGH]).chain(&FRONT_ROAD) {
         a.store(f32::NAN.to_bits(), Relaxed);
     }
 }
@@ -1399,6 +1530,13 @@ mod tests {
     }
 
     #[test]
+    fn a_tyre_in_the_air_or_torn_gives_no_tug() {
+        let w = |fx, contact| WheelObj { beside: [fx, 0.0, 0.0], contact, load: 3500.0, ..Default::default() };
+        assert_eq!((lengthwise(&w(-3000.0, 1)), lengthwise(&w(-3000.0, 0))), (-3000.0, 0.0));
+        assert!(lengthwise(&w(20_000.0, 1)).is_nan());
+    }
+
+    #[test]
     fn a_wheel_object_decodes_and_is_bounded() {
         let object = |len: usize, put: &[(usize, f32)]| {
             let mut b = vec![0u8; len];
@@ -1410,11 +1548,11 @@ mod tests {
             }
             b
         };
-        let front = object(FRONT_WHEEL_BYTES, &[(0x2C4, 0.12), (0xBBC, 3800.0), (0xB40, -2500.0), (0x12BC, 0.4), (0x13D8, 0.3)]);
+        let front = object(FRONT_WHEEL_BYTES, &[(0x2C4, 0.12), (0xBBC, 3800.0), (0xB40, -2500.0), (0xB44, 900.0), (0x12BC, 0.4), (0x13D8, 0.3)]);
         let w = decode_wheel(&front).expect("decodes");
         assert_eq!((w.spin, w.side_slip, w.fwd_slip, w.fwd_speed, w.driven, w.contact), (50.0, 0.1, -0.2, 16.0, true, 2));
         assert_eq!((w.compress, w.load, w.fy, w.steer, w.water_m), (0.12, 3800.0, -2500.0, 0.4, 0.3));
-        assert_eq!((w.rough, w.ground_bumps), (true, 0.18));
+        assert_eq!((w.rough, w.ground_bumps, w.beside), (true, 0.18, [900.0, 0.0, 0.0]));
         // a rear wheel is read without the water behind it, and nonsense in one place does not spoil the rest
         let rear = decode_wheel(&object(WHEEL_BYTES, &[(0x2C4, 9.0), (0xBBC, f32::NAN), (0xB40, 1.0e9), (0x12BC, f32::NAN), (0xB00, 55.0)])).expect("decodes");
         assert_eq!((rear.stands_in, rear.water_m, rear.steer, rear.rough), (0, 0.0, 0.0, false));

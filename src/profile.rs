@@ -196,6 +196,12 @@ pub struct Settings {
     pub clutch_threshold: f32,
     /// The gradual clutch: how much of the pedal's travel the bite takes, percent (0 = off: the clutch is a switch).
     pub clutch_bite: u32,
+    /// The game's own wait is cut out of a shift in manual.
+    pub quick_shifts: bool,
+    /// With the H-shifter on "clutch needed": a gear also goes in without it when the revs fit.
+    pub rev_match: bool,
+    /// A paddle downshift blips the throttle by itself.
+    pub auto_blip: bool,
     /// Which pad button the handbrake pedal presses past its threshold.
     pub handbrake_button: PadButton,
     pub handbrake_threshold: f32,
@@ -246,6 +252,7 @@ pub struct Settings {
     pub ffb_flip: bool,
     /// Overall strength, percent.
     pub ffb_strength: u32,
+    /// The road and loose ground under the front wheels (`crate::surface`), percent.
     pub ffb_road: u32,
     /// The IKT model's settings (his defaults, from his telemetry). Torques in hundredths of a newton-metre unless
     /// said; the wheelbase's rated torque in tenths.
@@ -353,6 +360,10 @@ pub struct Settings {
     /// Kerbs and bumps, from how fast each front wheel moves up, and water under the front tyres, percent.
     pub ffb_kerbs: u32,
     pub ffb_water: u32,
+    /// The tug when one front tyre pushes or brakes harder than the other (`crate::tug`), percent (0 = off).
+    pub ffb_tug: u32,
+    /// The steering force goes from one game reading to the next instead of jumping (`crate::surface::Glide`).
+    pub v3_glide: bool,
     /// Anti-lag: the turbo pressure builds faster and bleeds off slowly, over this many seconds from full.
     pub hold_boost: bool,
     pub bleed_secs: u32,
@@ -397,6 +408,9 @@ impl Default for Settings {
             hat_to_dpad: true,
             clutch_threshold: 0.5,
             clutch_bite: 0,
+            quick_shifts: false,
+            rev_match: false,
+            auto_blip: false,
             handbrake_button: PadButton::A,
             handbrake_threshold: 0.5,
             manual_ignition: false,
@@ -471,6 +485,8 @@ impl Default for Settings {
             ffb_engine: 0,
             ffb_kerbs: 0,
             ffb_water: 0,
+            ffb_tug: 0,
+            v3_glide: false,
             hold_boost: false,
             bleed_secs: 6,
             added_psi: 0,

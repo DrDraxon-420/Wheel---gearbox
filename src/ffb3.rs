@@ -74,8 +74,8 @@ pub struct V3Tuning {
     pub smoothing: f32,
     /// The car's mass, kg (the game's).
     pub mass: f32,
-    /// Surface: the rough ground the game reports under the front tyres, as uneven jolts at the rim.
-    pub road: f32,
+    /// Go from one game reading to the next over the time between them, instead of jumping (`surface::Glide`).
+    pub glide: bool,
     /// Weight transfer: how much heavier the rack gets with the nose loaded, and lighter with it lifted. 1 = 100%.
     pub nose: f32,
     /// Sim steering: the caster angle, radians; `None` steers the way ikt's model does (`fade_*` and `nose`).
@@ -108,7 +108,7 @@ impl Default for V3Tuning {
             collision: 1.0,
             smoothing: 0.0,
             mass: 1500.0,
-            road: 0.0,
+            glide: false,
             nose: 0.0,
             caster: None,
         }
@@ -139,7 +139,7 @@ impl V3Tuning {
             scrub_zero_speed: (s.v3_scrub_zero10.max(s.v3_scrub_full10 + 1)).min(200) as f32 / 10.0,
             collision: pct(s.v3_collision.min(200)),
             smoothing: s.v3_smooth_ms.min(100) as f32 / 1000.0,
-            road: pct(s.ffb_road.min(200)),
+            glide: s.v3_glide,
             nose: pct(s.v3_nose.min(200)),
             caster: s.sim_steering.then(|| (s.caster10.min(150) as f32 / 10.0).to_radians()),
             ..V3Tuning::default()
@@ -158,6 +158,8 @@ pub fn wall(beyond: f32, full: f32) -> f32 {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Parts {
     pub rack: f32,
+    /// The rack after Fill in the force and Force smoothing: what counts.
+    pub main: f32,
     pub viscous: f32,
     pub resist: f32,
     pub scrub: f32,
@@ -200,12 +202,12 @@ pub struct ModelV3 {
     knock_sign: f32,
     // weight transfer
     nose: crate::road_feel::Nose,
-    // surface: metres rolled
-    rolled: f32,
+    // the rack, from one game reading to the next
+    glide: crate::surface::Glide,
 }
 
 /// A repeatable random height in -1..1 for bump number `k` of a layer.
-fn bump_height(k: i64, seed: u64) -> f32 {
+pub(crate) fn bump_height(k: i64, seed: u64) -> f32 {
     let mut x = (k as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ seed;
     x ^= x >> 31;
     x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -230,9 +232,6 @@ pub(crate) fn ground_at(m: f32, layers: &[(f32, f32, u64)]) -> f32 {
         })
         .sum()
 }
-
-/// Rough ground: big jolts about 2.5 m apart, smaller ones about 0.9 m apart (at 10 m/s, about 4 and 11 a second).
-const ROUGH: [(f32, f32, u64); 2] = [(2.5, 0.7, 0x51), (0.9, 0.3, 0x52)];
 
 impl ModelV3 {
     pub fn new() -> Self {
@@ -271,6 +270,7 @@ impl ModelV3 {
             self.last_values = None;
             self.patch = None;
             self.smooth = 0.0;
+            self.glide = Default::default();
             self.nose = Default::default();
             self.parts = Parts { nose: 1.0, ..Parts::default() };
             return self.out;
@@ -356,7 +356,13 @@ impl ModelV3 {
         // ---- smoothing: the rack comes in steps, one per game reading; a direct-drive rim
         // plays the staircase as cogging. Rounded over the set time (about one reading); damping, friction, scrub and
         // the soft lock are worked out from the rim every step and stay instant.
-        self.smooth = if t.smoothing > 0.0 { self.smooth + (rack - self.smooth) * (dt / (dt + t.smoothing)) } else { rack };
+        let rack_now = if t.glide {
+            self.glide.step(dt, rack)
+        } else {
+            self.glide = Default::default();
+            rack
+        };
+        self.smooth = if t.smoothing > 0.0 { self.smooth + (rack_now - self.smooth) * (dt / (dt + t.smoothing)) } else { rack_now };
         let main = self.smooth;
         let released = main.abs() > t.resist_deadband && main.signum() == dps.signum();
         let resist = if released { 0.0 } else { -t.resist * smoothstep(t.resist_from, t.resist_full, dps.abs()) * dps.signum() };
@@ -377,8 +383,11 @@ impl ModelV3 {
             }
             self.patch = Some(patch);
             // the parked tyre is a stiff spring; on a light direct-drive rim it bounces (a tester's RS50). Its own
-            // damping (ours): about critical for the spring, never more than the breakaway
-            let damp = (-0.05 * t.scrub_stiff * dps).clamp(-t.scrub_break, t.scrub_break);
+            // damping (ours): about critical for the spring, and only on the way back, when the spring pushes the rim.
+            // Turning against it the weight is the spring's alone: until 0.71.0 the damping came on top there, as much
+            // again, and was gone whenever the hand slowed ("like it let loose and was back again like a stair")
+            let back = torque * dps > 0.0;
+            let damp = if back { (-0.05 * t.scrub_stiff * dps).clamp(-t.scrub_break, t.scrub_break) } else { 0.0 };
             scrub = (torque + damp) * scrub_k;
         } else {
             self.patch = None;
@@ -394,16 +403,9 @@ impl ModelV3 {
         let total = main + viscous + resist + scrub + collision;
         let constant = ((total / full) * t.strength + wall).clamp(-1.0, 1.0);
 
-        // Surface: the rough ground the game reports under the front tyres, as uneven jolts through the
-        // steering (a torque, not a vibration: 0.24.2's steady shake felt like a buzz), as big as the game makes that
-        // ground's bumps. Smooth road: nothing.
-        self.rolled = (self.rolled + speed.abs() * dt) % 100_000.0;
-        let rough = tyres.and_then(|ty| ty.rough).unwrap_or(0.0);
-        let moving = smoothstep(0.5, 6.0, speed.abs()) * ground;
-        let surface = t.road * 0.35 * rough * ground_at(self.rolled, &ROUGH) * moving;
-        let constant = (constant + surface / full * t.strength).clamp(-1.0, 1.0);
         self.parts = Parts {
             rack,
+            main,
             viscous,
             resist,
             scrub,
@@ -455,31 +457,7 @@ mod tests {
         assert!(f.constant > 0.2 && f.constant < 0.35, "{f:?}");
     }
 
-    #[test]
-    fn surface_follows_the_games_ground() {
-        let mut t = V3Tuning::default();
-        t.road = 1.0;
-        // the spread of the force over 3 s at 15 m/s, straight ahead
-        let spread = |rough: Option<f32>, t: &V3Tuning| {
-            let mut te = tel(15.0, 0.0, 0.0);
-            te.tyres.as_mut().unwrap().rough = rough;
-            let mut m = ModelV3::new();
-            let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-            for i in 0..375 {
-                let f = m.step(0.008, Some((te, Duration::ZERO)), wheel(0.0), 0.0, t);
-                if i > 60 {
-                    lo = lo.min(f.constant);
-                    hi = hi.max(f.constant);
-                }
-                assert_eq!(f.vibration, 0.0, "no shaking effect, only torque");
-            }
-            hi - lo
-        };
-        assert!(spread(Some(0.0), &t) < 0.01, "smooth road: nothing");
-        let rough = spread(Some(1.0), &t);
-        assert!(rough > 0.08, "rough ground jolts the rim: {rough}");
-        assert!(spread(Some(1.6), &t) > rough, "gravel more than grass");
-    }
+    const GROUND: [(f32, f32, u64); 2] = [(2.5, 0.7, 0x51), (0.9, 0.3, 0x52)];
 
     #[test]
     fn ground_bumps_are_eased_and_uneven() {
@@ -488,8 +466,8 @@ mod tests {
         let mut seen = Vec::new();
         for i in 0..2000 {
             let m = i as f32 * 0.01;
-            worst = worst.max((ground_at(m + 0.01, &ROUGH) - ground_at(m, &ROUGH)).abs());
-            seen.push((ground_at(m, &ROUGH) * 10.0).round() as i32);
+            worst = worst.max((ground_at(m + 0.01, &GROUND) - ground_at(m, &GROUND)).abs());
+            seen.push((ground_at(m, &GROUND) * 10.0).round() as i32);
         }
         assert!(worst < 0.05, "a step of {worst}");
         seen.sort();
@@ -555,6 +533,31 @@ mod tests {
         assert!(f.constant < -0.005, "{f:?}");
     }
 
+    /// DrDraxon at 43 frames a second: "a little notchy at times". The force stood still for a reading and then jumped.
+    #[test]
+    fn the_force_was_notchy_because_it_jumped_at_every_game_reading() {
+        let still = V3Tuning { viscous: 0.0, resist: 0.0, scrub: 0.0, ..Default::default() };
+        let worst = |t: &V3Tuning| {
+            let mut m = ModelV3::new();
+            let (mut last, mut worst) = (0.0f32, 0.0f32);
+            for i in 0..120 {
+                // a corner building up over a second, a reading every three steps
+                let mut te = tel(25.0, 0.0, 0.0);
+                te.tyres.as_mut().unwrap().front_fy = Some([-30.0 * (i / 3 * 3) as f32; 2]);
+                let now = m.step(0.008, Some((te, Duration::ZERO)), wheel(0.0), 0.0, t).constant;
+                if i > 12 {
+                    worst = worst.max(now - last);
+                }
+                last = now;
+            }
+            (worst, last)
+        };
+        let (jump, end) = worst(&still);
+        let (line, end_line) = worst(&V3Tuning { glide: true, ..still });
+        assert!(line < 0.5 * jump, "{line} against {jump}");
+        assert!((end - end_line).abs() < 2.0 * jump, "and it keeps up: {end_line} of {end}");
+    }
+
     #[test]
     fn a_parked_rim_does_not_bounce_on_the_scrub() {
         // a light rim on the scrub spring, let go off centre: it must settle, not swing
@@ -578,6 +581,27 @@ mod tests {
             }
         }
         assert!(crossings <= 2, "{crossings} swings; ends at {pos:.1} deg");
+    }
+
+    /// DrDraxon, parked, Parked weight 200%: "grainy and had jumps where it like let loose and was back again like a stair".
+    /// The weight went from 0.5 to 1.0 Nm and back with the speed of his hand.
+    #[test]
+    fn the_parked_weight_does_not_let_go_when_the_hand_slows() {
+        let t = V3Tuning { wheelbase_nm: 3.9, scrub: 2.0, scrub_stiff: 0.15, scrub_break: 0.25, viscous: 0.0, resist: 0.0, ..Default::default() };
+        let lock = 71.0f32;
+        let mut m = ModelV3::new();
+        let mut rim = 0.0f32;
+        let mut weight = Vec::new();
+        for i in 0..500 {
+            // turning on to the right, 60 degrees a second, 15, and a stop, again and again
+            rim += [60.0, 15.0, 0.0][i / 25 % 3] * 0.008;
+            let w = Wheel { input: rim / 450.0, lock_rad: lock.to_radians(), beyond: 0.0 };
+            m.step(0.008, Some((tel(0.0, 0.0, 0.0), Duration::ZERO)), w, rim, &t);
+            weight.push(m.parts.scrub);
+        }
+        // it builds up over the first 11 degrees and then stays, whatever the hand does
+        assert!(weight.windows(2).all(|w| w[1] <= w[0] + 1e-4), "it never lets go on the way");
+        assert!(weight[60..].iter().all(|w| (w + 0.5).abs() < 0.002), "{:?}", &weight[60..90]);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 For GTA VI, Xbox Series build 1.0.2.1, on a PC loader.
 
-| Loader | 0.66.1 |
+| Loader | 0.71.1 |
 | --- | --- |
 | jaxe | works; the one it is made and tested on |
 | WingVIn (0.1.19 and later) | works |

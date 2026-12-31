@@ -28,6 +28,14 @@ static FOUND_AT: AtomicU64 = AtomicU64::new(0);
 /// The gauge as last read or held (f32 bits), and when.
 static SHOWN: AtomicU32 = AtomicU32::new(0);
 static SHOWN_AT: AtomicU64 = AtomicU64::new(0);
+/// The gas the engine really gets (its own throttle, f32 bits), and when it was read.
+static ENGINE_GAS: AtomicU32 = AtomicU32::new(0);
+static ENGINE_GAS_AT: AtomicU64 = AtomicU64::new(0);
+
+/// The gas your car's engine has now, 0..1; `None` without a fresh reading.
+pub fn engine_gas() -> Option<f32> {
+    (tick::now_ms().saturating_sub(ENGINE_GAS_AT.load(Relaxed)) <= 50).then(|| f32::from_bits(ENGINE_GAS.load(Relaxed)).abs())
+}
 
 struct State {
     turbo: Turbo,
@@ -123,6 +131,8 @@ pub unsafe fn in_update(gb: u64) {
         }
         return;
     }
+    ENGINE_GAS.store(look.throttle.to_bits(), Relaxed);
+    ENGINE_GAS_AT.store(now, Relaxed);
     let want = Want { anti_lag: SET[0].load(Relaxed) != 0, bleed: SET[1].load(Relaxed) as f32, added: SET[2].load(Relaxed) > 0 };
     let (write, said) = s.turbo.step(now, &look, want);
     if let Some(v) = write {

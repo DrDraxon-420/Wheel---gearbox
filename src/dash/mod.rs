@@ -48,6 +48,8 @@ pub struct Data {
     pub lights: bool,
     pub high_beam: bool,
     pub handbrake: bool,
+    /// Wheels that stand still under the handbrake.
+    pub locked: crate::locked::Light,
     pub nitrous: Option<bool>,
     pub drift: bool,
     pub rain: bool,
@@ -88,6 +90,7 @@ impl Data {
             lights: true,
             high_beam: false,
             handbrake: false,
+            locked: Default::default(),
             nitrous: Some(lap > 0.8),
             drift: false,
             rain: false,
@@ -235,7 +238,8 @@ fn signs(c: &mut Canvas, f: &Frame, x: f32, y: f32, align: f32) {
         (bursting, "TYRES HOT", f.p.hot, f.blink()),
         (low(d.engine, 0.4), "ENGINE", f.p.hot, f.blink()),
         (low(d.fuel, 0.12), "FUEL", f.p.hot, f.blink()),
-        (d.handbrake, "HANDBRAKE", f.p.hot, true),
+        // amber while it is pulled, red once wheels stand still
+        (d.handbrake || d.locked.word().is_some(), d.locked.word().unwrap_or("HANDBRAKE"), if d.locked.word().is_some() { f.p.hot } else { WARM }, true),
         (d.nitrous == Some(true), "NITROUS", f.p.b, true),
         (d.drift, "DRIFT", f.p.a, true),
         (d.cruise, "CRUISE", f.p.b, true),
@@ -319,6 +323,7 @@ mod tests {
                     d.tyres[1] = Tyre::Flat;
                     d.drift = true;
                     d.handbrake = true;
+                    d.locked = crate::locked::Light::Rears;
                 }
                 let began = std::time::Instant::now();
                 let c = dash.draw(style, colours + if n == 2 { 0 } else { 0 }, 0, 2.0, &d, start + 6.02);

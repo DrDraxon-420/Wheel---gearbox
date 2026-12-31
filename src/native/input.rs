@@ -31,8 +31,26 @@ const PRIVATE_SDL: &str = "wheel-gearbox-SDL3.dll";
 /// Whether the game still has a visible window of its own (the overlay's aside). The game closes its window first when
 /// it exits; the process then ends and kills this thread before anything could stop the wheel's forces, and the wheel
 /// kept the last one (full lock). 0.27.6: no game window = forces off at once.
+///
+/// Asked ten times a second: the window found last time is looked at first, and only when that one is gone are all of them.
 fn game_has_window() -> bool {
-    game_window().is_some()
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    static LAST: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+    let last = LAST.load(Relaxed) as HWND;
+    let mut pid = 0u32;
+    // SAFETY: plain window queries; a handle that is no window any more answers 0. Its number may be another program's by
+    // now, so whose it is counts too.
+    let still = !last.is_null() && unsafe {
+        GetWindowThreadProcessId(last, &mut pid);
+        pid == GetCurrentProcessId() && IsWindowVisible(last) != 0
+    };
+    if still {
+        return true;
+    }
+    let found = game_window();
+    LAST.store(found.map_or(0, |w| w as isize), Relaxed);
+    found.is_some()
 }
 
 /// The game's closing, seen in its own window: the window check every 100 ms came too late (the process
@@ -382,6 +400,8 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
     let mut ffb_next_try = Instant::now() + Duration::from_secs(2);
     let mut ffb_tries = 0u32;
     let mut ffb_last_step = Instant::now();
+    let mut force_rec = crate::force_rec::Recorder::default();
+    let mut force_check = crate::holes::Check::default();
     let mut focus = (Instant::now(), true);
     let mut telemetry_fresh = false;
     let mut ffb_alive_check = Instant::now();
@@ -427,6 +447,8 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
     let mut rumble_at = Instant::now();
     let mut rumble_told = Instant::now();
     let mut road_feel = crate::road_feel::RoadFeel::default();
+    let mut surface = crate::surface::Surface::default();
+    let mut tug = crate::tug::Tug::default();
     let mut road_check = Instant::now();
     // weight transfer: the lightest and heaviest it made the wheel, for the log
     let mut nose_range = (1.0f32, 1.0f32);
@@ -454,9 +476,13 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
     let mut controller_seen = false;
     let started = Instant::now();
 
+    let mut beat = crate::beat::Beat::default();
+    hurry();
+
     loop {
-        super::watchdog::stage(1);
         let loop_start = Instant::now();
+        beat.begin(loop_start);
+        stage(&mut beat, 1);
         loops += 1;
 
         // Only the profile's devices are read (others cost polling time for nothing).
@@ -525,6 +551,9 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
             gearbox::set_pad_keys(named(&s.pad_shift_up), named(&s.pad_shift_down), named(&s.pad_clutch));
             let has_gears = profile.shifter.iter().any(|b| b.gear != crate::hshifter::MODE_BUTTON);
             gearbox::set_h_mode(if has_gears { s.h_shifter.min(2) } else { 0 });
+            gearbox::set_quick_shifts(s.quick_shifts);
+            gearbox::set_rev_match(s.rev_match);
+            gearbox::set_auto_blip(s.auto_blip);
         }
         if loops % 64 == 0 || devices.len() != last_device_count {
             if devices.len() < last_device_count && last_device_count != usize::MAX {
@@ -557,27 +586,6 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 let key = &profile.settings.key_menu;
                 log::line(format!("first run: wheel or pedals found but nothing set up; open the menu ({key}, or View+Start on a controller), Controls page, Everything"));
                 overlay::message(format!("Wheel found: open the menu ({key}) > Controls > Everything"), 15.0);
-            }
-        }
-
-        // The profile edited by hand: picked up within a second.
-        if last_watch.elapsed() >= Duration::from_secs(1) {
-            last_watch = Instant::now();
-            let now_active = find();
-            let now_mtime = modified(&now_active);
-            if now_active != active || now_mtime != active_mtime {
-                active = now_active;
-                active_mtime = now_mtime;
-                if let Some(p) = &active {
-                    match Profile::load(p) {
-                        Ok(prof) => {
-                            log::line(format!("profile reloaded from {}", p.display()));
-                            profile = prof;
-                            publish(&profile);
-                        }
-                        Err(e) => log::line(format!("the profile at {} could not be read: {e}", p.display())),
-                    }
-                }
             }
         }
 
@@ -963,7 +971,9 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         camera_switch.step(mode == Mode::Car, game_focused(), tick::now_ms());
         // The handbrake by how far it is pulled (with the pedals written straight into the car).
         let by_pull = if s.direct_inputs { s.handbrake_pull.min(300) } else { 0 };
-        let told = handbrake.tick(ent, by_pull, controls.map_or(0.0, |c| c.handbrake));
+        let lever = controls.map_or(0.0, |c| c.handbrake);
+        super::carmap::LEVER.store(lever.to_bits(), Relaxed);
+        let told = handbrake.tick(ent, by_pull, lever);
         if let Some(c) = controls.as_mut() {
             c.handbrake = told;
         }
@@ -989,7 +999,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         super::driver_hands::want(profile.settings.hands_slide && cabin_on);
         last_step.step(tick::my_car() as usize, controls.filter(|_| last_step_on).map(|c| tick::left_positive(c.steer)), now_ms);
 
-        super::watchdog::stage(2);
+        stage(&mut beat, 2);
         super::watchdog::DRIVING.store(mode == Mode::Car, Relaxed);
         // The car map (DriveLab's): the wheels, the gearbox and the front tyres for the force feedback, read only.
         car_probe.tick(if mode == Mode::Car { tick::vehicle_object() as usize } else { 0 }, tick::forward_speed());
@@ -1101,14 +1111,23 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 let pos=lever;
                 let was_blocked=h_state.blocked;
                 let was_clutch=h_state.clutch_cycle;
-                let changed=h_state.step(pos,h_mode==crate::hshifter::WITH_CLUTCH,gearbox::clutch_pressed());
+                // out of gear, a gear whose revs fit goes in without the clutch
+                let revs=pos.filter(|g| h_mode==crate::hshifter::WITH_CLUTCH && *g>0 && h_state.engaged.is_none()).and_then(gearbox::revs_for);
+                let matched=revs.is_some_and(|r| crate::shift::revs_fit(r.now,r.need,r.top));
+                let changed=h_state.step(pos,h_mode==crate::hshifter::WITH_CLUTCH && !matched,gearbox::clutch_pressed());
                 gearbox::set_h_command(h_state.command_word());
                 if changed {
                     if h_state.blocked && !was_blocked {
                         overlay::message(if no_clutch_pedal {"no clutch pedal is set up"} else {"clutch!"},if no_clutch_pedal {3.0} else {1.0});
-                        log::line(format!("gearbox: H {} without the clutch: neutral until a clutch cycle completes",crate::hshifter::gear_name(pos.unwrap_or(0))));
+                        let why=revs.map_or(String::new(),|r| format!(" (or the revs fit: {:.0} rpm now, the gear needs {:.0})",r.now,r.need));
+                        log::line(format!("gearbox: H {} without the clutch: neutral until a clutch cycle completes{why}",crate::hshifter::gear_name(pos.unwrap_or(0))));
                     } else if let Some(g)=h_state.engaged {
-                        log::line(format!("gearbox: H {}{}",crate::hshifter::gear_name(g),if was_clutch {" committed on clutch release"} else {""}));
+                        let how=match revs.filter(|_| matched && !was_clutch) {
+                            Some(r) => format!(" without the clutch, revs matched: {:.0} rpm, the gear needs {:.0}",r.now,r.need),
+                            None if was_clutch => " committed on clutch release".into(),
+                            None => String::new(),
+                        };
+                        log::line(format!("gearbox: H {}{how}",crate::hshifter::gear_name(g)));
                     } else {
                         log::line(if was_clutch {"gearbox: H neutral committed on clutch release"} else {"gearbox: H neutral"});
                     }
@@ -1315,6 +1334,14 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                         restart_asked = true;
                         continue;
                     }
+                    Action::RecordForce => {
+                        if ffb.is_none() || !wheel_live {
+                            overlay::message("no recording: the wheel has no force right now", 3.0);
+                        } else if force_rec.start() {
+                            overlay::message(format!("recording the force in {:.0} seconds: close the menu and drive", crate::force_rec::WAIT), 4.5);
+                        }
+                        continue;
+                    }
                     Action::SetupAll => Wizard::new(false, existing()),
                     Action::SetupSteering => Wizard::axes(&[AxisRole::Steering], existing()),
                     Action::SetupPedals => Wizard::axes(&[AxisRole::Throttle, AxisRole::Brake, AxisRole::Clutch, AxisRole::Handbrake], existing()),
@@ -1434,7 +1461,7 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
         }
 
         // Force feedback.
-        super::watchdog::stage(3);
+        stage(&mut beat, 3);
         // The game closing: its window goes first, then the process ends without a word to this thread. Stop the
         // forces the moment the window is gone (after it was there once), and open none again.
         if (CLOSING.load(Relaxed) && !game_closing) || window_check.elapsed() >= Duration::from_millis(100) {
@@ -1517,11 +1544,11 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                     overlay::FORCE.store(0f32.to_bits(), Relaxed);
                     log::line("force feedback: the wheel rests without force and stays open");
                 }
-                super::watchdog::stage(4);
+                stage(&mut beat, 4);
                 driver.rest(force_flip(&profile), Instant::now());
             } else {
                 // Back in front, or the game answering again after a pause or a menu: start every effect again (the
-                // wheel's driver may have stopped them). Otherwise, once a second, restart any it stopped.
+                // wheel's driver may have stopped them). Otherwise look at one of the four every 250 ms, and restart any it stopped.
                 let mut wake = false;
                 if focus.0.elapsed() >= Duration::from_millis(200) {
                     let now_focus = game_focused();
@@ -1562,9 +1589,9 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 wake |= was_paused && !paused;
                 was_paused = paused;
                 telemetry_fresh = fresh;
-                if wake || ffb_alive_check.elapsed() >= Duration::from_secs(1) {
+                if wake || ffb_alive_check.elapsed() >= Duration::from_millis(250) {
                     ffb_alive_check = Instant::now();
-                    let n = driver.keep_alive(wake, Instant::now());
+                    let n = if wake { driver.keep_alive(true, Instant::now()) } else { driver.check_one(Instant::now()) };
                     if n > 0 && !wake {
                         log::line(format!("force feedback: the wheel had stopped {n} effect(s); started again"));
                     }
@@ -1581,9 +1608,11 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 };
                 // The game's steering input is right-positive here; the model's wheel sign is the same.
                 let wheel = Wheel { input: game_input, lock_rad, beyond: wheel_beyond };
+                let v3_strength;
                 let mut forces = {
                     let mut v3t = crate::ffb3::V3Tuning::from_settings(&profile.settings);
                     v3t.strength = (v3t.strength * profile.strength_and_ratio(super::carmap::current_model()).0).min(1.0);
+                    v3_strength = v3t.strength;
                     if let Some(m) = super::carmap::current_mass() {
                         v3t.mass = m;
                     }
@@ -1657,13 +1686,26 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                         let amounts = crate::road_feel::Amounts { kerbs: s.ffb_kerbs.min(200) as f32 / 100.0, water: s.ffb_water.min(200) as f32 / 100.0 };
                         let slide = crate::road_feel::slide(tyres.map_or(0.0, |y| y.rear_slip));
                         let nm = road_feel.step(dt, tyres.and_then(|y| y.fronts), t.map_or(0.0, |t| t.speed_fwd), slide, landing_feel.settling(), amounts);
-                        nm / (s.v3_wheelbase_nm10.clamp(5, 300) as f32 / 10.0)
+                        let speed = t.map_or(0.0, |t| t.speed_fwd);
+                        let ground = surface.step(dt, tyres.and_then(|y| y.fronts), speed, landing_feel.settling(), s.ffb_road.min(200) as f32 / 100.0);
+                        let pull = tug.step(dt, tyres.and_then(|y| y.front_fx), super::carmap::current_mass().unwrap_or(1500.0), speed, slide, s.ffb_tug.min(200) as f32 / 100.0);
+                        (nm + ground + pull) / (s.v3_wheelbase_nm10.clamp(5, 300) as f32 / 10.0)
                     };
                     if road_check.elapsed() >= Duration::from_secs(30) {
                         road_check = Instant::now();
+                        if motion.is_some() {
+                            log::line(force_check.take());
+                        }
                         let n = road_feel.take_tally();
                         if n != Default::default() {
                             log::line(format!("road feel: {}", crate::road_feel::tell(&n, s.ffb_kerbs, s.ffb_water)));
+                        }
+                        if let Some(text) = crate::surface::tell(&surface.take_tally()).filter(|_| s.ffb_road > 0) {
+                            log::line(format!("road and ground: {text} (setting {}%)", s.ffb_road));
+                        }
+                        let [left, right] = std::mem::take(&mut tug.hardest);
+                        if left.max(right) > 0.0 {
+                            log::line(format!("left/right tug: up to {left:.2} Nm to the left, {right:.2} Nm to the right (setting {}%)", s.ffb_tug));
                         }
                         let felt = std::mem::take(&mut engine_most);
                         if felt > 0.0 {
@@ -1771,15 +1813,67 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 }
                 overlay::FORCE.store(forces.constant.to_bits(), Relaxed);
                 let center = profile.axes.get(&AxisRole::Steering).and_then(|b| b.center).unwrap_or(0);
-                super::watchdog::stage(4);
+                stage(&mut beat, 4);
                 driver.apply(&forces, center, force_flip(&profile), now_i);
                 if let Some(text) = driver.renew(now_i) {
                     log::line(text);
                 }
+                if motion.is_some() {
+                    force_check.step(driver.sent_force() * profile.settings.v3_wheelbase_nm10.clamp(5, 300) as f32 / 10.0);
+                }
+                let said = force_rec.step(dt, || {
+                    let full = profile.settings.v3_wheelbase_nm10.clamp(5, 300) as f32 / 10.0;
+                    let (t, age) = motion.map_or((None, f32::NAN), |(t, age)| (Some(t), age.as_secs_f32() * 1000.0));
+                    let tyres = t.and_then(|t| t.tyres);
+                    let of_car = |f: fn(&crate::ffb::Telemetry) -> f32| t.as_ref().map_or(f32::NAN, f);
+                    let p = ffb_v3.parts;
+                    let total = forces.constant * full;
+                    crate::force_rec::Row {
+                        t: 0.0,
+                        rim_deg: rim_deg_now,
+                        input: game_input,
+                        age_ms: age,
+                        forward: of_car(|t| t.speed_fwd),
+                        side: of_car(|t| t.speed_side),
+                        yaw: of_car(|t| t.yaw_rate),
+                        fy: tyres.and_then(|y| y.front_fy).unwrap_or([f32::NAN; 2]),
+                        load: tyres.and_then(|y| y.front_loads).unwrap_or([f32::NAN; 2]),
+                        slip_deg: tyres.map_or(f32::NAN, |y| y.slip.to_degrees()),
+                        tyres: p.rack,
+                        steering: p.main,
+                        damping: p.viscous + p.resist,
+                        parked: p.scrub,
+                        rest: total - (p.main + p.viscous + p.resist + p.scrub) * v3_strength,
+                        total,
+                        sent: driver.sent_force() * full,
+                        vibration: forces.vibration * full,
+                    }
+                });
+                match said {
+                    Some(crate::force_rec::Said::Begun) => {
+                        overlay::message(format!("recording the force, {:.0} seconds", crate::force_rec::LENGTH), 3.0);
+                        log::line("force recording: begun");
+                    }
+                    Some(crate::force_rec::Said::Done(take)) => {
+                        let dir = data_dir.clone();
+                        // (the disk not on this thread: it would hold up the force)
+                        let _ = std::thread::Builder::new().name("wheel-gearbox-force-rec".into()).spawn(move || match take.write(&dir) {
+                            Ok(text) => {
+                                log::line(text);
+                                overlay::message(format!("recorded: {}", crate::force_rec::FILE), 4.0);
+                            }
+                            Err(e) => {
+                                log::line(format!("force recording: {} could not be written ({e})", crate::force_rec::FILE));
+                                overlay::message("the recording could not be written, see the log", 4.0);
+                            }
+                        });
+                    }
+                    None => {}
+                }
             }
         }
 
-        super::watchdog::stage(5);
+        stage(&mut beat, 5);
         // Menu changes saved once they stop for a moment.
         super::tandem::save(&data_dir);
         if save_due.is_some_and(|t| Instant::now() >= t) {
@@ -1790,6 +1884,27 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                     active_mtime = modified(&active);
                 }
                 Err(e) => log::line(format!("could not save the profile: {e}")),
+            }
+        }
+
+        // The profile edited by hand: picked up within a second. (After the force is sent: it asks the disk.)
+        if last_watch.elapsed() >= Duration::from_secs(1) {
+            last_watch = Instant::now();
+            let now_active = find();
+            let now_mtime = modified(&now_active);
+            if now_active != active || now_mtime != active_mtime {
+                active = now_active;
+                active_mtime = now_mtime;
+                if let Some(p) = &active {
+                    match Profile::load(p) {
+                        Ok(prof) => {
+                            log::line(format!("profile reloaded from {}", p.display()));
+                            profile = prof;
+                            publish(&profile);
+                        }
+                        Err(e) => log::line(format!("the profile at {} could not be read: {e}", p.display())),
+                    }
+                }
             }
         }
 
@@ -1842,14 +1957,14 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                 let st = &profile.settings;
                 let car = profile.car(super::carmap::current_model());
                 let now = format!(
-                    "settings: wheelbase {:.1} Nm, strength {}% (this car {}%), full force at {:.1} m/s², reverse {}; sim steering {}; fade end {}% min {}%; weight transfer {}%, kerbs {}%, water {}%; damping {:.3} Nm per deg/s up to {:.2} Nm; resistance {:.2} Nm {}..{} deg/s, dead zone {:.2} Nm; scrub {}% ({:.2} Nm/deg, break {:.2} Nm, {:.2} m, {:.1}..{:.1} m/s); smoothing {} ms; surface {}%, collision {}%; steering {}, wheel {} deg, car range {} deg{}",
+                    "settings: wheelbase {:.1} Nm, strength {}% (this car {}%), full force at {:.1} m/s², reverse {}; sim steering {}; fade end {}% min {}%; weight transfer {}%, kerbs {}%, water {}%; damping {:.3} Nm per deg/s up to {:.2} Nm; resistance {:.2} Nm {}..{} deg/s, dead zone {:.2} Nm; scrub {}% ({:.2} Nm/deg, break {:.2} Nm, {:.2} m, {:.1}..{:.1} m/s); smoothing {} ms, force filled in {}; road and ground {}%, tug {}%, collision {}%; steering {}, wheel {} deg, car range {} deg{}",
                     st.v3_wheelbase_nm10 as f32 / 10.0, st.ffb_strength, car.force, st.v3_full_lat10 as f32 / 10.0, if st.ffb_flip { "ON" } else { "off" },
                     if st.sim_steering { format!("ON, caster {:.1} deg (fade and weight transfer not used)", st.caster10 as f32 / 10.0) } else { "off".to_string() },
                     st.v3_fade_end, st.v3_fade_min, st.v3_nose, st.ffb_kerbs, st.ffb_water,
                     st.v3_viscous as f32 / 1000.0, st.v3_viscous_max as f32 / 100.0, st.v3_resist as f32 / 100.0, st.v3_resist_from, st.v3_resist_full, st.v3_resist_deadband as f32 / 100.0,
                     st.v3_scrub, st.v3_scrub_stiff as f32 / 100.0, st.v3_scrub_break as f32 / 100.0, st.v3_scrub_relax as f32 / 100.0, st.v3_scrub_full10 as f32 / 10.0, st.v3_scrub_zero10 as f32 / 10.0,
-                    st.v3_smooth_ms,
-                    st.ffb_road, st.v3_collision,
+                    st.v3_smooth_ms, if st.v3_glide { "ON" } else { "off" },
+                    st.ffb_road, st.ffb_tug, st.v3_collision,
                     if st.steer_one_to_one { format!("1:1 at {}:1", profile.strength_and_ratio(super::carmap::current_model()).1) } else { "range per vehicle".to_string() },
                     st.wheel_rotation, st.steer_range_car,
                     if car.range > 0 { format!(" (this car {})", car.range) } else { String::new() }
@@ -1899,6 +2014,10 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
                     if car == 0 { "-".to_string() } else { crate::cars::label(car) },
                     if tune.is_default() { String::new() } else { format!(" (own settings: force {}%, ratio {})", tune.force, if tune.steer_ratio == 0 { "as all cars".to_string() } else { format!("{}:1", tune.steer_ratio) }) }
                 ));
+                let forces = ffb.as_mut().map(|d| d.take_timing()).filter(|t| t.sent > 0).map_or(String::new(), |t| {
+                    format!("; steering force: {:.0} sent a second, {:.0} unchanged, {} held back as too early", f64::from(t.sent) / secs, f64::from(t.same) / secs, t.early)
+                });
+                log::line(format!("{}{forces}", beat.tell(secs)));
                 (wheel_jumps, wheel_jump_max) = (0, 0.0);
                 pauses = 0;
                 health_steps = 0;
@@ -1917,12 +2036,26 @@ pub fn run(data_dir: PathBuf, dll_dir: PathBuf, exe_dir: PathBuf) {
             perf = (Instant::now(), 0, 0, 0);
         }
 
-        super::watchdog::stage(6);
+        stage(&mut beat, 6);
         let period = Duration::from_micros(1_000_000 / u64::from(profile.settings.poll_hz.clamp(30, 1000)));
-        if let Some(rest) = period.checked_sub(loop_start.elapsed()) {
-            std::thread::sleep(rest);
-        }
+        std::thread::sleep(beat.rest(Instant::now(), period));
     }
+}
+
+/// The thread is at this part of its round, for the watchdog and for the log's "beat" line.
+fn stage(beat: &mut crate::beat::Beat, s: u32) {
+    super::watchdog::stage(s);
+    beat.part(s as usize, Instant::now());
+}
+
+/// Puts this thread before the game's workers when the processor is full, so a beat does not wait behind them. It works about
+/// a sixth of the time at most (1.4 ms of 8 in DrDraxon's log) and sleeps the rest. That waiting is what made some rounds 20
+/// to 40 ms long is likely, not proven: the "beat" line says where the longest round went.
+fn hurry() {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
+    // SAFETY: this thread's own handle.
+    let ok = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) } != 0;
+    log::line(if ok { "beat: the wheel's thread goes before the game's workers" } else { "beat: Windows did not let the wheel's thread go first; it waits its turn as before" });
 }
 
 /// Closes the wheel's force. Only where it has to be: in Biqjunior's log (0.58.0) this never came back, and the menu was

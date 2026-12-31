@@ -485,6 +485,9 @@ pub(crate) mod short_timer {
         pub level: i16,
         /// Every start asked for, refused ones too.
         pub runs: u32,
+        /// Ids sent a new strength, in order, and ids that stopped by themselves and say so.
+        pub updates: Vec<i32>,
+        pub stopped: Vec<i32>,
         pub opened: u32,
         pub closed: u32,
     }
@@ -522,7 +525,8 @@ pub(crate) mod short_timer {
             w.effects.len() as c_int - 1
         })
     }
-    unsafe extern "C" fn update(_: *mut c_void, _: c_int, e: *const RawEffect) -> bool {
+    unsafe extern "C" fn update(_: *mut c_void, id: c_int, e: *const RawEffect) -> bool {
+        WHEEL.with_borrow_mut(|w| w.updates.push(id));
         unsafe {
             if (*e).kind == TYPE_CONSTANT {
                 WHEEL.with_borrow_mut(|w| w.level = (*e).constant.level);
@@ -536,12 +540,16 @@ pub(crate) mod short_timer {
             let ok = !w.refuse.contains(&id);
             if ok {
                 w.effects[id as usize].2 = w.now;
+                w.stopped.retain(|s| *s != id);
             }
             ok
         })
     }
     unsafe extern "C" fn one(_: *mut c_void, _: c_int) -> bool {
         true
+    }
+    unsafe extern "C" fn status(_: *mut c_void, id: c_int) -> bool {
+        WHEEL.with_borrow(|w| !w.stopped.contains(&id))
     }
     unsafe extern "C" fn destroy(_: *mut c_void, _: c_int) {}
     unsafe extern "C" fn error() -> *const std::ffi::c_char {
@@ -571,7 +579,7 @@ pub(crate) mod short_timer {
             name_for_id: None,
             open_id: None,
             free,
-            status: Some(one),
+            status: Some(status),
         };
         HapticDevice { f, h: std::ptr::null_mut(), features: u32::MAX, name: "stand-in".into() }
     }

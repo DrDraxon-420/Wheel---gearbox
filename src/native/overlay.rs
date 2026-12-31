@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateDIBSection, DIB_RGB_COLORS,
-    BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePolygonRgn, CreateRoundRectRgn, CreateSolidBrush,
+    BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePolygonRgn, CreateRoundRectRgn, CreateSolidBrush, GdiFlush, HBITMAP, HGDIOBJ,
     DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, FillRgn, GetDC, GetTextExtentPoint32W, InvalidateRect, ReleaseDC, ScreenToClient,
     SelectObject, SetBkMode, SetTextColor, DT_CENTER, DT_CALCRECT, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
     DT_WORDBREAK, HDC, HFONT, PAINTSTRUCT, SRCCOPY,
@@ -189,6 +189,7 @@ fn shown_gauge() -> Option<Gauge> {
             tyres: d.tyres,
             heat: heat::ENABLED.load(Relaxed).then(|| dash::demo_heat(secs)),
             bulletproof: false,
+            locked: Default::default(),
         })
     })
 }
@@ -209,6 +210,7 @@ struct Gauge {
     tyres: [crate::extras::Tyre; 4],
     heat: Option<[crate::tyre_heat::Tyre; 4]>,
     bulletproof: bool,
+    locked: crate::locked::Light,
 }
 
 fn gauge() -> Option<Gauge> {
@@ -241,6 +243,7 @@ fn gauge() -> Option<Gauge> {
         tyres: super::carfx::tyres(),
         heat: heat::tyres(),
         bulletproof: heat::bulletproof(),
+        locked: super::carmap::locked(),
     })
 }
 
@@ -567,7 +570,7 @@ unsafe fn paint_gauge(dc: HDC, top: i32, w: i32, g: &Gauge) {
         draw(dc, tag, r(12, 96, 112, 114), sc(14), 700, tag_color, ONE | DT_CENTER);
         // speed and rpm
         draw(dc, &format!("{:.0}", g.speed), r(120, 2, GW - 16, 66), sc(54), 700, th().text, ONE | DT_RIGHT);
-        draw(dc, g.unit, r(120, 60, GW - 16, 80), sc(16), 600, th().dim, ONE | DT_RIGHT);
+        under_speed(dc, g, r(120, 60, GW - 16, 80), (16, 13), DT_RIGHT);
         if g.known {
             let rpm = format!("{} rpm", group(g.rpm));
             draw(dc, &rpm, r(120, 80, GW - 16, 104), sc(19), 600, if g.refused { th().warn } else { th().text }, ONE | DT_RIGHT);
@@ -682,7 +685,7 @@ unsafe fn paint_compact(dc: HDC, top: i32, w: i32, g: &Gauge) {
         round(dc, r(10, 10, 82, 78), sc(10), th().raised);
         draw(dc, &g.gear, r(10, 6, 82, 76), sc(52), 800, gear_colour(g), ONE | DT_CENTER);
         draw(dc, &format!("{:.0}", g.speed), r(88, 4, gw - 12, 58), sc(46), 700, th().text, ONE | DT_RIGHT);
-        draw(dc, g.unit, r(88, 54, gw - 12, 72), sc(14), 600, th().dim, ONE | DT_RIGHT);
+        under_speed(dc, g, r(88, 54, gw - 12, 72), (14, 12), DT_RIGHT);
         plain_tyres(dc, left, top, g, 94, 10, (90, 64));
         rev_lights(dc, left, top, g, 10, gw - 10, 84, 6, 14);
     }
@@ -699,7 +702,7 @@ unsafe fn paint_speed(dc: HDC, top: i32, w: i32, g: &Gauge) {
         sunset(dc, r(14, 0, gw - 14, 3));
         draw(dc, &format!("{:.0}", g.speed), r(8, 4, gw - 8, 70), sc(60), 800, th().text, ONE | DT_CENTER);
         plain_tyres(dc, left, top, g, 9, 12, (10, 72));
-        draw(dc, g.unit, r(8, 68, gw - 12, 88), sc(15), 600, th().dim, ONE | if g.bulletproof { DT_RIGHT } else { DT_CENTER });
+        under_speed(dc, g, r(8, 68, gw - 12, 88), (15, 12), if g.bulletproof { DT_RIGHT } else { DT_CENTER });
     }
 }
 
@@ -717,7 +720,18 @@ unsafe fn paint_strip(dc: HDC, top: i32, w: i32, g: &Gauge) {
         plain_tyres(dc, left, top, g, 62, 3, (100, 37));
         rev_lights(dc, left, top, g, if tyres { 98 } else { 62 }, gw - 98, 22, 12, 20);
         draw(dc, &format!("{:.0}", g.speed), r(gw - 94, 2, gw - 10, 40), sc(30), 700, th().text, ONE | DT_RIGHT);
-        draw(dc, g.unit, r(gw - 94, 36, gw - 10, 52), sc(12), 600, th().dim, ONE | DT_RIGHT);
+        under_speed(dc, g, r(gw - 94, 36, gw - 10, 52), (12, 10), DT_RIGHT);
+    }
+}
+
+/// Under a plain gauge's speed: its unit, or in red that wheels stand still under the handbrake. `px`: the size of each.
+unsafe fn under_speed(dc: HDC, g: &Gauge, r: RECT, px: (i32, i32), side: u32) {
+    // SAFETY: a valid device context.
+    unsafe {
+        match g.locked.word() {
+            Some(word) => draw(dc, word, r, sc(px.1), 700, th().warn, ONE | side),
+            None => draw(dc, g.unit, r, sc(px.0), 600, th().dim, ONE | side),
+        }
     }
 }
 
@@ -1204,6 +1218,7 @@ fn dash_data(secs: f32) -> Option<dash::Data> {
         lights: is(state::LIGHTS),
         high_beam: is(state::HIGH_BEAM),
         handbrake: is(state::HANDBRAKE),
+        locked: super::carmap::locked(),
         nitrous: is(state::HAS_NITROUS).then_some(is(state::NITROUS)),
         drift: is(state::DRIFT),
         rain: is(state::RAIN),
@@ -1211,11 +1226,79 @@ fn dash_data(secs: f32) -> Option<dash::Data> {
     })
 }
 
+/// The picture the dashboard's window shows, kept from one drawing to the next. Until 0.68.0 a new one was made and thrown
+/// away thirty times a second, and handed to Windows also when nothing on it had changed.
+struct Shown {
+    dc: HDC,
+    bmp: HBITMAP,
+    old: HGDIOBJ,
+    px: *mut [u8; 4],
+    size: (i32, i32),
+    at: (i32, i32),
+    /// When Windows last got it and when the window was last put in front (ms).
+    given: u64,
+    raised: u64,
+}
+
+impl Drop for Shown {
+    fn drop(&mut self) {
+        // SAFETY: made in `Shown::new`, used by nobody else.
+        unsafe {
+            SelectObject(self.dc, self.old);
+            DeleteObject(self.bmp as _);
+            DeleteDC(self.dc);
+        }
+    }
+}
+
+impl Shown {
+    fn new(w: i32, h: i32) -> Option<Shown> {
+        // SAFETY: a bitmap of ours with a pointer to its pixels, freed on every way out.
+        unsafe {
+            let dc = CreateCompatibleDC(std::ptr::null_mut());
+            if dc.is_null() {
+                return None;
+            }
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            (info.bmiHeader.biWidth, info.bmiHeader.biHeight) = (w, -h);
+            (info.bmiHeader.biPlanes, info.bmiHeader.biBitCount) = (1, 32);
+            let mut px: *mut core::ffi::c_void = std::ptr::null_mut();
+            let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut px, std::ptr::null_mut(), 0);
+            if bmp.is_null() || px.is_null() {
+                if !bmp.is_null() {
+                    DeleteObject(bmp as _);
+                }
+                DeleteDC(dc);
+                return None;
+            }
+            let old = SelectObject(dc, bmp as _);
+            Some(Shown { dc, bmp, old, px: px.cast(), size: (w, h), at: (i32::MIN, 0), given: 0, raised: 0 })
+        }
+    }
+
+    /// Takes over a new drawing. Whether it differs from the one before.
+    fn take(&mut self, px: &[[u8; 4]]) -> bool {
+        // SAFETY: the bitmap holds w x h pixels of 4 bytes as long as `self` lives, and only this thread touches it; what
+        // Windows still had to do with it is done after GdiFlush.
+        let mine = unsafe {
+            GdiFlush();
+            std::slice::from_raw_parts_mut(self.px, (self.size.0 * self.size.1) as usize)
+        };
+        if px.len() != mine.len() || *mine == *px {
+            return false;
+        }
+        mine.copy_from_slice(px);
+        true
+    }
+}
+
 /// Draws the dashboard into its window (the overlay's thread only).
-unsafe fn show_dash(hwnd: HWND, dash: &mut dash::Dash) {
+unsafe fn show_dash(hwnd: HWND, dash: &mut dash::Dash, shown: &mut Option<Shown>) {
     let game = GAME.load(Relaxed) as HWND;
-    let secs = (tick::now_ms() % 3_600_000) as f32 / 1000.0;
-    // SAFETY: our window, bitmaps of ours made and freed here.
+    let now = tick::now_ms();
+    let secs = (now % 3_600_000) as f32 / 1000.0;
+    // SAFETY: our window, a bitmap of ours.
     unsafe {
         let data = if game.is_null() || !is_dash() || !front() { None } else { dash_data(secs) };
         let Some(data) = data else {
@@ -1229,33 +1312,28 @@ unsafe fn show_dash(hwnd: HWND, dash: &mut dash::Dash) {
         let (w, h) = (c.w as i32, c.h as i32);
         let mut at = gauge_corner(&r, w, h, s.min(2.5));
         ClientToScreen(game, &mut at);
-        let screen = GetDC(std::ptr::null_mut());
-        let dc = CreateCompatibleDC(screen);
-        let mut info: BITMAPINFO = std::mem::zeroed();
-        info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-        (info.bmiHeader.biWidth, info.bmiHeader.biHeight) = (w, -h);
-        (info.bmiHeader.biPlanes, info.bmiHeader.biBitCount) = (1, 32);
-        let mut px: *mut core::ffi::c_void = std::ptr::null_mut();
-        let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut px, std::ptr::null_mut(), 0);
-        if !bmp.is_null() && !px.is_null() {
-            std::ptr::copy_nonoverlapping(c.px.as_ptr().cast::<u8>(), px.cast::<u8>(), c.px.len() * 4);
-            let old = SelectObject(dc, bmp as _);
+        if shown.as_ref().is_none_or(|p| p.size != (w, h)) {
+            *shown = Shown::new(w, h);
+        }
+        let Some(p) = shown.as_mut() else { return };
+        // Windows gets it when it changed or moved, and once a second in case Windows lost it.
+        if p.take(&c.px) || p.at != (at.x, at.y) || now.saturating_sub(p.given) >= 1000 {
             let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-            UpdateLayeredWindow(hwnd, screen, &at, &SIZE { cx: w, cy: h }, dc, &POINT { x: 0, y: 0 }, 0, &blend, ULW_ALPHA);
-            SelectObject(dc, old);
+            if UpdateLayeredWindow(hwnd, std::ptr::null_mut(), &at, &SIZE { cx: w, cy: h }, p.dc, &POINT { x: 0, y: 0 }, 0, &blend, ULW_ALPHA) != 0 {
+                (p.at, p.given) = ((at.x, at.y), now);
+            }
         }
-        if !bmp.is_null() {
-            DeleteObject(bmp as _);
-        }
-        DeleteDC(dc);
-        ReleaseDC(std::ptr::null_mut(), screen);
         take_mouse(hwnd, choosing());
-        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        // In front of the game: at once when something hid the window, else twice a second.
+        if IsWindowVisible(hwnd) == 0 || choosing() || now.saturating_sub(p.raised) >= 500 {
+            p.raised = now;
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        }
     }
 }
 
 std::thread_local! {
-    static DASHBOARD: std::cell::RefCell<dash::Dash> = std::cell::RefCell::new(dash::Dash::default());
+    static DASHBOARD: std::cell::RefCell<(dash::Dash, Option<Shown>)> = std::cell::RefCell::default();
 }
 
 unsafe fn paint(hwnd: HWND) {
@@ -1313,7 +1391,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     match msg {
         WM_TIMER if hwnd as isize == DASH.load(Relaxed) => {
             // SAFETY: our window, on its own thread.
-            DASHBOARD.with(|d| if let Ok(mut d) = d.try_borrow_mut() { unsafe { show_dash(hwnd, &mut d) } });
+            DASHBOARD.with(|d| if let Ok(mut d) = d.try_borrow_mut() { let (dash, shown) = &mut *d; unsafe { show_dash(hwnd, dash, shown) } });
             0
         }
         WM_TIMER => {
@@ -1446,6 +1524,19 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    /// The dashboard went to Windows thirty times a second whether or not a pixel had changed.
+    #[cfg(windows)]
+    #[test]
+    fn an_unchanged_dashboard_is_not_handed_over_again() {
+        let mut p = super::Shown::new(20, 10).unwrap();
+        let mut picture = vec![[1u8, 2, 3, 255]; 200];
+        assert!(p.take(&picture));
+        assert!(!p.take(&picture), "the same again");
+        picture[199] = [9, 9, 9, 255];
+        assert!(p.take(&picture), "one pixel");
+        assert!(!p.take(&picture[..100]), "never past its end");
+    }
+
     #[test]
     fn rpm_reads_with_thousands_separators() {
         assert_eq!(super::group(4250), "4,250");
@@ -1492,7 +1583,7 @@ mod tests {
         for style in 0..dash::FIRST {
             GAUGE_STYLE.store(style, Relaxed);
             for n in 0..3 {
-                let mut g = Gauge { gear: "4".into(), manual: true, clutch: false, known: true, rpm: 7250, revs: 0.8, refused: false, speed: 128.0, unit: "mph", pad: false, tyres: Default::default(), heat: (n > 0).then_some(hot), bulletproof: n == 2 };
+                let mut g = Gauge { gear: "4".into(), manual: true, clutch: false, known: true, rpm: 7250, revs: 0.8, refused: false, speed: 128.0, unit: "mph", pad: false, tyres: Default::default(), heat: (n > 0).then_some(hot), bulletproof: n == 2, locked: if n == 1 { crate::locked::Light::Rears } else { Default::default() } };
                 if n == 2 {
                     g.tyres[1] = crate::extras::Tyre::Flat;
                 }

@@ -41,7 +41,7 @@ cbuffer Frame : register(b0) {
     float3 BoxHi; float Bright;
     uint FrameNo; uint Reset; float AmbientKeep; float HasCar;
     float3 LightDir; float Shade;       // to the sun or the moon; how dark the shadow on the road is
-    float2 Slope; float2 Spare2;        // how much the road rises to the east and to the north
+    float2 Slope; float Fade; float Spare2;   // how much the road rises to the east and to the north; seconds tyre smoke lasts
     float4 Other[CARS * 4];             // other cars: middle, half width; right, half length; forward, half height; speed
     float4 Dirt[4];                     // the dust off each tyre; how much it spins (0..1)
     float3 DustTint; float DustFollow;  // its colour, and how much it takes of the ground's
@@ -106,6 +106,9 @@ float4 grain(float3 p) {                                                    // s
     float3 c = floor(p), f = p - c;
     return tNoise.SampleLevel(Wrap, (c + f * f * (3 - 2 * f) + 0.5) / 64, 0);
 }
+// Tyre smoke thins out all the way to nothing: the thickest by the car (4) is gone about `Fade` seconds after the tyre left it,
+// thin wisps sooner, and smoke high over the road goes faster.
+float thinner(float s, float h) { return max(0, (s + 0.25) * exp(-Dt * 2.6 * lerp(1, 1.6, h) / max(Fade, 0.1)) - 0.25); }
 float above(float3 p) { return smoothstep(0.8, 2.4, height(p)); }    // 0 near the road, 1 in the upper plume
 
 // ---------------------------------------------------------------------------------------------- what stands in the way
@@ -345,8 +348,9 @@ void Carry(uint3 id : SV_DispatchThreadID) {
             g = lerp(g, clamp(m, lo, hi), share);
         }
     }
-    float h = above(p), fade = 0.693 / lerp(5.5, 2.4, h);                   // half of it gone after this many seconds
-    g *= exp(-Dt * float4(fade, (1 + h * 0.8) / 2.0, fade, 0.693 / max(DustHalf, 0.4)));
+    float h = above(p);
+    g.x = thinner(g.x, h);
+    g.yw *= exp(-Dt * float2((1 + h * 0.8) / 2.0, 0.693 / max(DustHalf, 0.4)));
     float grown = g.z * (1 - exp(-Dt / 0.40));                              // young smoke turns white and thick in a moment
     g.x += grown;
     g.z -= grown;
@@ -400,7 +404,7 @@ void Trail(uint3 id : SV_DispatchThreadID) {
         f = wideAt(p - v * Dt, WideBefore);
         du = dustWas(p - v * Dt) * exp(-Dt * 0.693 / max(DustHalf * 1.2, 0.4));
         float h = above(p);
-        f.x *= exp(-Dt * 0.693 / lerp(5.5, 2.4, h));
+        f.x = thinner(f.x, h);
         f.yzw *= exp(-Dt * 0.45);
         if (f.x + du > 0.0005) {
             float3 e = noise(p * 0.017 + float3(0.006, -0.005, -0.010) * Time) * 6.0 + noise(p * 0.043 + float3(-0.011, 0.009, -0.014) * Time) * 6.5;
@@ -651,6 +655,8 @@ void March(uint3 id : SV_DispatchThreadID) {
         if (d > 0.0005) {
             float3 rim = min(p - lo, hi - p);                               // no cut where the drawn part of the world ends
             float clear = saturate(at / 1.2) * smoothstep(0, 1.2, min(rim.x, rim.y));      // no wall of white at the lens
+            rim = min(p - float3(Wide) * WC, float3(Wide + WN) * WC - p);
+            clear *= smoothstep(0, 10, min(rim.x, rim.y));                  // driving away from it: it fades, it is not cut off
             float soft = saturate((wall - at) / 0.30);                      // no hard line where it meets a surface
             float part = 1 - exp(-d * 4.4 * Thick * stride * clear * soft);
             float l = max(lightAt(p), 1e-4);

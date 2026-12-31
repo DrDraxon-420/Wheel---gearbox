@@ -1,5 +1,85 @@
 # Changelog
 
+## 0.71.1 – No more holes in the force
+
+DrDraxon: "youre telling me its been dropping this whole time and we just never sanity checked it?!" Yes: in every version since 0.20.1, the first that took the force from the game's tyres.
+
+- **The force no longer drops out.** His recording of 0.71.0 had 70 holes in 20 s: the tyre force read as 0 for one round (8 ms) and back, the hardest from 2.3 Nm. The mod reads the tyres on its own thread, sometimes while the game works them out anew. Each tyre keeps its last whole reading over such a hole now
+  (src/holes.rs): force, load, ground and slip together, for two readings or 30 ms at most. A wheel that really leaves the ground goes light about 16 ms later than before.
+- The left/right tug, the locked wheels and the rear slide use the same readings and have it too.
+- **Two new log lines every 30 s**: "tyre readings:" counts the holes that were bridged, "force check:" looks at the force the wheel is sent in the end and counts every time it falls away and comes back, whatever the cause.
+- Not tried in the game yet.
+
+## 0.71.0 – Weight that stays
+
+DrDraxon, turning the parked wheel: "grainy and had jumps where it like let loose and was back again like a stair".
+
+- **Parked weight is steady.** Its damping came on top of the weight while you turned, up to as much again, and was gone whenever the hand slowed: 0.5 to 1.0 Nm and back at 200%. The damping works only on the way back now, when the tyre pushes the rim, which is where it is needed
+  against swinging. Turned quickly it is up to half as heavy as before.
+- **Record the force** (Force details): one row for every round, 125 a second, for 20 seconds, starting 5 seconds after the button: rim, the front tyres' sideways force and load, every part of the force, what the wheel was sent. `force-data.csv` beside the log; more than one recording
+  in a drive goes into the same file, the next start of the game begins it anew. The log says how big the steps were.
+- **Blip on downshifts works with your foot off the gas.** The gas went in at the gearbox and did not reach the engine. It goes in where the pedal's does now, only while the wheels are let go, and they come back once it is out of the engine again. 0.35 s at most.
+- **Quick shifts: upshifts are quicker.** The mod opens the game's clutch at once instead of waiting for it (0.16 s in a Sultan, 0.1 s in an Elegy).
+- **Fixed in the log:** stopping and backing up was told as a very slow shift into first ("the gear was in after 1761 ms").
+- The blip's log line says how much gas the engine really got, when, and what your pedal did.
+- **REARS LOCKED on the gauge.** While the handbrake is on and both rear wheels stand still, all ten gauge styles say so in red (ALL LOCKED when the fronts stand still too). The six drawn ones show HANDBRAKE in amber until then; it was red before. The four plain ones show it in place of mph.
+  It only looks: how the handbrake brakes is unchanged.
+- **Every handbrake pull in the log**, two lines: which wheels locked, how slow each of the four tyres got against the road, for how long, how fast the fronts slid sideways, the pedals and clutch; then the car's and each tyre's speed every 0.1 s for the first 2 s.
+- Not tried in the game yet.
+
+## 0.70.0 – A blip on the way down
+
+DrDraxon: "yea add auto for paddles".
+
+- **Blip on downshifts** (off by default): on a paddle or controller downshift the wheels are let go, the engine gets full gas until it is at 96% of the revs the lower gear needs, then the wheels are back. 0.3 s at most; given up after 0.12 s if the revs do not rise.
+  Not with the clutch pressed, not in the automatic, not with the H-shifter, not at a crawl. The log says from which to which revs and what the gear needs.
+- **A pause no longer costs the gearbox** (WingVIn, 2026-12-30): the mod gave the right gearbox up when the game had not updated it for 3 s, also when the game was paused. Now only time in which the game updates other cars' gearboxes counts.
+- **Every shift has its log line.** Two shifts within 2 s left only the first. The line also says when the game's own clutch was open.
+- Not tried in the game yet.
+
+## 0.69.0 – Quick shifts and matched revs
+
+DrDraxon, about the clutch in wheel-bridge: "i thought thats what we did with shifting, take it, and same with rev match".
+
+- **We did not have it.** Paddles and the H-shifter told the game which gear to take, but the game's own wait inside the change was left as it was.
+- **Quick shifts** (off by default): the game's shift timer is set past its wait in a shift to the gear you picked. Out of neutral or with the clutch in, the game's own clutch is not waited for either. Not in the automatic, not for the drift partner.
+  Nothing is written if the numbers do not look as expected.
+- **Rev-matched shifts** (off by default, H-shifter with Clutch needed): the mod measures, while a gear drives the wheels, how fast the engine turns for the road speed. In neutral it knows from that what each gear needs. Within 10% of the top revs the gear
+  goes in without the clutch. Above 4 m/s, never reverse, never a gear that would over-rev.
+- New log lines: how long each shift took, with quick shifts on or off; the revs a gear without the clutch had and needed.
+- What the game does in a shift and where its timer lies: maruyamajin (wheel-bridge). The idea of matched revs: ikt. Our own code.
+- Not tried in the game yet.
+
+## 0.68.0 – A steady beat
+
+DrDraxon on 0.67.0: "how about we fix timing, rather than smoothing, we need a solid pipeline, also as lightweight in everything".
+
+- **Why it was uneven:** his log says 118 rounds a second at a setting of 125, and 45 to 78 forces a second at the wheel while driving. Every oversleep was added to the next round. Reading the tyres and sending the force each asked for "at least
+  8 ms since the last time" inside an 8 ms round, so a round a hair early skipped one or both. And a force that built up slowly was held until it had changed by 0.3%.
+- **The rounds lie on a fixed grid now** (src/beat.rs): an oversleep is not carried on, a stall is not made up for with a burst.
+- **No reading and no force is skipped** because a round came early. Changes from 0.1% are sent.
+- **The wheel's thread goes before the game's workers** when the processor is full.
+- **Spring, damper and vibration go out one at a time**, and one effect is asked at a time whether it still plays. Before, up to four messages went with one force.
+- **The disk is asked after the force is sent**, not before (whether the settings file was edited).
+- **Fewer questions to Windows:** the game's window found last time is looked at first, instead of every window ten times a second. The drawn dashboards keep one picture and hand it over only when a pixel changed.
+- New log line every 30 seconds, "beat:": rounds a second, late ones, where the longest round went, forces sent and held back.
+- Not tried in the game yet.
+
+## 0.67.0 – The ground in the wheel
+
+DrDraxon on 0.66.1: "ground felt like nothing. it felt like just tyre force and how much of it".
+
+- **Why:** rough ground came to about 0.09 Nm at 100%, next to 0.3 to 1.1 Nm from the tyres in his drive. A road gave exactly nothing, and front wheel movements smaller than a kerb were thrown away.
+- **Rough ground is Road and ground now.** On a road it plays the small, quick movements of the two front wheels on their suspension, as the game has them; nothing is made up, a flat road stays quiet. On loose ground the bumps are about three times
+  as strong, bigger on gravel than on grass, and each front wheel rolls over its own. Bumps too quick to be more than a buzz are left out. It never pushes to one side. The setting keeps its value.
+- **Left/right tug** (off by default): the rim is pulled aside when one front tyre pushes or brakes harder than the other. Idea and where to look from wheel-bridge (maruyamajin), our own code. The mod first checks that the number it reads
+  really is that force, against how the car speeds up and brakes; until then, or if it is not, there is no tug and the log says so.
+- **Fill in the force** (off by default): the steering force goes from one game reading to the next as a line. It comes up to one reading (about 25 ms) later.
+- **Tyre smoke thins out until it is gone**, about 1.5 to 2 s for Light, 3 to 3.5 s for Normal, 6 s for Thick. Before, it hung for 14 s and vanished at once.
+- The log says every 30 seconds how strong road, ground and tug were.
+- **Drift camera lets go of the view as soon as you move it**, with the mouse or a stick, in any loader. It stays where you leave it and eases back after 1.5 seconds of rest. Before, it did not notice a mouse that the loader turns the view with.
+- Not tried in the game yet.
+
 ## 0.66.1 – The camera fix is gone
 
 DrDraxon on jaxe: "it will not let me look at the car when i move the mouse, f8 changes auto center".
