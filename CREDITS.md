@@ -12,7 +12,9 @@
   come with the GTA Script Decompiler.
 - **Kerosene** (ACDevkit, MIT licence): the names of the game's tyre parts, by which the mod knows a drift tyre from a road tyre; how the game takes and keeps a weather, its number of weather types and their names; the names and keys of the racers.
 - **GotTwoApples / TideOPL** (Enhanced Motion and the LARP radio, GPL-3.0): the radio.
-- **OnePunchDoge** (PixelRacoon): the camera fix and work on the larp-vr side.
+- **OnePunchDoge** (PixelRacoon), co-developer: the radio controls (on/off, stations, station names), the radio volume, the ignition,
+  neutral on the H-shifter (in at once without the clutch, and passed on to other programs with the gear), H-shifter gears that go in as
+  the clutch is let go, the camera fix, and work on the larp-vr side.
 - **MrEikka and the jaxe contributors** (GPL-3.0-or-later): jaxe itself, and from its source where it calls FSR and where the
   game keeps the camera of the drawn picture, which the tyre smoke uses.
 - **PengVIn and WingVIn**: the way in for mods; the layouts of its tables are from their `pengvin-mod` (MIT licence, `licenses/PengVIn-mod-MIT.txt`).
